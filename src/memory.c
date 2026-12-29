@@ -165,6 +165,7 @@ void link_build_image(Link *l) {
         else if (id == OS_DYNAMIC) { s->sh_link = (uint32_t)os[OS_DYNSTR].shndx; }
         else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = 1; }
     }
+    build_id_finalize(l);
 }
 
 static void mem_add_ordered(Link *l, InputFile *f) {
@@ -219,7 +220,6 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
     dyn_finalize(l);
     build_outbuf(l);
     reloc_apply(l);
-    build_id_finalize(l);
     link_build_image(l);
     return TLD_MEM_OK;
 }

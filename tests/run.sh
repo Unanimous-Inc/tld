@@ -341,5 +341,169 @@ fi
 grep -Fxq "$OUT/multi_a.o:" "$OUT/multi.dep"
 check dep_member_rule 0 $?
 
+# 25. mold abs-reloc-promotion: a read-only absolute reference promotes the
+# imported symbol to a copy relocation / canonical PLT, and writable
+# references to the same symbol resolve at link time as well.
+cat > "$OUT/abs_a.c" <<'CEOF'
+int foo = 3;
+void bar() {}
+CEOF
+"$GCC" -fPIC -shared "$OUT/abs_a.c" -o "$OUT/libabs_a.so"
+cat > "$OUT/abs_b.c" <<'CEOF'
+extern int foo;
+void bar();
+int *const foo1 = &foo;
+void (*const bar1)() = bar;
+CEOF
+cat > "$OUT/abs_c.c" <<'CEOF'
+#include <stdio.h>
+extern int foo;
+void bar();
+extern int *const foo1;
+extern void (*const bar1)();
+#define REF(n) \
+  __attribute__((section("rw" #n))) int *foo##n = &foo; \
+  __attribute__((section("rw" #n))) void (*bar##n)() = bar;
+REF(2) REF(3) REF(4) REF(5) REF(6) REF(7) REF(8) REF(9)
+int main() { printf("%d %d\n", foo1 == foo2, bar1 == bar9); }
+CEOF
+"$GCC" -fno-PIC -c "$OUT/abs_b.c" -o "$OUT/abs_b.o"
+"$GCC" -fno-PIC -c "$OUT/abs_c.c" -o "$OUT/abs_c.o"
+"$TLD" -no-pie --dynamic-linker "$DL" -o "$OUT/abs_exe" "${CRT_NOPIE[@]}" \
+    "$OUT/abs_b.o" "$OUT/abs_c.o" "$OUT/libabs_a.so" -lc "${CRT_NOPIE_END[@]}"
+check abs_reloc_promotion "$(LD_LIBRARY_PATH="$OUT" "$OUT/abs_exe")" "1 1"
+abs_rels=$(readelf -rW "$OUT/abs_exe")
+check abs_reloc_foo_once 1 "$(printf '%s\n' "$abs_rels" | grep -cw foo || true)"
+check abs_reloc_bar_once 1 "$(printf '%s\n' "$abs_rels" | grep -cw bar || true)"
+
+# 26. mold copyrel: aliases in the shared library share one copy relocation
+cat > "$OUT/copy_a.c" <<'CEOF'
+#include <stdio.h>
+extern int foo;
+extern int *get_bar();
+int main() {
+  printf("%d %d %d\n", foo, *get_bar(), &foo == get_bar());
+  return 0;
+}
+CEOF
+cat > "$OUT/copy_b.c" <<'CEOF'
+extern int bar;
+int *get_bar() { return &bar; }
+CEOF
+cat > "$OUT/copy_c.c" <<'CEOF'
+int foo = 42;
+extern int bar __attribute__((alias("foo")));
+extern int baz __attribute__((alias("foo")));
+CEOF
+"$GCC" -fno-PIC -c "$OUT/copy_a.c" -o "$OUT/copy_a.o"
+"$GCC" -fno-PIC -c "$OUT/copy_b.c" -o "$OUT/copy_b.o"
+"$GCC" -fPIC -c "$OUT/copy_c.c" -o "$OUT/copy_c.o"
+"$TLD" -shared -o "$OUT/libcopy_c.so" "$OUT/copy_c.o"
+"$TLD" -no-pie --dynamic-linker "$DL" -o "$OUT/copyrel" "${CRT_NOPIE[@]}" \
+    "$OUT/copy_a.o" "$OUT/copy_b.o" "$OUT/libcopy_c.so" -lc "${CRT_NOPIE_END[@]}"
+check copyrel "$(LD_LIBRARY_PATH="$OUT" "$OUT/copyrel")" "42 42 1"
+
+# 27. mold common-archive: COMMON is overridden by an archive member's strong
+# definition, and a weak undefined reference does not pull a member.
+cat > "$OUT/ca.c" <<'CEOF'
+#include <stdio.h>
+int foo;
+int bar;
+extern int baz;
+__attribute__((weak)) int two();
+int main() {
+  printf("%d %d %d %d\n", foo, bar, baz, two ? two() : -1);
+}
+CEOF
+cat > "$OUT/cb.c" <<'CEOF'
+int foo = 5;
+CEOF
+cat > "$OUT/cc.c" <<'CEOF'
+int bar;
+int two() { return 2; }
+CEOF
+cat > "$OUT/cd.c" <<'CEOF'
+int baz;
+CEOF
+"$GCC" -fcommon -c "$OUT/ca.c" -o "$OUT/ca.o"
+"$GCC" -fcommon -c "$OUT/cb.c" -o "$OUT/cb.o"
+"$GCC" -fcommon -c "$OUT/cc.c" -o "$OUT/cc.o"
+"$GCC" -fcommon -c "$OUT/cd.c" -o "$OUT/cd.o"
+(cd "$OUT" && ar rcs libce.a cb.o cc.o cd.o)
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/common_exe" "${CRT_PIE[@]}" \
+    "$OUT/ca.o" "$OUT/libce.a" -lc "${CRT_PIE_END[@]}"
+check common_archive "$("$OUT/common_exe")" "5 0 0 -1"
+cat > "$OUT/cf.c" <<'CEOF'
+int bar = 0;
+int baz = 7;
+int two() { return 2; }
+CEOF
+"$GCC" -fcommon -c "$OUT/cf.c" -o "$OUT/cf.o"
+(cd "$OUT" && ar rcs libcf.a cb.o cf.o)
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/common_exe2" "${CRT_PIE[@]}" \
+    "$OUT/ca.o" "$OUT/libcf.a" -lc "${CRT_PIE_END[@]}"
+check common_archive_strong "$("$OUT/common_exe2")" "5 0 7 2"
+
+# 28. mold init-array-priorities: priority-suffixed sections run first in
+# ascending order, plain sections after; glibc reverses .fini_array at exit.
+"$GCC" -c -o "$OUT/ia_a.o" -xc - <<'CEOF'
+#include <stdio.h>
+__attribute__((constructor(10000))) void init4() { printf("1"); }
+CEOF
+"$GCC" -c -o "$OUT/ia_b.o" -xc - <<'CEOF'
+#include <stdio.h>
+__attribute__((constructor(1000))) void init3() { printf("2"); }
+CEOF
+"$GCC" -c -o "$OUT/ia_c.o" -xc - <<'CEOF'
+#include <stdio.h>
+__attribute__((constructor)) void init1() { printf("3"); }
+CEOF
+"$GCC" -c -o "$OUT/ia_d.o" -xc - <<'CEOF'
+#include <stdio.h>
+__attribute__((constructor)) void init2() { printf("4"); }
+CEOF
+"$GCC" -c -o "$OUT/ia_e.o" -xc - <<'CEOF'
+#include <stdio.h>
+__attribute__((destructor(10000))) void fini4() { printf("5"); }
+CEOF
+"$GCC" -c -o "$OUT/ia_f.o" -xc - <<'CEOF'
+#include <stdio.h>
+__attribute__((destructor(1000))) void fini3() { printf("6"); }
+CEOF
+"$GCC" -c -o "$OUT/ia_g.o" -xc - <<'CEOF'
+#include <stdio.h>
+__attribute__((destructor)) void fini1() { printf("7"); }
+CEOF
+"$GCC" -c -o "$OUT/ia_h.o" -xc - <<'CEOF'
+#include <stdio.h>
+__attribute__((destructor)) void fini2() { printf("8"); }
+CEOF
+echo 'int main() {}' > "$OUT/ia_i.c"
+"$GCC" -c -o "$OUT/ia_i.o" "$OUT/ia_i.c"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/initarr" "${CRT_PIE[@]}" \
+    "$OUT/ia_a.o" "$OUT/ia_b.o" "$OUT/ia_c.o" "$OUT/ia_d.o" \
+    "$OUT/ia_e.o" "$OUT/ia_f.o" "$OUT/ia_g.o" "$OUT/ia_h.o" "$OUT/ia_i.o" \
+    -lc "${CRT_PIE_END[@]}"
+check init_array_priorities "$("$OUT/initarr")" "21348756"
+
+# 29. mold build-id: styles select the requested algorithm/width, uuid is
+# v4-shaped, and HEXSTRING is emitted verbatim.
+echo 'int main() { return 0; }' > "$OUT/bi.c"
+"$GCC" -c -o "$OUT/bi.o" "$OUT/bi.c"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_default" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id
+check build_id_default 0 "$(readelf -n "$OUT/bi_default" | grep -q 'GNU.*0x00000014.*NT_GNU_BUILD_ID'; echo $?)"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_uuid" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=uuid
+check build_id_uuid 0 "$(readelf -nW "$OUT/bi_uuid" | grep -qE 'Build ID: ............4...[89abcdef]'; echo $?)"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_md5" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=md5
+check build_id_md5 0 "$(readelf -n "$OUT/bi_md5" | grep -q 'GNU.*0x00000010.*NT_GNU_BUILD_ID'; echo $?)"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_sha1" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=sha1
+check build_id_sha1 0 "$(readelf -n "$OUT/bi_sha1" | grep -q 'GNU.*0x00000014.*NT_GNU_BUILD_ID'; echo $?)"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_sha256" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=sha256
+check build_id_sha256 0 "$(readelf -n "$OUT/bi_sha256" | grep -q 'GNU.*0x00000020.*NT_GNU_BUILD_ID'; echo $?)"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_fast" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=fast
+check build_id_fast 0 "$(readelf -n "$OUT/bi_fast" | grep -q 'GNU.*0x00000020.*NT_GNU_BUILD_ID'; echo $?)"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_hex" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=0xdeadbeefdeadbeef
+check build_id_hex 0 "$(readelf -n "$OUT/bi_hex" | grep -q 'Build ID: deadbeefdeadbeef'; echo $?)"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

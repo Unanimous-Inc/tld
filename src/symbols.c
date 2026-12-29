@@ -297,12 +297,19 @@ int sym_archive_member_needed(InputFile *mf) {
     for (size_t i = 1; i < mf->nsyms; i++) {
         Elf64_Sym *es = &mf->syms[i];
         if (es->st_shndx == SHN_UNDEF) continue;
-        if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
+        uint8_t bind = ELF64_ST_BIND(es->st_info);
+        if (bind == STB_LOCAL) continue;
         if (es->st_name == 0) continue;
         const char *name = mf->strtab + es->st_name;
         Symbol *s = sym_find(name);
         if (!s) continue;
-        if (s->state == 0) return 1;
+        if (s->state == 0) {
+            if (s->binding == STB_WEAK) continue;
+            return 1;
+        }
+        if (s->state == 3) {
+            if (es->st_shndx != SHN_COMMON && bind != STB_WEAK) return 1;
+        }
     }
     return 0;
 }
@@ -454,6 +461,7 @@ void sym_finalize(Link *l) {
             s->state = 2;
             s->dso = dso;
             s->dso_size = dsym->st_size;
+            s->dso_value = dsym->st_value;
             s->type = ELF64_ST_TYPE(dsym->st_info);
             s->binding = ELF64_ST_BIND(dsym->st_info);
             s->is_import = 1;
