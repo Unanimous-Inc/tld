@@ -102,6 +102,8 @@ output-page faults on the btrfs output path plus scheduler noise and process
 start/exit. `bench/results/last.md` carries the full per-corpus table and phase
 timings.
 
+A second table, `bench/results/mold-suite.md`, records tld versus mold on mold's own ELF test programs and SQLite, with every failing row recorded as a parity gap.
+
 ## Decision rule
 
 Shahzain's rule: if tld does not beat mold in under three days after tld's
