@@ -413,7 +413,40 @@ void sym_finalize(Link *l) {
             }
         }
     }
-    /* -E / --export-dynamic: exports not yet handled */
+    if (l->opt.export_dynamic) {
+        for (Symbol *s = sym_list; s; s = s->next) {
+            if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
+                (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
+                sym_ensure_dynsym(l, s);
+                s->is_exported = 1;
+            }
+        }
+    }
+    if (l->nexport_patterns) {
+        for (Symbol *s = sym_list; s; s = s->next) {
+            if (s->state != 1 || s->abs_sec == SHN_ABS || s->visibility == STV_HIDDEN) continue;
+            for (size_t i = 0; i < l->nexport_patterns; i++) {
+                const char *pat = l->export_patterns[i];
+                size_t plen = strlen(pat);
+                int match = 0;
+                if (pat[0] == '*' && pat[plen - 1] == '*') {
+                    match = strstr(s->name, pat + 1) != NULL;
+                } else if (pat[0] == '*') {
+                    match = strlen(s->name) >= plen - 1 &&
+                            strcmp(s->name + strlen(s->name) - (plen - 1), pat + 1) == 0;
+                } else if (pat[plen - 1] == '*') {
+                    match = strncmp(s->name, pat, plen - 1) == 0;
+                } else {
+                    match = strcmp(s->name, pat) == 0;
+                }
+                if (match) {
+                    sym_ensure_dynsym(l, s);
+                    s->is_exported = 1;
+                    break;
+                }
+            }
+        }
+    }
     common_alloc(l);
 }
 

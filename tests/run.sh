@@ -49,5 +49,52 @@ ar rcs "$OUT/libarch.a" "$OUT/arch_a.o" "$OUT/arch_b.o"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/arch" "${CRT_PIE[@]}" "$OUT/arch_main.o" "$OUT/libarch.a" -lc "${CRT_PIE_END[@]}"
 check archive "$("$OUT/arch")" "arch 42"
 
+# 6. GNU hash, build-id, relro, export-dynamic
+"$TLD" -pie -E --build-id=sha1 --dynamic-linker "$DL" -o "$OUT/hello_gnu" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check hello_gnu "$("$OUT/hello_gnu")" "hello from tld"
+readelf -n "$OUT/hello_gnu" > "$OUT/check.out"; grep -q NT_GNU_BUILD_ID "$OUT/check.out"
+check build_id 0 $?
+readelf -lW "$OUT/hello_gnu" > "$OUT/check.out"; grep -q GNU_RELRO "$OUT/check.out"
+check relro 0 $?
+readelf --dyn-syms "$OUT/hello_gnu" > "$OUT/check.out"; grep -q ' main$' "$OUT/check.out"
+check export_dynamic 0 $?
+
+# 7. SysV hash style
+"$TLD" -pie --hash-style=sysv --dynamic-linker "$DL" -o "$OUT/hello_sysv" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check sysv_hash "$("$OUT/hello_sysv")" "hello from tld"
+readelf -SW "$OUT/hello_sysv" > "$OUT/check.out"; grep -q '\.hash' "$OUT/check.out"
+check sysv_hash_section 0 $?
+
+# 8. shared library with soname
+cat > "$OUT/foo.c" <<'CEOF'
+int foo_value(void) { return 7; }
+CEOF
+"$GCC" -c -fPIC -fno-stack-protector "$OUT/foo.c" -o "$OUT/foo.o"
+"$TLD" -shared -soname libfoo_test.so.1 -o "$OUT/libfoo_test.so.1" "$OUT/foo.o"
+readelf -dW "$OUT/libfoo_test.so.1" > "$OUT/check.out"; grep -q 'libfoo_test.so.1' "$OUT/check.out"
+check soname 0 $?
+
+# 9. --whole-archive pulls an unreferenced member
+cat > "$OUT/whole_a.c" <<'CEOF'
+int whole_unused_symbol(void) { return 1; }
+CEOF
+"$GCC" -c -fPIE "$OUT/whole_a.c" -o "$OUT/whole_a.o"
+ar rcs "$OUT/libwhole.a" "$OUT/whole_a.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/whole" "${CRT_PIE[@]}" "$OUT/hello.o" --whole-archive "$OUT/libwhole.a" --no-whole-archive -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/whole" > "$OUT/check.out"; grep -q whole_unused_symbol "$OUT/check.out"
+check whole_archive 0 $?
+
+# 10. --require-defined fails when absent
+if "$TLD" -pie --require-defined no_such_symbol --dynamic-linker "$DL" -o "$OUT/bad" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2>/dev/null; then
+    check require_defined 1 0
+else
+    check require_defined 1 1
+fi
+
+# 11. response file
+echo "-pie --dynamic-linker $DL -o $OUT/hello_resp ${CRT_PIE[*]} $OUT/hello.o -lc ${CRT_PIE_END[*]}" > "$OUT/args.rsp"
+"$TLD" @"$OUT/args.rsp"
+check response_file "$("$OUT/hello_resp")" "hello from tld"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

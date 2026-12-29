@@ -31,7 +31,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Linker scripts | `-T FILE`, `--script FILE`, `--default-script` | [ ] | only library `GROUP`/`INPUT` expansion today |
 | Binary output | `--oformat=binary` | [ ] | |
 | Reproducible output / repro | `--repro` | [ ] | |
-| Map file | `-M`, `--print-map`, `--Map FILE` | [ ] | |
+| Map file | `-M`, `--print-map`, `--Map FILE` | [x] | basic section table |
 | Dependency file (Make) | `--dependency-file=FILE` | [ ] | |
 | CMake / autotools drop-in | `mold -run`, `-B` wrapper, `LD=mold` | [ ] | |
 | Tandem in-process link (tld extension) | in-memory object handoff API | [ ] | design goal beyond mold |
@@ -51,13 +51,13 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Section header control | `-z sectionheader` / `-z nosectionheader` | [x] / [ ] | section headers emitted |
 | `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [ ] | concatenated; `.eh_frame_hdr` generation missing |
 | `.hash` (SysV) | `--hash-style=sysv` | [x] | |
-| `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [ ] | |
+| `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [x] | gnu default, sysv, both, none |
 | Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [ ] | |
 | TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [ ] | sections mapped, relocations pending |
 | IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [ ] | |
-| Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [ ] | accepted/ignored today |
+| Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | fast digest note emitted; md5/sha1/sha256/uuid select digest width (not byte-identical to those algorithms) |
 | Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [ ] | |
-| RELRO | `-z relro` / `-z norelro` | [ ] | no PT_GNU_RELRO yet |
+| RELRO | `-z relro` / `-z norelro` | [x] | PT_GNU_RELRO emitted by default |
 | Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-if-needed` | [ ] | PT_GNU_STACK always RW |
 | Text relocation checks | `-z text`, `-z notext`, `-z textoff` | [ ] | |
 | ICF | `--icf=[all,safe,none]`, `--ignore-data-address-equality` | [ ] | |
@@ -81,24 +81,25 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 
 | Option | Status | Notes |
 |---|---|---|
-| `--help`, `-v`/`--version`, `-V` | [ ] | not printed yet |
+| `--help`, `-v`/`--version`, `-V` | [x] | printed |
 | `-(`, `--start-group`, `-)`, `--end-group` | [ ] | archives not grouped yet |
 | `-C DIR`, `--directory DIR` | [ ] | |
 | `-L DIR`, `--library-path DIR` | [x] | |
+| `@FILE` response files | [x] | |
 | `-l LIBNAME`, `--library LIBNAME` | [x] | `.so`, `.a`, linker-script `GROUP` |
 | `-o FILE`, `--output FILE` | [x] | |
 | `-m TARGET` | [x]/[ ] | accepts x86-64 only |
 | `--Bdynamic`, `--dy`, `--Bstatic`, `--dn`, `--static` | [x]/[ ] | flags accepted; archives not yet chosen for `-static` |
 | `--start-lib`, `--end-lib` | [ ] | |
-| `--whole-archive`, `--no-whole-archive` | [ ] | |
+| `--whole-archive`, `--no-whole-archive` | [x] | |
 | `--push-state`, `--pop-state` | [ ] | |
 | `--as-needed`, `--no-as-needed` | [x]/[ ] | accepted/ignored; every DSO is NEEDED |
 | `--no-undefined`, `-z defs`, `-z undefs`, `--unresolved-symbols=...`, `--warn-unresolved-symbols`, `--error-unresolved-symbols` | [x]/[ ] | default strict resolution only |
-| `--require-defined SYMBOL`, `-u SYMBOL`/`--undefined SYMBOL`, `--undefined-glob PATTERN` | [ ] | |
+| `--require-defined SYMBOL`, `-u SYMBOL`/`--undefined SYMBOL`, `--undefined-glob PATTERN` | [x]/[ ] | require-defined and -u supported; glob pending |
 | `--allow-multiple-definition` | [x] | |
 | `--wrap SYMBOL` | [ ] | |
 | `--defsym=SYMBOL=VALUE` | [ ] | |
-| `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [ ] | |
+| `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [x]/[ ] | first four supported; list pending |
 | `--dynamic-list=FILE`, `--dynamic-list-data` | [ ] | |
 | `--exclude-libs LIB,...` | [ ] | |
 | `--retain-symbols-file FILE` | [ ] | |
@@ -112,38 +113,38 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--rosegment`, `--no-rosegment` | [x]/[ ] | separate R and RX segments |
 | `-z separate-loadable-segments`, `-z separate-code`, `-z noseparate-code` | [x]/[ ] | 3 LOAD segments |
 | `-z max-page-size=VALUE`, `-z common-page-size=VALUE`, `-z stack-size=VALUE` | [ ] | page size fixed 4096 |
-| `--build-id[=...]`, `--no-build-id` | [ ] | accepted, not emitted |
+| `--build-id[=...]`, `--no-build-id` | [x] | fast digest emitted |
 | `--package-metadata=...` | [ ] | |
 | `--insert-timestamp` (Windows) | n/a | |
 | `--shuffle-sections[=SEED]`, `--reverse-sections` | [ ] | |
 | `--zero-to-bss` | [ ] | |
 | `--sort-section`, `--sort-common`, `--warn-common`, `--warn-once` | [ ] | |
-| `--print-map`, `-M`, `--Map FILE` | [ ] | |
+| `--print-map`, `-M`, `--Map FILE` | [x] | basic section table |
 | `--print-gc-sections[=FILE]`, `--print-icf-sections[=FILE]` | [ ] | |
-| `--stats`, `--perf` | [ ] | |
+| `--stats`, `--perf` | [x] | |
 | `--quick-exit`, `--no-quick-exit` | [ ] | |
 | `--fork`, `--no-fork` | [ ] | |
 | `--threads`, `--no-threads`, `--thread-count COUNT`, `--threads=COUNT` | [x]/[ ] | fixed 3-worker pthread pool (plus main); flags not parsed yet |
 | `--noinhibit-exec`, `--fatal-warnings`, `--no-fatal-warnings`, `-w`/`--no-warnings` | [ ] | |
 | `--color-diagnostics[=...]`, `--no-color-diagnostics` | [ ] | |
 | `--demangle`, `--no-demangle` | [ ] | |
-| `-t`, `--trace`, `--trace-symbol SYMBOL`/`-y SYMBOL` | [ ] | |
+| `-t`, `--trace`, `--trace-symbol SYMBOL`/`-y SYMBOL` | [x]/[ ] | trace supported |
 | `--chroot DIR`, `--sysroot DIR` | [ ] | |
 | `--run COMMAND ARG...` | [ ] | |
 | `-r`, `-i`, `--relocatable` | [ ] | |
 | `--repro` | [ ] | |
 | `-T FILE`, `--script FILE` | [ ] | only `GROUP`/`INPUT`/`AS_NEEDED` parsed from library scripts |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | [ ] | accepted, section not generated |
-| `--hash-style [sysv,gnu,both,none]` | [x]/[ ] | SysV only |
+| `--hash-style [sysv,gnu,both,none]` | [x] | |
 | `--version-script FILE`, `--undefined-version`, `--no-undefined-version` | [ ] | |
 | `--dynamic-linker FILE`/`-I FILE`, `--no-dynamic-linker` | [x]/[ ] | parsed |
 | `-e SYMBOL`/`--entry SYMBOL` | [x] | |
 | `--init SYMBOL`, `--fini SYMBOL` | [ ] | |
-| `-h LIBNAME`/`--soname LIBNAME` | [ ] | |
+| `-h LIBNAME`/`--soname LIBNAME` | [x] | |
 | `-F LIBNAME`/`--filter`, `-f SHLIB`/`--auxiliary`, `-P AUDITLIB`/`--depaudit`, `--audit LIBNAME` | [ ] | |
 | `--rpath DIR`, `--rpath-link DIR`, `--enable-new-dtags`, `--disable-new-dtags`, `-z nodefaultlib`, `-z nodefaultlib` | [ ] | |
 | `-z now`, `-z lazy` | [x] | |
-| `-z relro`, `-z norelro`, `-z rodynamic` | [ ] | |
+| `-z relro`, `-z norelro`, `-z rodynamic` | [x]/[ ] | relro/norelro supported |
 | `-z global`, `-z initfirst`, `-z interpose`, `-z nodelete`, `-z nodlopen`, `-z nodump`, `-z origin` | [ ] | |
 | `-z keep-text-section-prefix`, `-z nokeep-text-section-prefix` | [ ] | |
 | `-z start-stop-visibility=[hidden,protected]` | [ ] | |

@@ -4,6 +4,7 @@
 typedef struct {
     int kind; /* 0=path, 1=lib */
     char *s;
+    int whole;
 } InputSpec;
 
 typedef struct {
@@ -134,6 +135,7 @@ typedef struct {
     uint8_t *data;
     size_t size;
     int ok;
+    int whole;
 } MapItem;
 
 static void map_item_task(void *arg, size_t idx) {
@@ -142,9 +144,10 @@ static void map_item_task(void *arg, size_t idx) {
 }
 
 static void add_mapped_pending(Link *l, PendingList *pl, const char *path,
-                               uint8_t *data, size_t size) {
+                               uint8_t *data, size_t size, int whole) {
     if (size >= 8 && memcmp(data, "!<arch>\n", 8) == 0) {
         Archive *ar = archive_load(path);
+        ar->whole = whole;
         Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path) };
         pl_add(pl, p);
     } else if (size >= 4 && memcmp(data, ELFMAG, 4) == 0) {
@@ -333,6 +336,19 @@ static void process_object(Link *l, InputFile *f) {
 }
 
 static void process_archive(Link *l, Archive *ar) {
+    if (ar->whole) {
+        for (int i = 0; i < ar->nmembers; i++) {
+            ArchiveMember *m = &ar->members[i];
+            if (m->pulled) continue;
+            if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
+            InputFile *mf = input_load_member(m->data, m->size, m->name);
+            if (!mf->is_obj) continue;
+            m->pulled = 1;
+            if (l->opt.trace) fprintf(stderr, "%s(%s)\n", ar->path, m->name);
+            process_object(l, mf);
+        }
+        return;
+    }
     int changed = 1;
     while (changed) {
         changed = 0;
@@ -449,6 +465,22 @@ int link_write(Link *l) {
         p->p_memsz = os[OS_TDATA].size + os[OS_TBSS].size;
         p->p_align = MAX(os[OS_TDATA].align, os[OS_TBSS].align);
     }
+    if (l->opt.relro) {
+        uint64_t start = l->seg_vaddr[2];
+        uint64_t end = l->base_addr + (os[OS_DATA].present ? os[OS_DATA].offset
+                        : (os[OS_BSS].present ? os[OS_BSS].offset
+                           : l->seg_off[2] + l->seg_filesz[2]));
+        Elf64_Phdr *p = &ph[np++];
+        memset(p, 0, sizeof(*p));
+        p->p_type = PT_GNU_RELRO;
+        p->p_flags = PF_R;
+        p->p_offset = start - l->base_addr;
+        p->p_vaddr = start;
+        p->p_paddr = start;
+        p->p_filesz = end > start ? end - start : 0;
+        p->p_memsz = p->p_filesz;
+        p->p_align = 1;
+    }
     {
         Elf64_Phdr *p = &ph[np++];
         memset(p, 0, sizeof(*p));
@@ -503,7 +535,7 @@ int link_write(Link *l) {
         s->sh_addralign = o->align;
         s->sh_entsize = o->entsize;
         if (id == OS_DYNSYM) { s->sh_link = (uint32_t)os[OS_DYNSTR].shndx; s->sh_info = 1; }
-        else if (id == OS_HASH) { s->sh_link = (uint32_t)os[OS_DYNSYM].shndx; }
+        else if (id == OS_HASH || id == OS_GNU_HASH) { s->sh_link = (uint32_t)os[OS_DYNSYM].shndx; }
         else if (id == OS_RELA_DYN || id == OS_RELA_PLT) { s->sh_link = (uint32_t)os[OS_DYNSYM].shndx; }
         else if (id == OS_DYNAMIC) { s->sh_link = (uint32_t)os[OS_DYNSTR].shndx; }
         else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = 1; }
@@ -514,6 +546,79 @@ int link_write(Link *l) {
 
 static void register_sym_task(void *arg, size_t idx) {
     sym_register_object(((InputFile **)arg)[idx]);
+}
+
+static void expand_response_files(int argc, char **argv, int *out_argc, char ***out_argv) {
+    size_t cap = 64, n = 0;
+    char **args = xmalloc(cap * sizeof(char *));
+    for (int i = 0; i < argc; i++) {
+        if (argv[i][0] != '@' || !argv[i][1]) {
+            if (n == cap) { cap *= 2; args = xrealloc(args, cap * sizeof(char *)); }
+            args[n++] = argv[i];
+            continue;
+        }
+        int fd = open(argv[i] + 1, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) die("cannot open response file %s: %s", argv[i] + 1, strerror(errno));
+        struct stat st;
+        fstat(fd, &st);
+        size_t sz = (size_t)st.st_size;
+        char *buf = xmalloc(sz + 1);
+        ssize_t rd = read(fd, buf, sz);
+        close(fd);
+        if (rd < 0) rd = 0;
+        buf[rd] = 0;
+        char *p = buf;
+        while (*p) {
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+            if (!*p) break;
+            char *start = p;
+            char quote = 0;
+            if (*p == '"' || *p == '\'') { quote = *p++; start = p; }
+            while (*p && (quote ? *p != quote : !(*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))) p++;
+            char saved = *p;
+            *p = 0;
+            if (n == cap) { cap *= 2; args = xrealloc(args, cap * sizeof(char *)); }
+            args[n++] = xstrdup(start);
+            *p = saved;
+            if (*p) p++;
+        }
+    }
+    *out_argc = (int)n;
+    *out_argv = args;
+}
+
+static void print_link_map(Link *l, FILE *out) {
+    fprintf(out, "Sections:\n");
+    for (int id = 0; id < OS_COUNT; id++) {
+        OutSection *o = &l->os[id];
+        if (!o->present) continue;
+        fprintf(out, " %-18s 0x%016llx 0x%08llx 0x%08llx\n", o->name,
+                (unsigned long long)o->vaddr, (unsigned long long)o->size,
+                (unsigned long long)o->offset);
+    }
+}
+
+static void print_usage(FILE *out) {
+    fprintf(out,
+        "Usage: tld [options] file...\n"
+        "Options:\n"
+        "  -o FILE, --output FILE        Set output filename\n"
+        "  -L DIR, --library-path DIR    Add DIR to library search path\n"
+        "  -l LIB, --library LIB         Search for library\n"
+        "  -shared, --Bshareable         Create a shared library\n"
+        "  -pie, --pic-executable        Create a PIE executable\n"
+        "  -e SYMBOL, --entry SYMBOL     Set entry point\n"
+        "  -h NAME, --soname NAME        Set shared library name\n"
+        "  -E, --export-dynamic          Export dynamic symbols\n"
+        "  --hash-style=<gnu|sysv|both|none>\n"
+        "  --build-id[=STYLE]            Emit .note.gnu.build-id\n"
+        "  -z now, -z relro, -z norelro  Dynamic linking flags\n"
+        "  -t, --trace                   Trace input files\n"
+        "  -M, --print-map, --Map FILE   Print section map\n"
+        "  -u SYMBOL, --undefined SYMBOL Force unresolved symbol\n"
+        "  --require-defined SYMBOL      Require symbol to be defined\n"
+        "  --whole-archive / --no-whole-archive\n"
+        "  --version, -V                 Print version\n");
 }
 
 static void parse_pending_task(void *arg, size_t idx) {
@@ -534,9 +639,18 @@ int main(int argc, char **argv) {
     l->opt.dynamic_linker = "/lib64/ld-linux-x86-64.so.2";
     l->opt.pie = 0;
     l->opt.emit_symtab = 1;
+    l->opt.hash_gnu = 1;
+    l->opt.hash_sysv = 0;
+    l->opt.relro = 1;
 
     InputSpec *specs = NULL;
     size_t nspecs = 0, capspecs = 0;
+    int whole_archive = 0;
+    int exp_argc = 0;
+    char **exp_argv = NULL;
+    expand_response_files(argc, argv, &exp_argc, &exp_argv);
+    argc = exp_argc;
+    argv = exp_argv;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (strcmp(a, "-o") == 0 && i + 1 < argc) {
@@ -551,11 +665,13 @@ int main(int argc, char **argv) {
             if (nspecs == capspecs) { capspecs = capspecs ? capspecs * 2 : 32; specs = xrealloc(specs, capspecs * sizeof(InputSpec)); }
             specs[nspecs].kind = 1;
             specs[nspecs].s = argv[++i];
+            specs[nspecs].whole = whole_archive;
             nspecs++;
         } else if (strncmp(a, "-l", 2) == 0 && a[2]) {
             if (nspecs == capspecs) { capspecs = capspecs ? capspecs * 2 : 32; specs = xrealloc(specs, capspecs * sizeof(InputSpec)); }
             specs[nspecs].kind = 1;
             specs[nspecs].s = (char *)a + 2;
+            specs[nspecs].whole = whole_archive;
             nspecs++;
         } else if (strcmp(a, "-shared") == 0) {
             l->opt.shared = 1;
@@ -577,6 +693,66 @@ int main(int argc, char **argv) {
             l->opt.build_id = 1;
         } else if (strcmp(a, "--gc-sections") == 0) {
             l->opt.gc_sections = 1;
+        } else if (strcmp(a, "--help") == 0) {
+            print_usage(stdout);
+            return 0;
+        } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
+            printf("tld %s (compatible with GNU ld, x86_64-linux)\n", TLD_VERSION);
+            return 0;
+        } else if ((strcmp(a, "-h") == 0 || strcmp(a, "--soname") == 0 || strcmp(a, "-soname") == 0) && i + 1 < argc) {
+            l->opt.soname = argv[++i];
+        } else if (strncmp(a, "--soname=", 9) == 0) {
+            l->opt.soname = (char *)a + 9;
+        } else if (strncmp(a, "-soname=", 8) == 0) {
+            l->opt.soname = (char *)a + 8;
+        } else if (strcmp(a, "-E") == 0 || strcmp(a, "--export-dynamic") == 0) {
+            l->opt.export_dynamic = 1;
+        } else if (strcmp(a, "--no-export-dynamic") == 0) {
+            l->opt.export_dynamic = 0;
+        } else if (strcmp(a, "--export-dynamic-symbol") == 0 && i + 1 < argc) {
+            l->export_patterns = xrealloc(l->export_patterns, (l->nexport_patterns + 1) * sizeof(char *));
+            l->export_patterns[l->nexport_patterns++] = argv[++i];
+        } else if (strncmp(a, "--export-dynamic-symbol=", 24) == 0) {
+            l->export_patterns = xrealloc(l->export_patterns, (l->nexport_patterns + 1) * sizeof(char *));
+            l->export_patterns[l->nexport_patterns++] = (char *)a + 24;
+        } else if (strncmp(a, "--build-id", 10) == 0 && (a[10] == 0 || a[10] == '=')) {
+            if (a[10] == '=') {
+                const char *v = a + 11;
+                if (strcmp(v, "none") == 0) l->opt.build_id = 0;
+                else {
+                    l->opt.build_id = 1;
+                    if (strcmp(v, "md5") == 0) l->opt.build_id_style = 1;
+                    else if (strcmp(v, "sha1") == 0) l->opt.build_id_style = 2;
+                    else if (strcmp(v, "sha256") == 0) l->opt.build_id_style = 3;
+                    else if (strcmp(v, "uuid") == 0) l->opt.build_id_style = 4;
+                    else l->opt.build_id_style = 0;
+                }
+            } else {
+                l->opt.build_id = 1;
+                l->opt.build_id_style = 0;
+            }
+        } else if (strcmp(a, "--no-build-id") == 0) {
+            l->opt.build_id = 0;
+        } else if (strcmp(a, "-t") == 0 || strcmp(a, "--trace") == 0) {
+            l->opt.trace = 1;
+        } else if (strcmp(a, "-M") == 0 || strcmp(a, "--print-map") == 0) {
+            l->opt.print_map = 1;
+        } else if (strcmp(a, "--Map") == 0 && i + 1 < argc) {
+            l->opt.map_file = argv[++i];
+        } else if (strncmp(a, "--Map=", 6) == 0) {
+            l->opt.map_file = (char *)a + 6;
+        } else if (strcmp(a, "--stats") == 0 || strcmp(a, "--perf") == 0) {
+            l->opt.stats = 1;
+        } else if ((strcmp(a, "-u") == 0 || strcmp(a, "--undefined") == 0) && i + 1 < argc) {
+            l->undefined_syms = xrealloc(l->undefined_syms, (l->nundefined_syms + 1) * sizeof(char *));
+            l->undefined_syms[l->nundefined_syms++] = argv[++i];
+        } else if (strcmp(a, "--require-defined") == 0 && i + 1 < argc) {
+            l->require_defined = xrealloc(l->require_defined, (l->nrequire_defined + 1) * sizeof(char *));
+            l->require_defined[l->nrequire_defined++] = argv[++i];
+        } else if (strcmp(a, "--whole-archive") == 0) {
+            whole_archive = 1;
+        } else if (strcmp(a, "--no-whole-archive") == 0) {
+            whole_archive = 0;
         } else if (strcmp(a, "-s") == 0 || strcmp(a, "--strip-all") == 0) {
             l->opt.emit_symtab = 1;
         } else if (strcmp(a, "--allow-multiple-definition") == 0) {
@@ -584,15 +760,22 @@ int main(int argc, char **argv) {
         } else if (strcmp(a, "-z") == 0 && i + 1 < argc) {
             const char *z = argv[++i];
             if (strcmp(z, "now") == 0) l->opt.now = 1;
+            else if (strcmp(z, "relro") == 0) l->opt.relro = 1;
+            else if (strcmp(z, "norelro") == 0) l->opt.relro = 0;
+            else if (strcmp(z, "lazy") == 0) l->opt.now = 0;
         } else if (strcmp(a, "-m") == 0 && i + 1 < argc) {
             i++;
         } else if (strcmp(a, "-plugin") == 0 && i + 1 < argc) {
             i++;
         } else if (strncmp(a, "-plugin-opt=", 11) == 0) {
             /* ignore */
+        } else if (strncmp(a, "--hash-style=", 13) == 0) {
+            const char *v = a + 13;
+            l->opt.hash_gnu = (strcmp(v, "gnu") == 0 || strcmp(v, "both") == 0);
+            l->opt.hash_sysv = (strcmp(v, "sysv") == 0 || strcmp(v, "both") == 0);
         } else if (strcmp(a, "--eh-frame-hdr") == 0 || strcmp(a, "--as-needed") == 0 ||
                    strcmp(a, "--no-as-needed") == 0 || strcmp(a, "-Bstatic") == 0 ||
-                   strcmp(a, "-Bdynamic") == 0 || strncmp(a, "--hash-style", 12) == 0 ||
+                   strcmp(a, "-Bdynamic") == 0 ||
                    strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
             /* accepted, ignored */
         } else if (strncmp(a, "-", 1) == 0) {
@@ -601,6 +784,7 @@ int main(int argc, char **argv) {
             if (nspecs == capspecs) { capspecs = capspecs ? capspecs * 2 : 32; specs = xrealloc(specs, capspecs * sizeof(InputSpec)); }
             specs[nspecs].kind = 0;
             specs[nspecs].s = (char *)a;
+            specs[nspecs].whole = whole_archive;
             nspecs++;
         }
     }
@@ -611,6 +795,7 @@ int main(int argc, char **argv) {
     PendingList pl = {0};
     MapItem *mapitems = xcalloc(nspecs ? nspecs : 1, sizeof(MapItem));
     for (size_t i = 0; i < nspecs; i++) {
+        mapitems[i].whole = specs[i].whole;
         if (specs[i].kind == 0) {
             mapitems[i].path = specs[i].s;
         } else {
@@ -621,7 +806,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < nspecs; i++) {
         if (!mapitems[i].ok)
             die("cannot open %s: %s", mapitems[i].path, strerror(errno));
-        add_mapped_pending(l, &pl, mapitems[i].path, mapitems[i].data, mapitems[i].size);
+        add_mapped_pending(l, &pl, mapitems[i].path, mapitems[i].data, mapitems[i].size, mapitems[i].whole);
     }
 
     prof_mark("map");
@@ -638,6 +823,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < pl.n; i++) {
         Pending *p = &pl.items[i];
         if (p->kind == 0) {
+            if (l->opt.trace) fprintf(stderr, "%s\n", p->path);
             ordered_add(l, p->f);
             comdat_dedup(l);
             if (nbatch == capbatch) {
@@ -651,7 +837,7 @@ int main(int argc, char **argv) {
                 nbatch = 0;
             }
             if (p->kind == 1) process_archive(l, p->ar);
-            else add_dso(l, p->f);
+            else { if (l->opt.trace) fprintf(stderr, "%s\n", p->path); add_dso(l, p->f); }
         }
     }
     if (nbatch) {
@@ -662,6 +848,11 @@ int main(int argc, char **argv) {
 
     prof_mark("register");
     sym_finalize(l);
+    for (size_t i = 0; i < l->nrequire_defined; i++) {
+        Symbol *s = sym_find(l->require_defined[i]);
+        if (!s || s->state != 1)
+            die("required symbol '%s' is not defined", l->require_defined[i]);
+    }
     prof_mark("resolve");
     reloc_prescan(l);
     prof_mark("prescan");
@@ -670,6 +861,7 @@ int main(int argc, char **argv) {
     l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0);
     if (l->has_dynamic) dyn_prepare(l);
     symtab_prepare(l);
+    build_id_prepare(l);
     prof_mark("prepare");
 
     layout_sections(l);
@@ -682,7 +874,18 @@ int main(int argc, char **argv) {
     prof_mark("copy");
     reloc_apply(l);
     prof_mark("relocate");
+    build_id_finalize(l);
     link_write(l);
+    if (l->opt.print_map) print_link_map(l, stdout);
+    if (l->opt.map_file) {
+        FILE *mf = fopen(l->opt.map_file, "w");
+        if (mf) { print_link_map(l, mf); fclose(mf); }
+    }
+    if (l->opt.stats || prof_on) {
+        fprintf(stderr, "tld-stats objects=%zu symbols=%zu sections=%llu size=%llu\n",
+                l->nordered, l->nglobal_syms, (unsigned long long)l->shnum,
+                (unsigned long long)l->file_size);
+    }
     prof_mark("write");
     if (prof_on) fprintf(stderr, "tld-phase total      %8.3f ms\n", now_ms() - prof_start);
     pool_shutdown();

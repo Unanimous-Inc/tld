@@ -22,11 +22,15 @@ tld -pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 -o hello \
     hello.o -lc "$(gcc -print-file-name=crtendS.o)" /usr/lib/crtn.o
 ```
 
-Supported today: relocatable ELF64 x86-64 objects, archives (`.a`), shared
-libraries (`.so`, SysV hash, DT_NEEDED, PLT/GOT and dynamic relocations), PIE
-and non-PIE executables, shared-library output, COMDAT groups, common symbols,
-GNU ld script `GROUP`/`INPUT` expansion for `-lc`, and the common x86-64
-relocation types.
+Supported today: relocatable ELF64 x86-64 objects, archives (`.a`, including
+`--whole-archive`), shared libraries (`.so`, DT_NEEDED, PLT/GOT and dynamic
+relocations), PIE and non-PIE executables, shared-library output with `-soname`,
+COMDAT groups, common symbols, GNU ld script `GROUP`/`INPUT` expansion for `-lc`,
+and the common x86-64 relocation types. Output supports GNU and SysV hash
+tables (`--hash-style`), `--build-id`, `-z relro`, `-E`/`--export-dynamic`,
+`-u`/`--require-defined`, `-t`, `-M`/`--Map`, `--stats`, response files
+(`@file`), `--help` and `--version`. The full mold parity checklist and the
+remaining gaps are in `docs/mold-parity.md`.
 
 ## Test
 
@@ -93,7 +97,6 @@ work plus scheduler time, not a single hot loop. `bench/results/last.md` carries
 the phase table and fault counts for every run.
 
 ## Decision rule
-## Decision rule
 
 Shahzain's rule: if tld does not beat mold in under three days after tld's
 development finishes, mold is the best linker and is what Tandem ships, with
@@ -113,9 +116,9 @@ bake-off are tracked under **Roadmap**.
 ### Remaining before the finish line
 
 - `.eh_frame_hdr` generation and full `.eh_frame` handling.
-- `.gnu.hash` output alongside `.hash`.
 - symbol version requirements (`.gnu.version_r`) for versioned shared libs.
 - copy relocations and full non-PIE dynamic data references.
 - TLS (`PT_TLS`, `TPOFF`/`GOTTPOFF` relocations).
-- `--build-id`, `--gc-sections`, `.symtab`/`.strtab` output.
+- `--gc-sections` and ICF.
 - linker-script output layouts beyond library `GROUP`/`INPUT` expansion.
+- the remaining arm64/RISC-V/PowerPC/s390x targets in `docs/mold-parity.md`.
