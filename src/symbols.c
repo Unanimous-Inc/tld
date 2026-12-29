@@ -24,6 +24,14 @@ static size_t sym_overflow_cap, sym_overflow_used;
 static pthread_mutex_t sym_overflow_mu = PTHREAD_MUTEX_INITIALIZER;
 static __thread Symbol *tls_sym_ptr;
 static __thread size_t tls_sym_left;
+static __thread size_t tls_new_syms;
+
+static void tls_flush_new_syms(void) {
+    if (!tls_new_syms) return;
+    __atomic_fetch_add(&nsyms_total, tls_new_syms, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&L->nglobal_syms, tls_new_syms, __ATOMIC_RELAXED);
+    tls_new_syms = 0;
+}
 
 static Symbol *sym_alloc(void) {
     if (!tls_sym_left) {
@@ -112,8 +120,8 @@ void sym_reserve(Link *l, size_t total, size_t global_entries) {
         sym_arena = huge_alloc(sym_arena_cap * sizeof(Symbol));
         sym_arena_used = 0;
         sym_block = sym_arena_cap / 8;
-        if (sym_block > 2048) sym_block = 2048;
-        if (sym_block < 64) sym_block = 64;
+        if (sym_block > 64) sym_block = 64;
+        if (sym_block < 8) sym_block = 8;
     }
     size_t want = 2048;
     size_t target = global_entries + global_entries / 2 + 1024;
@@ -136,7 +144,7 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create
         if (m == 0) {
             if (!create) return NULL;
             Symbol *s = sym_alloc();
-            s->name = name;
+            s->name = NULL;
             s->name_len = (uint32_t)len;
             s->hash = h;
             s->state = 0;
@@ -144,9 +152,9 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create
             uint64_t zero = 0;
             if (__atomic_compare_exchange_n(&sl->meta, &zero, meta, 0,
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                s->name = name;
                 __atomic_store_n(&sl->ptr, s, __ATOMIC_RELEASE);
-                __atomic_fetch_add(&nsyms_total, 1, __ATOMIC_RELAXED);
-                __atomic_fetch_add(&L->nglobal_syms, 1, __ATOMIC_RELAXED);
+                tls_new_syms++;
                 return s;
             }
             continue;
@@ -172,7 +180,9 @@ Symbol *sym_find(const char *name) {
 
 Symbol *sym_get_len(const char *name, size_t len) {
     uint32_t h = hash_bytes(name, len);
-    return sym_find_raw(name, len, h, 1);
+    Symbol *s = sym_find_raw(name, len, h, 1);
+    tls_flush_new_syms();
+    return s;
 }
 
 Symbol *sym_get(const char *name) {
@@ -290,6 +300,7 @@ void sym_register_object(InputFile *f) {
         }
         sym_unlock(s);
     }
+    tls_flush_new_syms();
 }
 
 /* archive probing: does this member define a symbol we still need? */
