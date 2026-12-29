@@ -225,80 +225,103 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
     s->is_import = 0;
 }
 
+static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nlen, uint32_t h) {
+    Elf64_Sym *es = &f->syms[i];
+    Symbol *s = sym_find_raw(name, nlen, h, 1);
+    uint8_t bind = ELF64_ST_BIND(es->st_info);
+    uint8_t type = ELF64_ST_TYPE(es->st_info);
+    f->symmap[i] = s;
+
+    if (es->st_shndx == SHN_UNDEF) {
+        __atomic_fetch_add(&s->undefined_refs, 1, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
+            if (bind == STB_GLOBAL)
+                __atomic_store_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
+            else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
+                __atomic_store_n(&s->binding, STB_WEAK, __ATOMIC_RELAXED);
+        }
+        if (type != STT_NOTYPE && __atomic_load_n(&s->type, __ATOMIC_RELAXED) == STT_NOTYPE)
+            __atomic_store_n(&s->type, type, __ATOMIC_RELAXED);
+        return;
+    }
+    sym_lock(s);
+    if (es->st_shndx == SHN_COMMON) {
+        uint64_t align = es->st_value ? es->st_value : 1;
+        if (s->state == 3) {
+            if (es->st_size > s->common_size) s->common_size = es->st_size;
+            if (align > s->common_align) s->common_align = align;
+            if (bind == STB_GLOBAL) s->binding = STB_GLOBAL;
+        } else if (s->state == 0) {
+            s->state = 3;
+            s->file = f;
+            s->common_size = es->st_size;
+            s->common_align = align;
+            s->type = type;
+            s->binding = bind;
+        } else if (s->state == 2) {
+            s->state = 3;
+            s->file = f;
+            s->common_size = es->st_size;
+            s->common_align = align;
+            s->binding = bind;
+        }
+    } else if (es->st_shndx == SHN_ABS) {
+        if (s->state == 0 || s->state == 3 || s->state == 2) {
+            s->state = 1;
+            s->file = f;
+            s->isec = NULL;
+            s->value = es->st_value;
+            s->abs_sec = SHN_ABS;
+            s->type = type;
+            s->binding = bind;
+            s->sym_size = es->st_size;
+            s->is_import = 0;
+        }
+    } else if (es->st_shndx < (uint32_t)f->nisec) {
+        InputSection *is = &f->isecs[es->st_shndx];
+        if (is->discarded) { sym_unlock(s); return; }
+        if (is->outsec < 0) { sym_unlock(s); return; }
+        if (s->state == 3) {
+            s->state = 0;
+            s->common_size = 0;
+        }
+        set_defined(s, f, is, es->st_value, type, bind, es->st_size);
+        s->abs_sec = -1;
+    }
+    sym_unlock(s);
+}
+
 void sym_register_object(InputFile *f) {
     if (!f->syms) return;
     if (nsyms_total * 10 >= sym_cap * 7)
         sym_rehash_to(sym_cap * 2);
-    for (size_t i = 1; i < f->nsyms; i++) {
-        Elf64_Sym *es = &f->syms[i];
-        if (es->st_name == 0) continue;
-        if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
-        const char *name = f->strtab + es->st_name;
-        if (!name[0]) continue;
-        size_t nlen = strlen(name);
-        uint32_t h = hash_bytes(name, nlen);
-        Symbol *s = sym_find_raw(name, nlen, h, 1);
-        uint8_t bind = ELF64_ST_BIND(es->st_info);
-        uint8_t type = ELF64_ST_TYPE(es->st_info);
-        f->symmap[i] = s;
-
-        if (es->st_shndx == SHN_UNDEF) {
-            __atomic_fetch_add(&s->undefined_refs, 1, __ATOMIC_RELAXED);
-            if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
-                if (bind == STB_GLOBAL)
-                    __atomic_store_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
-                else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
-                    __atomic_store_n(&s->binding, STB_WEAK, __ATOMIC_RELAXED);
-            }
-            if (type != STT_NOTYPE && __atomic_load_n(&s->type, __ATOMIC_RELAXED) == STT_NOTYPE)
-                __atomic_store_n(&s->type, type, __ATOMIC_RELAXED);
-            continue;
+    typedef struct { uint32_t idx, len, hash; } PreSym;
+    PreSym pre[128];
+    size_t i = 1, n = f->nsyms;
+    while (i < n) {
+        size_t end = MIN(n, i + ARRAY_SIZE(pre));
+        size_t np = 0;
+        /* hash a batch and prefetch each hash slot before probing it, so the
+           table miss is overlapped with hashing the following names. */
+        for (size_t j = i; j < end; j++) {
+            Elf64_Sym *es = &f->syms[j];
+            if (es->st_name == 0) continue;
+            if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
+            const char *name = f->strtab + es->st_name;
+            if (!name[0]) continue;
+            size_t nlen = strlen(name);
+            uint32_t h = hash_bytes(name, nlen);
+            pre[np].idx = (uint32_t)j;
+            pre[np].len = (uint32_t)nlen;
+            pre[np].hash = h;
+            np++;
+            __builtin_prefetch(&sym_slots[h & (sym_cap - 1)], 1, 2);
         }
-        sym_lock(s);
-        if (es->st_shndx == SHN_COMMON) {
-            uint64_t align = es->st_value ? es->st_value : 1;
-            if (s->state == 3) {
-                if (es->st_size > s->common_size) s->common_size = es->st_size;
-                if (align > s->common_align) s->common_align = align;
-                if (bind == STB_GLOBAL) s->binding = STB_GLOBAL;
-            } else if (s->state == 0) {
-                s->state = 3;
-                s->file = f;
-                s->common_size = es->st_size;
-                s->common_align = align;
-                s->type = type;
-                s->binding = bind;
-            } else if (s->state == 2) {
-                s->state = 3;
-                s->file = f;
-                s->common_size = es->st_size;
-                s->common_align = align;
-                s->binding = bind;
-            }
-        } else if (es->st_shndx == SHN_ABS) {
-            if (s->state == 0 || s->state == 3 || s->state == 2) {
-                s->state = 1;
-                s->file = f;
-                s->isec = NULL;
-                s->value = es->st_value;
-                s->abs_sec = SHN_ABS;
-                s->type = type;
-                s->binding = bind;
-                s->sym_size = es->st_size;
-                s->is_import = 0;
-            }
-        } else if (es->st_shndx < (uint32_t)f->nisec) {
-            InputSection *is = &f->isecs[es->st_shndx];
-            if (is->discarded) { sym_unlock(s); continue; }
-            if (is->outsec < 0) { sym_unlock(s); continue; }
-            if (s->state == 3) {
-                s->state = 0;
-                s->common_size = 0;
-            }
-            set_defined(s, f, is, es->st_value, type, bind, es->st_size);
-            s->abs_sec = -1;
+        for (size_t k = 0; k < np; k++) {
+            const char *name = f->strtab + f->syms[pre[k].idx].st_name;
+            sym_register_one(f, pre[k].idx, name, pre[k].len, pre[k].hash);
         }
-        sym_unlock(s);
+        i = end;
     }
     tls_flush_new_syms();
 }
