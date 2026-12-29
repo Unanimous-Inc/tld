@@ -53,10 +53,14 @@ void pool_init(int nw) {
     if (nw < 0) nw = 0;
     if (nw > MAX_WORKERS) nw = MAX_WORKERS;
     nworkers = nw;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 512 * 1024);
     for (int i = 0; i < nworkers; i++) {
-        if (pthread_create(&workers[i], NULL, worker_main, NULL) != 0)
+        if (pthread_create(&workers[i], &attr, worker_main, NULL) != 0)
             die("cannot create worker thread %d", i);
     }
+    pthread_attr_destroy(&attr);
     pool_started = 1;
 }
 

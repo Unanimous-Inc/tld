@@ -16,26 +16,37 @@ static Symbol *sym_list;
 static int sym_list_built;
 Link *L;
 
-typedef struct SymChunk {
-    struct SymChunk *prev;
-    size_t used;
-    Symbol syms[SYM_CHUNK];
-} SymChunk;
-
-static SymChunk *sym_chunks;
-static pthread_mutex_t chunk_mu = PTHREAD_MUTEX_INITIALIZER;
-static __thread SymChunk *tls_chunk;
+static Symbol *sym_arena;
+static size_t sym_arena_cap;
+static size_t sym_arena_used;
+static size_t sym_block;
+static Symbol *sym_overflow;
+static size_t sym_overflow_cap, sym_overflow_used;
+static pthread_mutex_t sym_overflow_mu = PTHREAD_MUTEX_INITIALIZER;
+static __thread Symbol *tls_sym_ptr;
+static __thread size_t tls_sym_left;
 
 static Symbol *sym_alloc(void) {
-    if (!tls_chunk || tls_chunk->used == SYM_CHUNK) {
-        SymChunk *c = huge_alloc(sizeof(SymChunk));
-        pthread_mutex_lock(&chunk_mu);
-        c->prev = sym_chunks;
-        sym_chunks = c;
-        pthread_mutex_unlock(&chunk_mu);
-        tls_chunk = c;
+    if (!tls_sym_left) {
+        size_t start = __atomic_fetch_add(&sym_arena_used, sym_block, __ATOMIC_RELAXED);
+        if (start + sym_block <= sym_arena_cap) {
+            tls_sym_ptr = &sym_arena[start];
+            tls_sym_left = sym_block;
+        } else {
+            pthread_mutex_lock(&sym_overflow_mu);
+            if (sym_overflow_used + sym_block > sym_overflow_cap) {
+                sym_overflow_cap = sym_block * 8;
+                sym_overflow = xcalloc(sym_overflow_cap, sizeof(Symbol));
+                sym_overflow_used = 0;
+            }
+            tls_sym_ptr = &sym_overflow[sym_overflow_used];
+            sym_overflow_used += sym_block;
+            tls_sym_left = sym_block;
+            pthread_mutex_unlock(&sym_overflow_mu);
+        }
     }
-    Symbol *s = &tls_chunk->syms[tls_chunk->used++];
+    Symbol *s = tls_sym_ptr++;
+    tls_sym_left--;
     s->abs_sec = -1;
     s->dynsym_idx = -1;
     s->got_idx = -1;
@@ -89,6 +100,14 @@ void sym_init(Link *l) {
 }
 
 void sym_reserve(Link *l, size_t total) {
+    if (!sym_arena) {
+        sym_arena_cap = total + 16;
+        sym_arena = huge_alloc(sym_arena_cap * sizeof(Symbol));
+        sym_arena_used = 0;
+        sym_block = sym_arena_cap / 8;
+        if (sym_block > 2048) sym_block = 2048;
+        if (sym_block < 64) sym_block = 64;
+    }
     size_t want = 2048;
     while (want < total * 2 + 1024) want <<= 1;
     if (!table_ready || sym_cap < want) sym_table_alloc(want);
