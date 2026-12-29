@@ -6,6 +6,8 @@ import os
 import platform
 import shutil
 import statistics
+import resource
+import re
 import subprocess
 import sys
 import time
@@ -54,10 +56,12 @@ def link_cmd(linker, manifest, outpath, crt):
 
 
 def run_once(cmd):
+    r0 = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt
     t0 = time.perf_counter_ns()
     p = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     t1 = time.perf_counter_ns()
-    return (t1 - t0) / 1e6, p.returncode, p.stderr.decode(errors="replace")
+    r1 = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt
+    return (t1 - t0) / 1e6, p.returncode, p.stderr.decode(errors="replace"), r1 - r0
 
 
 def main() -> int:
@@ -94,7 +98,7 @@ def main() -> int:
             out = os.path.join(OUTDIR, f"{cname}-{lname}")
             cmd = link_cmd(lpath, manifest, out, crt)
             # verify
-            t, rc, err = run_once(cmd)
+            t, rc, err, _mf = run_once(cmd)
             if rc != 0:
                 print(f"{cname}/{lname}: link failed ({rc}): {err.strip()[:300]}")
                 results[cname][lname] = {"error": err.strip()[:300]}
@@ -117,20 +121,34 @@ def main() -> int:
                 results[cname][lname] = {"error": "output mismatch"}
                 continue
             times = []
+            flts = []
             for _ in range(reps):
-                dt, rc, err = run_once(cmd)
+                dt, rc, err, mf = run_once(cmd)
                 if rc != 0:
                     break
                 times.append(dt)
+                flts.append(mf)
             if len(times) != reps:
                 results[cname][lname] = {"error": "intermittent failure"}
                 continue
-            results[cname][lname] = {
+            entry = {
                 "median_ms": round(statistics.median(times), 3),
                 "min_ms": round(min(times), 3),
                 "reps": reps,
+                "minflt_median": int(statistics.median(flts)),
                 "samples_ms": [round(x, 3) for x in times],
             }
+            if lname == "tld":
+                env = dict(os.environ)
+                env["TLD_PROFILE"] = "1"
+                prof = {}
+                for _ in range(5):
+                    pr = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+                    for m in re.finditer(r"tld-phase (\S+)\s+([0-9.]+) ms", pr.stderr.decode(errors="replace")):
+                        prof.setdefault(m.group(1), []).append(float(m.group(2)))
+                entry["phases_min_ms"] = {k: round(min(v), 3) for k, v in prof.items()}
+                entry["phases_median_ms"] = {k: round(statistics.median(v), 3) for k, v in prof.items()}
+            results[cname][lname] = entry
             print(f"{cname:7s} {lname:5s} median {statistics.median(times):8.2f} ms  min {min(times):8.2f} ms")
 
     load = open("/proc/loadavg").read().strip()
@@ -148,18 +166,28 @@ def main() -> int:
     lines = []
     lines.append(f"# tld benchmark (on {platform.node()}, loadavg {load})")
     lines.append("")
-    lines.append("| corpus | linker | median ms | min ms | reps | vs mold |")
-    lines.append("|---|---|---:|---:|---:|---:|")
+    lines.append("| corpus | linker | median ms | min ms | reps | minor faults | vs mold |")
+    lines.append("|---|---|---:|---:|---:|---:|---:|")
     for cname in args.corpora.split(","):
         res = results.get(cname, {})
         mold_med = res.get("mold", {}).get("median_ms")
         for lname, _ in linkers:
             r = res.get(lname)
             if not r or "median_ms" not in r:
-                lines.append(f"| {cname} | {lname} | - | - | - | {r.get('error','missing') if r else 'missing'} |")
+                lines.append(f"| {cname} | {lname} | - | - | - | - | {r.get('error','missing') if r else 'missing'} |")
                 continue
             ratio = f"{r['median_ms'] / mold_med:.2f}x" if mold_med else "-"
-            lines.append(f"| {cname} | {lname} | {r['median_ms']:.2f} | {r['min_ms']:.2f} | {r['reps']} | {ratio} |")
+            lines.append(f"| {cname} | {lname} | {r['median_ms']:.2f} | {r['min_ms']:.2f} | {r['reps']} | {r.get('minflt_median','-')} | {ratio} |")
+    lines.append("")
+    lines.append("## tld phase timings (min of 5 profiled runs)")
+    lines.append("")
+    lines.append("| corpus | phase | min ms | median ms |")
+    lines.append("|---|---|---:|---:|")
+    for cname in args.corpora.split(","):
+        r = results.get(cname, {}).get("tld", {})
+        for k, v in r.get("phases_min_ms", {}).items():
+            med = r.get("phases_median_ms", {}).get(k, v)
+            lines.append(f"| {cname} | {k} | {v:.3f} | {med:.3f} |")
     text = "\n".join(lines) + "\n"
     with open(args.md, "w") as f:
         f.write(text)

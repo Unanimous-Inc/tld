@@ -1,0 +1,173 @@
+# tld — mold parity checklist
+
+Every mold feature and CLI option, from mold 3.1.0's own `mold --help` and documentation.
+A row is `[x]` only when `tld` implements it and the tests or benchmark exercise it.
+Anything unticked is a gap that must be filled before the bake-off; no fast subset.
+
+Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
+
+## Targets and formats
+
+| Feature | Option / file format | Status | Notes |
+|---|---|---|---|
+| ELF64 x86-64 input and output | `-m elf_x86_64` | [x] | object, archive, shared lib, PIE, EXEC, ET_DYN |
+| ELF32 x86 (i386) | `-m elf_i386` | [ ] | |
+| arm64 / AArch64 (LE and BE) | `-m aarch64linux` / `aarch64elf` / `aarch64elfb` | [ ] | |
+| arm32 EABI | `-m armelf_linux_eabi` | [ ] | |
+| RISC-V 32/64 (LE and BE) | `-m elf64lriscv` / `elf32lriscv` etc. | [ ] | |
+| PowerPC 32/64 (BE and LE) | `-m elf64ppc` / `elf64lppc` / `elf32ppc` | [ ] | |
+| s390x | `-m elf64_s390` | [ ] | |
+| LoongArch 32/64 | `-m elf64loongarch` / `elf32loongarch` | [ ] | |
+| SPARC64, m68k, SH | `-m elf64_sparc`, `-m m68kelf`, `-m shlelf_linux` | [ ] | |
+| Relocatable object input | `.o` (ET_REL) | [x] | mmap'd, straight from file |
+| Static archive input | `.a` | [x] | sequential symbol-index pull; index speed-up pending |
+| Thin archive input | `.a` with thin members | [ ] | |
+| Shared library input | `.so` (ET_DYN) | [x] | `.dynsym` + DT_NEEDED |
+| PIE executable output | `-pie` / `--pic-executable` | [x] | `DF_1_PIE`, PT_PHDR |
+| Non-PIE executable output | `-no-pie` / `--no-pic-executable` | [x] | |
+| Shared library output | `-shared` / `--Bshareable` | [x] | exports globals, no interp |
+| Static PIE output | `-static-pie` | [ ] | |
+| Relocatable output | `-r`, `-i`, `--relocatable` | [ ] | |
+| Linker scripts | `-T FILE`, `--script FILE`, `--default-script` | [ ] | only library `GROUP`/`INPUT` expansion today |
+| Binary output | `--oformat=binary` | [ ] | |
+| Reproducible output / repro | `--repro` | [ ] | |
+| Map file | `-M`, `--print-map`, `--Map FILE` | [ ] | |
+| Dependency file (Make) | `--dependency-file=FILE` | [ ] | |
+| CMake / autotools drop-in | `mold -run`, `-B` wrapper, `LD=mold` | [ ] | |
+| Tandem in-process link (tld extension) | in-memory object handoff API | [ ] | design goal beyond mold |
+
+## Sections, symbols and relocations
+
+| Feature | Option / mechanism | Status | Notes |
+|---|---|---|---|
+| COMDAT group dedup | `SHT_GROUP` GRP_COMDAT | [x] | |
+| Common symbols | `SHN_COMMON` | [x] | merged into `.bss` |
+| Weak / strong symbol resolution | ELF bindings | [x] | weak vs strong, multiple-def errors |
+| Local and section symbols | `STB_LOCAL`, `STT_SECTION` | [x] | |
+| GOT / PLT | `.got`, `.got.plt`, `.plt` | [x] | lazy PLT, JUMP_SLOT, GLOB_DAT |
+| Dynamic relocations | `.rela.dyn`, `.rela.plt` | [x] | RELATIVE, GLOB_DAT, JUMP_SLOT, 64, COPY |
+| Copy relocations | `R_X86_64_COPY`, `-z nocopyreloc` | [x] | basic path; not yet covered by a test |
+| Symbol tables in output | `.symtab`, `.strtab` | [x] | default on, `-s` strips |
+| Section header control | `-z sectionheader` / `-z nosectionheader` | [x] / [ ] | section headers emitted |
+| `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [ ] | concatenated; `.eh_frame_hdr` generation missing |
+| `.hash` (SysV) | `--hash-style=sysv` | [x] | |
+| `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [ ] | |
+| Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [ ] | |
+| TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [ ] | sections mapped, relocations pending |
+| IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [ ] | |
+| Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [ ] | accepted/ignored today |
+| Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [ ] | |
+| RELRO | `-z relro` / `-z norelro` | [ ] | no PT_GNU_RELRO yet |
+| Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-if-needed` | [ ] | PT_GNU_STACK always RW |
+| Text relocation checks | `-z text`, `-z notext`, `-z textoff` | [ ] | |
+| ICF | `--icf=[all,safe,none]`, `--ignore-data-address-equality` | [ ] | |
+| GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [ ] | |
+| Section shuffling / reordering | `--shuffle-sections[=SEED]`, `--reverse-sections`, `--sort-section`, `--sort-common` | [ ] | |
+| Emit relocations | `--emit-relocs`, `-q` | [ ] | |
+| Zero-to-bss | `--zero-to-bss` | [ ] | |
+| LTO (LLVM plugin, modern LTO) | plugin interface | [ ] | |
+| Relocation relaxation | `--relax` / `--no-relax` | [ ] | GOTPCRELX left unrelaxed |
+| Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
+| Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [ ] | |
+| Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | |
+| RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [ ] | |
+| SHF_MERGE string merging | `.rodata.str*` | [ ] | concatenated today |
+| Note sections | `.note.*` | [x] | concatenated into `.note.gnu.property` / build-id |
+| Init/fini arrays | `.init_array`, `.fini_array`, `.preinit_array` | [x] | relative relocations emitted |
+
+## Options
+
+### General, inputs and output
+
+| Option | Status | Notes |
+|---|---|---|
+| `--help`, `-v`/`--version`, `-V` | [ ] | not printed yet |
+| `-(`, `--start-group`, `-)`, `--end-group` | [ ] | archives not grouped yet |
+| `-C DIR`, `--directory DIR` | [ ] | |
+| `-L DIR`, `--library-path DIR` | [x] | |
+| `-l LIBNAME`, `--library LIBNAME` | [x] | `.so`, `.a`, linker-script `GROUP` |
+| `-o FILE`, `--output FILE` | [x] | |
+| `-m TARGET` | [x]/[ ] | accepts x86-64 only |
+| `--Bdynamic`, `--dy`, `--Bstatic`, `--dn`, `--static` | [x]/[ ] | flags accepted; archives not yet chosen for `-static` |
+| `--start-lib`, `--end-lib` | [ ] | |
+| `--whole-archive`, `--no-whole-archive` | [ ] | |
+| `--push-state`, `--pop-state` | [ ] | |
+| `--as-needed`, `--no-as-needed` | [x]/[ ] | accepted/ignored; every DSO is NEEDED |
+| `--no-undefined`, `-z defs`, `-z undefs`, `--unresolved-symbols=...`, `--warn-unresolved-symbols`, `--error-unresolved-symbols` | [x]/[ ] | default strict resolution only |
+| `--require-defined SYMBOL`, `-u SYMBOL`/`--undefined SYMBOL`, `--undefined-glob PATTERN` | [ ] | |
+| `--allow-multiple-definition` | [x] | |
+| `--wrap SYMBOL` | [ ] | |
+| `--defsym=SYMBOL=VALUE` | [ ] | |
+| `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [ ] | |
+| `--dynamic-list=FILE`, `--dynamic-list-data` | [ ] | |
+| `--exclude-libs LIB,...` | [ ] | |
+| `--retain-symbols-file FILE` | [ ] | |
+| `-s`, `--strip-all`, `-S`, `--strip-debug`, `-X`, `--discard-locals`, `--discard-none` | [x]/[ ] | `-s` drops `.symtab`; debug stripping not done |
+| `--unique PATTERN` | [ ] | |
+| `-n`/`--nmagic`, `--no-nmagic`, `-N`/`--omagic`, `--no-omagic` | [ ] | |
+| `--oformat=binary` | [ ] | |
+| `--mmap-output-file`, `--no-mmap-output-file` | [x]/[ ] | output file mmap'd MAP_SHARED and prefaulted in parallel; flag accepted |
+| `--image-base ADDR`, `--section-start=SECTION=ADDR`, `--Ttext=ADDR`, `--Tdata=ADDR`, `--Tbss=ADDR`, `--Ttext-segment=ADDR` | [ ] | |
+| `--spare-dynamic-tags NUMBER`, `--spare-program-headers NUMBER` | [ ] | |
+| `--rosegment`, `--no-rosegment` | [x]/[ ] | separate R and RX segments |
+| `-z separate-loadable-segments`, `-z separate-code`, `-z noseparate-code` | [x]/[ ] | 3 LOAD segments |
+| `-z max-page-size=VALUE`, `-z common-page-size=VALUE`, `-z stack-size=VALUE` | [ ] | page size fixed 4096 |
+| `--build-id[=...]`, `--no-build-id` | [ ] | accepted, not emitted |
+| `--package-metadata=...` | [ ] | |
+| `--insert-timestamp` (Windows) | n/a | |
+| `--shuffle-sections[=SEED]`, `--reverse-sections` | [ ] | |
+| `--zero-to-bss` | [ ] | |
+| `--sort-section`, `--sort-common`, `--warn-common`, `--warn-once` | [ ] | |
+| `--print-map`, `-M`, `--Map FILE` | [ ] | |
+| `--print-gc-sections[=FILE]`, `--print-icf-sections[=FILE]` | [ ] | |
+| `--stats`, `--perf` | [ ] | |
+| `--quick-exit`, `--no-quick-exit` | [ ] | |
+| `--fork`, `--no-fork` | [ ] | |
+| `--threads`, `--no-threads`, `--thread-count COUNT`, `--threads=COUNT` | [x]/[ ] | fixed 3-worker pthread pool (plus main); flags not parsed yet |
+| `--noinhibit-exec`, `--fatal-warnings`, `--no-fatal-warnings`, `-w`/`--no-warnings` | [ ] | |
+| `--color-diagnostics[=...]`, `--no-color-diagnostics` | [ ] | |
+| `--demangle`, `--no-demangle` | [ ] | |
+| `-t`, `--trace`, `--trace-symbol SYMBOL`/`-y SYMBOL` | [ ] | |
+| `--chroot DIR`, `--sysroot DIR` | [ ] | |
+| `--run COMMAND ARG...` | [ ] | |
+| `-r`, `-i`, `--relocatable` | [ ] | |
+| `--repro` | [ ] | |
+| `-T FILE`, `--script FILE` | [ ] | only `GROUP`/`INPUT`/`AS_NEEDED` parsed from library scripts |
+| `--eh-frame-hdr`, `--no-eh-frame-hdr` | [ ] | accepted, section not generated |
+| `--hash-style [sysv,gnu,both,none]` | [x]/[ ] | SysV only |
+| `--version-script FILE`, `--undefined-version`, `--no-undefined-version` | [ ] | |
+| `--dynamic-linker FILE`/`-I FILE`, `--no-dynamic-linker` | [x]/[ ] | parsed |
+| `-e SYMBOL`/`--entry SYMBOL` | [x] | |
+| `--init SYMBOL`, `--fini SYMBOL` | [ ] | |
+| `-h LIBNAME`/`--soname LIBNAME` | [ ] | |
+| `-F LIBNAME`/`--filter`, `-f SHLIB`/`--auxiliary`, `-P AUDITLIB`/`--depaudit`, `--audit LIBNAME` | [ ] | |
+| `--rpath DIR`, `--rpath-link DIR`, `--enable-new-dtags`, `--disable-new-dtags`, `-z nodefaultlib`, `-z nodefaultlib` | [ ] | |
+| `-z now`, `-z lazy` | [x] | |
+| `-z relro`, `-z norelro`, `-z rodynamic` | [ ] | |
+| `-z global`, `-z initfirst`, `-z interpose`, `-z nodelete`, `-z nodlopen`, `-z nodump`, `-z origin` | [ ] | |
+| `-z keep-text-section-prefix`, `-z nokeep-text-section-prefix` | [ ] | |
+| `-z start-stop-visibility=[hidden,protected]` | [ ] | |
+| `-z nocopyreloc` | [ ] | |
+| `-z rewrite-endbr`, `-z norewrite-endbr` | [ ] | |
+| `-z sectionheader`, `-z nosectionheader` | [x]/[ ] | |
+| `-z execstack*`, `-z text*` | [ ] | |
+| `--Bsymbolic`, `--Bsymbolic-functions`, `--Bsymbolic-non-weak`, `--Bsymbolic-non-weak-functions`, `--Bno-symbolic` | [ ] | |
+| `--apply-dynamic-relocs`, `--no-apply-dynamic-relocs` | [ ] | |
+| `--pack-dyn-relocs=...`, `-z pack-relative-relocs`, `-z nopack-relative-relocs` | [ ] | |
+| `--section-start`, `--Ttext`, `--Tdata`, `--Tbss`, `--Ttext-segment` | [ ] | |
+| `--icf=...`, `--no-icf`, `--ignore-data-address-equality` | [ ] | |
+| `--gc-sections`, `--no-gc-sections` | [ ] | |
+| `--relax`, `--no-relax` | [ ] | |
+| `--fat-lto-objects`, `--no-fat-lto-objects` | [ ] | |
+| `--compact-debug`, `--compress-debug-sections=...` | [ ] | |
+| `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | |
+| `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [ ] | |
+| `--warn-textrel`, `--warn-shared-textrel` | [ ] | |
+| `--dc`, `--dp`, `-O NUMBER`, `-Q`, `-Y`, `-z common-page-size=`, `-z muldefs` (aliases) | ignored/not parsed | compatibility aliases to cover |
+| `--execute-only` | [ ] | |
+
+## Verification plan
+
+Every row that becomes `[x]` gets at least one test case in `tests/` or is exercised by
+`bench/bench.py`. The checklist is the source of the parity claim; a row not ticked is
+not claimed in the README.

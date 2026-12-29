@@ -2,27 +2,33 @@
 
 void symtab_prepare(Link *l) {
     if (!l->opt.emit_symtab) return;
-    Buf str = {0};
-    buf_append_u8(&str, 0);
+    size_t strsize = 1;
     size_t count = 0;
-    for (size_t b = 0; b < l->sym_buckets_size; b++) {
-        for (Symbol *s = l->sym_buckets[b]; s; s = s->next) {
-            if (s->state == 5) continue;
-            if (s->state == 0 && s->binding != STB_WEAK) continue;
-            if (s->visibility == STV_HIDDEN && s->state == 1) continue;
-            if (l->nout_syms == l->cap_out_syms) {
-                l->cap_out_syms = l->cap_out_syms ? l->cap_out_syms * 2 : 256;
-                l->out_syms = xrealloc(l->out_syms, l->cap_out_syms * sizeof(Symbol *));
-            }
-            l->out_syms[l->nout_syms++] = s;
-            s->symtab_off = (uint32_t)str.len;
-            buf_append_str(&str, s->name);
-            buf_append_u8(&str, 0);
-            count++;
-        }
+    for (Symbol *s = l->sym_list; s; s = s->next) {
+        if (s->state == 5) continue;
+        if (s->state == 0 && s->binding != STB_WEAK) continue;
+        if (s->visibility == STV_HIDDEN && s->state == 1) continue;
+        strsize += (size_t)s->name_len + 1;
+        count++;
     }
+    uint8_t *strp = xcalloc(1, strsize);
+    size_t pos = 1;
+    for (Symbol *s = l->sym_list; s; s = s->next) {
+        if (s->state == 5) continue;
+        if (s->state == 0 && s->binding != STB_WEAK) continue;
+        if (s->visibility == STV_HIDDEN && s->state == 1) continue;
+        if (l->nout_syms == l->cap_out_syms) {
+            l->cap_out_syms = l->cap_out_syms ? l->cap_out_syms * 2 : 256;
+            l->out_syms = xrealloc(l->out_syms, l->cap_out_syms * sizeof(Symbol *));
+        }
+        l->out_syms[l->nout_syms++] = s;
+        s->symtab_off = (uint32_t)pos;
+        memcpy(strp + pos, s->name, s->name_len);
+        pos += (size_t)s->name_len + 1;
+    }
+    Buf str = { .p = strp, .len = strsize, .cap = strsize };
     l->os[OS_STRTAB].gen = str;
-    l->os[OS_STRTAB].size = str.len;
+    l->os[OS_STRTAB].size = strsize;
     l->os[OS_SYMTAB].size = (count + 1) * 24;
 }
 

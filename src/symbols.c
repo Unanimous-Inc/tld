@@ -1,71 +1,151 @@
 #include "tld.h"
+#include <pthread.h>
 
-static Symbol **buckets;
-static size_t nbuckets;
+#define SYM_CHUNK 4096
+
+typedef struct {
+    _Atomic uint64_t meta;
+    _Atomic(Symbol *) ptr;
+} SymSlot;
+
+static SymSlot *sym_slots;
+static size_t sym_cap;
 static size_t nsyms_total;
+static int table_ready;
+static Symbol *sym_list;
+static int sym_list_built;
 Link *L;
 
-void sym_init(Link *l) {
-    L = l;
-    nbuckets = 1u << 16;
-    buckets = xcalloc(nbuckets, sizeof(Symbol *));
-    nsyms_total = 0;
-    l->sym_buckets = buckets;
-    l->sym_buckets_size = nbuckets;
-}
+typedef struct SymChunk {
+    struct SymChunk *prev;
+    size_t used;
+    Symbol syms[SYM_CHUNK];
+} SymChunk;
 
-static void sym_rehash(void) {
-    if (nsyms_total * 4 < nbuckets * 3) return;
-    size_t newn = nbuckets * 2;
-    Symbol **nb = xcalloc(newn, sizeof(Symbol *));
-    for (size_t i = 0; i < nbuckets; i++) {
-        Symbol *s = buckets[i];
-        while (s) {
-            Symbol *next = s->next;
-            size_t h = s->hash & (newn - 1);
-            s->next = nb[h];
-            nb[h] = s;
-            s = next;
-        }
-    }
-    free(buckets);
-    buckets = nb;
-    nbuckets = newn;
-    L->sym_buckets = buckets;
-    L->sym_buckets_size = newn;
-}
+static SymChunk *sym_chunks;
+static pthread_mutex_t chunk_mu = PTHREAD_MUTEX_INITIALIZER;
+static __thread SymChunk *tls_chunk;
 
-Symbol *sym_find(const char *name) {
-    if (!name) return NULL;
-    uint32_t h = hash_bytes(name, strlen(name));
-    size_t b = h & (nbuckets - 1);
-    for (Symbol *s = buckets[b]; s; s = s->next) {
-        if (s->hash == h && strcmp(s->name, name) == 0) return s;
+static Symbol *sym_alloc(void) {
+    if (!tls_chunk || tls_chunk->used == SYM_CHUNK) {
+        SymChunk *c = xcalloc(1, sizeof(SymChunk));
+        pthread_mutex_lock(&chunk_mu);
+        c->prev = sym_chunks;
+        sym_chunks = c;
+        pthread_mutex_unlock(&chunk_mu);
+        tls_chunk = c;
     }
-    return NULL;
-}
-
-Symbol *sym_get_len(const char *name, size_t len) {
-    uint32_t h = hash_bytes(name, len);
-    size_t b = h & (nbuckets - 1);
-    for (Symbol *s = buckets[b]; s; s = s->next) {
-        if (s->hash == h && strlen(s->name) == len && memcmp(s->name, name, len) == 0)
-            return s;
-    }
-    Symbol *s = xcalloc(1, sizeof(Symbol));
-    s->name = xstrndup(name, len);
-    s->hash = h;
-    s->state = 0;
+    Symbol *s = &tls_chunk->syms[tls_chunk->used++];
     s->abs_sec = -1;
     s->dynsym_idx = -1;
     s->got_idx = -1;
     s->plt_idx = -1;
-    s->next = buckets[b];
-    buckets[b] = s;
-    nsyms_total++;
-    L->nglobal_syms++;
-    sym_rehash();
     return s;
+}
+
+static inline void sym_lock(Symbol *s) {
+    while (__atomic_exchange_n(&s->sym_lock, 1, __ATOMIC_ACQUIRE)) {
+        __builtin_ia32_pause();
+    }
+}
+
+static inline void sym_unlock(Symbol *s) {
+    __atomic_store_n(&s->sym_lock, 0, __ATOMIC_RELEASE);
+}
+
+static void sym_table_alloc(size_t cap) {
+    free(sym_slots);
+    sym_slots = xcalloc(cap, sizeof(SymSlot));
+    sym_cap = cap;
+    table_ready = 1;
+}
+
+static inline uint64_t sym_meta(uint32_t h, uint32_t len) {
+    return ((uint64_t)(len & 0xffffu) << 32) | h;
+}
+
+static void sym_rehash_to(size_t cap) {
+    SymSlot *old = sym_slots;
+    size_t oldcap = sym_cap;
+    sym_slots = xcalloc(cap, sizeof(SymSlot));
+    sym_cap = cap;
+    for (size_t j = 0; j < oldcap; j++) {
+        uint64_t m = old[j].meta;
+        if (!m) continue;
+        Symbol *s = old[j].ptr;
+        if (!s) continue;
+        uint32_t h = (uint32_t)m;
+        size_t i = h & (cap - 1);
+        while (sym_slots[i].meta) i = (i + 1) & (cap - 1);
+        sym_slots[i].meta = m;
+        sym_slots[i].ptr = s;
+    }
+    free(old);
+    table_ready = 1;
+}
+
+void sym_init(Link *l) {
+    L = l;
+    l->sym_list = NULL;
+}
+
+void sym_reserve(Link *l, size_t total) {
+    size_t want = 2048;
+    while (want < total * 2 + 1024) want <<= 1;
+    if (!table_ready || sym_cap < want) sym_table_alloc(want);
+}
+
+static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create) {
+    if (!table_ready) {
+        if (!create) return NULL;
+        sym_table_alloc(2048);
+    }
+    if (h == 0) h = 1;
+    uint64_t meta = sym_meta(h, (uint32_t)len);
+    size_t i = h & (sym_cap - 1);
+    for (;;) {
+        SymSlot *sl = &sym_slots[i];
+        uint64_t m = __atomic_load_n(&sl->meta, __ATOMIC_ACQUIRE);
+        if (m == 0) {
+            if (!create) return NULL;
+            Symbol *s = sym_alloc();
+            s->name = name;
+            s->name_len = (uint32_t)len;
+            s->hash = h;
+            s->state = 0;
+            s->sym_lock = 0;
+            uint64_t zero = 0;
+            if (__atomic_compare_exchange_n(&sl->meta, &zero, meta, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&sl->ptr, s, __ATOMIC_RELEASE);
+                __atomic_fetch_add(&nsyms_total, 1, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&L->nglobal_syms, 1, __ATOMIC_RELAXED);
+                return s;
+            }
+            continue;
+        }
+        if (m == meta) {
+            Symbol *s = __atomic_load_n(&sl->ptr, __ATOMIC_ACQUIRE);
+            while (!s) {
+                __builtin_ia32_pause();
+                s = __atomic_load_n(&sl->ptr, __ATOMIC_ACQUIRE);
+            }
+            if (s->name_len == len && memcmp(s->name, name, len) == 0)
+                return s;
+        }
+        i = (i + 1) & (sym_cap - 1);
+    }
+}
+
+Symbol *sym_find(const char *name) {
+    if (!name || !table_ready) return NULL;
+    size_t len = strlen(name);
+    return sym_find_raw(name, len, hash_bytes(name, len), 0);
+}
+
+Symbol *sym_get_len(const char *name, size_t len) {
+    uint32_t h = hash_bytes(name, len);
+    return sym_find_raw(name, len, h, 1);
 }
 
 Symbol *sym_get(const char *name) {
@@ -110,25 +190,35 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
 
 void sym_register_object(InputFile *f) {
     if (!f->syms) return;
+    if (nsyms_total * 10 >= sym_cap * 7)
+        sym_rehash_to(sym_cap * 2);
     for (size_t i = 1; i < f->nsyms; i++) {
         Elf64_Sym *es = &f->syms[i];
         if (es->st_name == 0) continue;
         if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
         const char *name = f->strtab + es->st_name;
         if (!name[0]) continue;
-        Symbol *s = sym_get(name);
+        size_t nlen = strlen(name);
+        uint32_t h = hash_bytes(name, nlen);
+        Symbol *s = sym_find_raw(name, nlen, h, 1);
         uint8_t bind = ELF64_ST_BIND(es->st_info);
         uint8_t type = ELF64_ST_TYPE(es->st_info);
         f->symmap[i] = s;
 
         if (es->st_shndx == SHN_UNDEF) {
-            s->undefined_refs++;
-            if (s->state == 0) {
-                /* keep binding weak only if every reference is weak */
-                if (s->binding != STB_WEAK || bind == STB_GLOBAL) s->binding = bind;
+            __atomic_fetch_add(&s->undefined_refs, 1, __ATOMIC_RELAXED);
+            if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
+                if (bind == STB_GLOBAL)
+                    __atomic_store_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
+                else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
+                    __atomic_store_n(&s->binding, STB_WEAK, __ATOMIC_RELAXED);
             }
-            if (type != STT_NOTYPE && s->type == STT_NOTYPE) s->type = type;
-        } else if (es->st_shndx == SHN_COMMON) {
+            if (type != STT_NOTYPE && __atomic_load_n(&s->type, __ATOMIC_RELAXED) == STT_NOTYPE)
+                __atomic_store_n(&s->type, type, __ATOMIC_RELAXED);
+            continue;
+        }
+        sym_lock(s);
+        if (es->st_shndx == SHN_COMMON) {
             uint64_t align = es->st_value ? es->st_value : 1;
             if (s->state == 3) {
                 if (es->st_size > s->common_size) s->common_size = es->st_size;
@@ -162,8 +252,8 @@ void sym_register_object(InputFile *f) {
             }
         } else if (es->st_shndx < (uint32_t)f->nisec) {
             InputSection *is = &f->isecs[es->st_shndx];
-            if (is->discarded) continue;
-            if (is->outsec < 0) continue;
+            if (is->discarded) { sym_unlock(s); continue; }
+            if (is->outsec < 0) { sym_unlock(s); continue; }
             if (s->state == 3) {
                 s->state = 0;
                 s->common_size = 0;
@@ -171,6 +261,7 @@ void sym_register_object(InputFile *f) {
             set_defined(s, f, is, es->st_value, type, bind, es->st_size);
             s->abs_sec = -1;
         }
+        sym_unlock(s);
     }
 }
 
@@ -193,60 +284,61 @@ int sym_archive_member_needed(InputFile *mf) {
 /* ---------- DSO symbol index ---------- */
 typedef struct DsoEntry {
     const char *name;
-    size_t len;
     uint32_t hash;
-    InputFile *dso;
-    Elf64_Sym *dsym;
-    struct DsoEntry *next;
+    uint32_t dso_idx;
+    uint32_t sym_idx;
 } DsoEntry;
 
-static DsoEntry **dso_buckets;
-static size_t dso_nbuckets;
-static InputFile **dsos_list;
-static size_t ndsos_list;
+static DsoEntry *dso_table;
+static size_t dso_table_size;
+static int dso_table_built;
 
 static void dso_index_build(Link *l) {
-    dsos_list = l->dsos;
-    ndsos_list = l->ndsos;
-    if (dso_nbuckets) return;
-    dso_nbuckets = 1u << 15;
-    dso_buckets = xcalloc(dso_nbuckets, sizeof(DsoEntry *));
+    if (dso_table_built) return;
+    dso_table_built = 1;
+    size_t total = 0;
+    for (size_t di = 0; di < l->ndsos; di++) total += l->dsos[di]->ndynsyms;
+    if (!total) return;
+    size_t size = 16;
+    while (size < total * 2) size <<= 1;
+    dso_table = xcalloc(size, sizeof(DsoEntry));
+    dso_table_size = size;
     for (size_t di = 0; di < l->ndsos; di++) {
         InputFile *dso = l->dsos[di];
+        if (!dso->dynstr) continue;
         for (size_t i = 1; i < dso->ndynsyms; i++) {
             Elf64_Sym *ds = &dso->dynsyms[i];
             if (ds->st_shndx == SHN_UNDEF) continue;
             uint8_t bind = ELF64_ST_BIND(ds->st_info);
             if (bind != STB_GLOBAL && bind != STB_WEAK) continue;
-            if (!dso->dynstr) continue;
             const char *name = dso->dynstr + ds->st_name;
             if (!name[0]) continue;
-            size_t nlen = strlen(name);
-            uint32_t h = hash_bytes(name, nlen);
-            size_t b = h & (dso_nbuckets - 1);
-            int exists = 0;
-            for (DsoEntry *e = dso_buckets[b]; e; e = e->next)
-                if (e->hash == h && e->len == nlen && memcmp(e->name, name, nlen) == 0) { exists = 1; break; }
-            if (exists) continue;
-            DsoEntry *e = xcalloc(1, sizeof(DsoEntry));
-            e->name = name;
-            e->len = nlen;
-            e->hash = h;
-            e->dso = dso;
-            e->dsym = ds;
-            e->next = dso_buckets[b];
-            dso_buckets[b] = e;
+            uint32_t h = hash_bytes(name, strlen(name));
+            size_t b = h & (size - 1);
+            while (dso_table[b].name) {
+                if (dso_table[b].hash == h && strcmp(dso_table[b].name, name) == 0) break;
+                b = (b + 1) & (size - 1);
+            }
+            if (!dso_table[b].name) {
+                dso_table[b].name = name;
+                dso_table[b].hash = h;
+                dso_table[b].dso_idx = (uint32_t)di;
+                dso_table[b].sym_idx = (uint32_t)i;
+            }
         }
     }
 }
 
-static DsoEntry *dso_lookup(const char *name, size_t len) {
-    if (!dso_buckets) return NULL;
+static DsoEntry *dso_lookup(Link *l, const char *name, size_t len) {
+    if (!dso_table_built) dso_index_build(l);
+    if (!dso_table) return NULL;
     uint32_t h = hash_bytes(name, len);
-    size_t b = h & (dso_nbuckets - 1);
-    for (DsoEntry *e = dso_buckets[b]; e; e = e->next) {
-        if (e->hash == h && e->len == len && memcmp(e->name, name, len) == 0)
-            return e;
+    size_t b = h & (dso_table_size - 1);
+    while (dso_table[b].name) {
+        if (dso_table[b].hash == h && dso_table[b].name[len] == 0 &&
+            memcmp(dso_table[b].name, name, len) == 0)
+            return &dso_table[b];
+        b = (b + 1) & (dso_table_size - 1);
     }
     return NULL;
 }
@@ -267,51 +359,57 @@ static int is_linker_defined(const char *name) {
 }
 
 static void common_alloc(Link *l) {
-    for (size_t i = 0; i < nbuckets; i++) {
-        for (Symbol *s = buckets[i]; s; s = s->next) {
-            if (s->state != 3) continue;
-            uint64_t align = s->common_align ? s->common_align : 1;
-            uint64_t off;
-            bss_alloc_reserved(l, s->common_size ? s->common_size : 1, align, &off);
-            s->common_off = off;
-        }
+    for (Symbol *s = sym_list; s; s = s->next) {
+        if (s->state != 3) continue;
+        uint64_t align = s->common_align ? s->common_align : 1;
+        uint64_t off;
+        bss_alloc_reserved(l, s->common_size ? s->common_size : 1, align, &off);
+        s->common_off = off;
     }
 }
 
 void sym_finalize(Link *l) {
-    dso_index_build(l);
-    for (size_t i = 0; i < nbuckets; i++) {
-        for (Symbol *s = buckets[i]; s; s = s->next) {
-            if (s->state != 0) continue;
-            if (is_linker_defined(s->name)) {
-                s->state = 5;
-                continue;
-            }
-            DsoEntry *e = dso_lookup(s->name, strlen(s->name));
-            if (e) {
-                s->state = 2;
-                s->dso = e->dso;
-                s->dso_size = e->dsym->st_size;
-                s->type = ELF64_ST_TYPE(e->dsym->st_info);
-                s->binding = ELF64_ST_BIND(e->dsym->st_info);
-                s->is_import = 1;
-                s->value = 0;
-            } else if (s->binding != STB_WEAK) {
-                die("undefined reference to '%s'", s->name);
-            } else {
-                s->is_import = 0;
-            }
+    if (!sym_list_built) {
+        sym_list_built = 1;
+        for (size_t i = 0; i < sym_cap; i++) {
+            if (!sym_slots[i].meta) continue;
+            Symbol *s = sym_slots[i].ptr;
+            if (!s) continue;
+            s->next = sym_list;
+            sym_list = s;
+        }
+        l->sym_list = sym_list;
+    }
+    for (Symbol *s = sym_list; s; s = s->next) {
+        if (s->state != 0) continue;
+        if (is_linker_defined(s->name)) {
+            s->state = 5;
+            continue;
+        }
+        DsoEntry *e = dso_lookup(l, s->name, strlen(s->name));
+        if (e) {
+            InputFile *dso = l->dsos[e->dso_idx];
+            Elf64_Sym *dsym = &dso->dynsyms[e->sym_idx];
+            s->state = 2;
+            s->dso = dso;
+            s->dso_size = dsym->st_size;
+            s->type = ELF64_ST_TYPE(dsym->st_info);
+            s->binding = ELF64_ST_BIND(dsym->st_info);
+            s->is_import = 1;
+            s->value = 0;
+        } else if (s->binding != STB_WEAK) {
+            die("undefined reference to '%s'", s->name);
+        } else {
+            s->is_import = 0;
         }
     }
     /* exports for shared libraries: every defined global/weak with default visibility */
     if (l->opt.shared) {
-        for (size_t i = 0; i < nbuckets; i++) {
-            for (Symbol *s = buckets[i]; s; s = s->next) {
-                if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
-                    (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
-                    sym_ensure_dynsym(l, s);
-                    s->is_exported = 1;
-                }
+        for (Symbol *s = sym_list; s; s = s->next) {
+            if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
+                (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
+                sym_ensure_dynsym(l, s);
+                s->is_exported = 1;
             }
         }
     }
@@ -320,8 +418,8 @@ void sym_finalize(Link *l) {
 }
 
 void sym_finalize_addrs(Link *l) {
-    for (size_t i = 0; i < nbuckets; i++) {
-        for (Symbol *s = buckets[i]; s; s = s->next) {
+    for (Symbol *s = sym_list; s; s = s->next) {
+        {
             switch (s->state) {
             case 1:
                 if (s->abs_sec == SHN_ABS) {

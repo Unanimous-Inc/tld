@@ -1,6 +1,6 @@
 CC ?= cc
 CFLAGS ?= -O3 -g -march=native -pthread -Wall -Wextra -Wshadow -Wno-unused-parameter
-LDFLAGS ?= -pthread
+LDFLAGS ?= -pthread -static
 PREFIX ?= /usr/local
 
 SRCS := $(wildcard src/*.c)
