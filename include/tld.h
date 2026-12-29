@@ -309,6 +309,8 @@ typedef struct OutSection {
     size_t capins;
 } OutSection;
 
+typedef struct Script Script;
+
 typedef struct LocalGotRef {
     InputFile *f;
     uint32_t symidx;
@@ -407,7 +409,7 @@ typedef struct Link {
     int ver_parsed;
     uint32_t ver_base_off;
     char *ver_base_name;
-
+    struct Script *script;
     int common_total_off;
     size_t gc_removed_sections;
     uint64_t gc_removed_bytes;
@@ -553,5 +555,12 @@ int tls_reloc_apply(Link *l, InputFile *f, InputSection *target, const Elf64_Rel
                     Symbol *gs, InputSection *sym_isec, uint64_t sym_value,
                     int is_local, int is_abs, int is_zero, int weak_undef,
                     uint64_t P, int64_t A);
+
+/* script.c */
+Script *script_load(Link *l, const char *path, int is_default);
+void script_assign_inputs(Link *l, Script *s);
+void script_prepare_symbols(Link *l, Script *s);
+int script_layout(Link *l, Script *s);
+void script_finalize(Link *l, Script *s);
 
 #endif

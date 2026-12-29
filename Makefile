@@ -14,7 +14,7 @@ all: $(BIN)
 $(BIN): $(OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS)
 
-src/%.o: src/%.c include/tld.h
+src/%.o: src/%.c include/tld.h src/script.h
 	$(CC) $(CFLAGS) -Iinclude -c -o $@ $<
 
 clean:

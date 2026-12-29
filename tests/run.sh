@@ -698,5 +698,71 @@ else
     check aarch64_machine_mismatch 1 1
 fi
 
+# 34. linker scripts: GROUP/INPUT/OUTPUT expansion from mold's own tests
+cat > "$OUT/group.script" <<EOF
+GROUP("$PWD/$OUT/start.o")
+EOF
+"$TLD" -o "$OUT/script_group" -T "$OUT/group.script"
+"$OUT/script_group"; check script_group_exit 0 $?
+
+mkdir -p "$OUT/scriptdir"
+cp "$OUT/start.o" "$OUT/scriptdir/a.o"
+cat > "$OUT/scriptdir/input.script" <<'EOF'
+INPUT(a.o)
+EOF
+"$TLD" -o "$OUT/script_input" --default-script "$OUT/scriptdir/input.script"
+"$OUT/script_input"; check script_input_exit 0 $?
+
+cat > "$OUT/output.script" <<EOF
+OUTPUT("$PWD/$OUT/script_named")
+GROUP("$PWD/$OUT/start.o")
+EOF
+"$TLD" -T "$OUT/output.script"
+"$OUT/script_named"; check script_output_exit 0 $?
+
+# 32. SECTIONS, MEMORY/REGIONS, dot and PROVIDE assignments
+"$GCC" -c tests/progs/script_start.s -o "$OUT/script_start.o"
+cat > "$OUT/placement.ld" <<'EOF'
+ENTRY(_start)
+MEMORY
+{
+  FLASH (rx) : ORIGIN = 0x400000, LENGTH = 0x10000
+  RAM (rw)   : ORIGIN = 0x410000, LENGTH = 0x10000
+}
+SECTIONS
+{
+  . = 0x401000;
+  .text : {
+    *(.text .text.*)
+    PROVIDE(script_text_end = .);
+  } > FLASH
+  .rodata : { *(.rodata .rodata.*) } > FLASH
+  .data : {
+    *(.data .data.*)
+    PROVIDE(script_data_end = .);
+  } > RAM
+  .bss : {
+    *(.bss .bss.*)
+    PROVIDE(script_bss_end = .);
+  } > RAM
+  script_const = 0x40 + (0x10 - 0xe);
+  PROVIDE(script_var = 0x999999);
+}
+EOF
+"$TLD" -no-pie -o "$OUT/script_place" --script "$OUT/placement.ld" "$OUT/script_start.o"
+"$OUT/script_place"; check script_place_exit 0 $?
+readelf -SW "$OUT/script_place" > "$OUT/check.out"
+grep -qE '\.text[[:space:]]+PROGBITS[[:space:]]+0000000000401000' "$OUT/check.out"
+check script_text_addr 0 $?
+grep -qE '\.data[[:space:]]+PROGBITS[[:space:]]+0000000000410000' "$OUT/check.out"
+check script_data_addr 0 $?
+readelf -sW "$OUT/script_place" > "$OUT/check.out"
+grep -qE '0000000000000042 .* ABS script_const' "$OUT/check.out"
+check script_const 0 $?
+grep -qE '0000000000410000 .* 4 script_var' "$OUT/check.out"
+check script_provide_no_override 0 $?
+grep -qE '0000000000401014 .* ABS script_text_end' "$OUT/check.out"
+check script_provide_referenced 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

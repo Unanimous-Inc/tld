@@ -28,7 +28,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Shared library output | `-shared` / `--Bshareable` | [x] | exports globals, no interp |
 | Static PIE output | `-static-pie` | [x] | ET_DYN with self-relocation: no PT_INTERP, DT_RELA relative relocations, DF_1_PIE |
 | Relocatable output | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, copies and retargets relocations without applying them |
-| Linker scripts | `-T FILE`, `--script FILE`, `--default-script` | [ ] | only library `GROUP`/`INPUT` expansion today |
+| Linker scripts | `-T FILE`, `--script FILE`, `--default-script` | [x] | SECTIONS/MEMORY placement, dot/PROVIDE assignments, GROUP/INPUT/OUTPUT expansion |
 | Binary output | `--oformat=binary` | [x] | raw allocated sections, no ELF/section headers |
 | Reproducible output / repro | `--repro` | [ ] | |
 | Map file | `-M`, `--print-map`, `--Map FILE` | [x] | basic section table |
@@ -133,7 +133,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--run COMMAND ARG...` | [ ] | |
 | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, preserves relocations |
 | `--repro` | [ ] | |
-| `-T FILE`, `--script FILE` | [ ] | only `GROUP`/`INPUT`/`AS_NEEDED` parsed from library scripts |
+| `-T FILE`, `--script FILE` | [x] | library `GROUP`/`INPUT`/`AS_NEEDED` plus SECTIONS/MEMORY placement and assignments |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | [ ] | accepted, section not generated |
 | `--hash-style [sysv,gnu,both,none]` | [x] | |
 | `--version-script FILE`, `--undefined-version`, `--no-undefined-version` | [x] | version script parsing, global/local patterns |

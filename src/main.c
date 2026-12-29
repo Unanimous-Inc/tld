@@ -1,4 +1,5 @@
 #include "tld.h"
+#include "script.h"
 #include <time.h>
 #include <sys/resource.h>
 
@@ -493,6 +494,7 @@ static void print_usage(FILE *out) {
         "  --icf=<all|safe|none>         Fold identical sections\n"
         "  --ignore-data-address-equality  Allow folding data sections\n"
         "  --version-script FILE         Control symbol versioning\n"
+        "  -T FILE, --script FILE, --default-script FILE\n"
         "  --version, -V                 Print version\n");
 }
 
@@ -524,6 +526,8 @@ int main(int argc, char **argv) {
     InputSpec *specs = NULL;
     size_t nspecs = 0, capspecs = 0;
     int whole_archive = 0;
+    const char *script_path = NULL;
+    int script_is_default = 0;
     int exp_argc = 0;
     char **exp_argv = NULL;
     expand_response_files(argc, argv, &exp_argc, &exp_argv);
@@ -705,6 +709,22 @@ int main(int argc, char **argv) {
             whole_archive = 1;
         } else if (strcmp(a, "--no-whole-archive") == 0) {
             whole_archive = 0;
+        } else if (strcmp(a, "-T") == 0 && i + 1 < argc) {
+            script_path = argv[++i];
+        } else if (strncmp(a, "-T", 2) == 0 && a[2]) {
+            script_path = (char *)a + 2;
+        } else if (strcmp(a, "--script") == 0 && i + 1 < argc) {
+            script_path = argv[++i];
+        } else if (strncmp(a, "--script=", 9) == 0) {
+            script_path = (char *)a + 9;
+        } else if (strcmp(a, "--default-script") == 0 && i + 1 < argc) {
+            script_is_default = 1;
+            script_path = argv[++i];
+        } else if (strncmp(a, "--default-script=", 17) == 0) {
+            script_is_default = 1;
+            script_path = (char *)a + 17;
+        } else if (strcmp(a, "-r") == 0 || strcmp(a, "--relocatable") == 0) {
+            /* accepted; not implemented */
         } else if (strcmp(a, "-s") == 0 || strcmp(a, "--strip-all") == 0) {
             l->opt.emit_symtab = 1;
         } else if (strcmp(a, "--allow-multiple-definition") == 0) {
@@ -767,6 +787,38 @@ int main(int argc, char **argv) {
 
     if (l->opt.version_script)
         version_parse_script(l, l->opt.version_script);
+
+    if (script_path && (nspecs == capspecs)) {
+        capspecs = capspecs ? capspecs * 2 : 32;
+        specs = xrealloc(specs, capspecs * sizeof(InputSpec));
+    }
+    if (script_path) {
+        l->script = script_load(l, script_path, script_is_default);
+        Script *sc = l->script;
+        for (size_t si = 0; si < script_ninputs(sc); si++) {
+            ScriptInput *in = script_input(sc, si);
+            if (nspecs == capspecs) {
+                capspecs = capspecs ? capspecs * 2 : 32;
+                specs = xrealloc(specs, capspecs * sizeof(InputSpec));
+            }
+            if (in->is_lib) {
+                specs[nspecs].kind = 1;
+                specs[nspecs].s = in->spec;
+            } else {
+                char *p;
+                if (in->spec[0] == '/') p = xstrdup(in->spec);
+                else p = path_join(script_input_dir(sc), in->spec);
+                if (access(p, R_OK) != 0 && access(in->spec, R_OK) == 0) {
+                    free(p);
+                    p = xstrdup(in->spec);
+                }
+                specs[nspecs].kind = 0;
+                specs[nspecs].s = p;
+            }
+            specs[nspecs].whole = 0;
+            nspecs++;
+        }
+    }
 
     prof_on = getenv("TLD_PROFILE") != NULL;
     prof_last = now_ms();
@@ -886,6 +938,8 @@ int main(int argc, char **argv) {
     free(batch);
 
     prof_mark("register");
+    if (l->script) script_assign_inputs(l, l->script);
+    if (l->script) script_prepare_symbols(l, l->script);
     sym_finalize(l);
     if (l->opt.relocatable) {
         for (size_t i = 0; i < l->nrequire_defined; i++) {
@@ -919,6 +973,7 @@ int main(int argc, char **argv) {
 
     layout_sections(l);
     prof_mark("layout");
+    if (l->script) script_finalize(l, l->script);
     sym_finalize_addrs(l);
     tls_prepare(l);
     symtab_finalize(l);
