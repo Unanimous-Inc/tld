@@ -5,6 +5,15 @@ TLD="$PWD/tld"
 OUT="tests/out/driver"
 rm -rf "$OUT"; mkdir -p "$OUT/tmp"
 GCC=$(command -v gcc)
+crt_path() {
+    local n="$1" p
+    p=$("$GCC" -print-file-name="$n")
+    if [ -f "$p" ]; then printf '%s\n' "$p"; return; fi
+    for p in "/usr/lib/x86_64-linux-gnu/$n" "/usr/lib/$n" "/usr/lib64/$n" "/lib/x86_64-linux-gnu/$n"; do
+        if [ -f "$p" ]; then printf '%s\n' "$p"; return; fi
+    done
+    printf '%s\n' "/usr/lib/$n"
+}
 
 pass=0; fail=0
 check() {
@@ -51,8 +60,8 @@ check wrapper_used_tld yes "$(grep -q 'tld-phase' "$OUT/b.err" && echo yes || ec
 "$GCC" -c -fPIE "$OUT/hello.c" -o "$OUT/hello.o"
 GCCDIR=$("$GCC" -print-file-name=crtbeginS.o | xargs dirname)
 TLD_PROFILE=1 "$OUT/wdir/ld" -pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 \
-    -o "$OUT/hello_ld" /usr/lib/Scrt1.o /usr/lib/crti.o "$GCCDIR/crtbeginS.o" \
-    "$OUT/hello.o" -lc "$GCCDIR/crtendS.o" /usr/lib/crtn.o 2>"$OUT/ld.err"
+    -o "$OUT/hello_ld" "$(crt_path Scrt1.o)" "$(crt_path crti.o)" "$GCCDIR/crtbeginS.o" \
+    "$OUT/hello.o" -lc "$GCCDIR/crtendS.o" "$(crt_path crtn.o)" 2>"$OUT/ld.err"
 check ld_output "$("$OUT/hello_ld")" "tld driver"
 check ld_used_tld yes "$(grep -q 'tld-phase' "$OUT/ld.err" && echo yes || echo no)"
 
