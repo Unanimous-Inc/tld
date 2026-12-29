@@ -602,7 +602,7 @@ int main(int argc, char **argv) {
             print_usage(stdout);
             return 0;
         } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
-            printf("tld %s (compatible with GNU ld, x86_64-linux)\n", TLD_VERSION);
+            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux)\n", TLD_VERSION);
             return 0;
         } else if ((strcmp(a, "-h") == 0 || strcmp(a, "--soname") == 0 || strcmp(a, "-soname") == 0) && i + 1 < argc) {
             l->opt.soname = argv[++i];
@@ -716,7 +716,29 @@ int main(int argc, char **argv) {
             else if (strcmp(z, "norelro") == 0) l->opt.relro = 0;
             else if (strcmp(z, "lazy") == 0) l->opt.now = 0;
         } else if (strcmp(a, "-m") == 0 && i + 1 < argc) {
-            i++;
+            const char *m = argv[++i];
+            if (strcmp(m, "aarch64linux") == 0 || strcmp(m, "aarch64elf") == 0 ||
+                strcmp(m, "arm64") == 0) {
+                l->machine = EM_AARCH64;
+            } else if (strcmp(m, "aarch64elfb") == 0) {
+                die("big-endian AArch64 output is not supported yet");
+            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
+                l->machine = EM_X86_64;
+            } else {
+                die("unsupported target '%s'", m);
+            }
+        } else if (strncmp(a, "-m", 2) == 0 && a[2]) {
+            const char *m = a + 2;
+            if (strcmp(m, "aarch64linux") == 0 || strcmp(m, "aarch64elf") == 0 ||
+                strcmp(m, "arm64") == 0) {
+                l->machine = EM_AARCH64;
+            } else if (strcmp(m, "aarch64elfb") == 0) {
+                die("big-endian AArch64 output is not supported yet");
+            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
+                l->machine = EM_X86_64;
+            } else {
+                die("unsupported target '%s'", m);
+            }
         } else if (strcmp(a, "-plugin") == 0 && i + 1 < argc) {
             l->opt.lto_plugin = argv[++i];
         } else if (strncmp(a, "-plugin=", 8) == 0) {
@@ -811,6 +833,21 @@ int main(int argc, char **argv) {
 
     prof_mark("map");
     pool_parallel(parse_pending_task, &pl, pl.n);
+    {
+        int machine = l->machine;
+        for (size_t i = 0; i < pl.n; i++) {
+            InputFile *f = pl.items[i].f;
+            if (!f || !f->ehdr) continue;
+            if (!machine) machine = f->ehdr->e_machine;
+            else if (f->ehdr->e_machine != machine)
+                die("%s: ELF machine %u does not match target %u",
+                    f->path, f->ehdr->e_machine, machine);
+        }
+        if (!machine) machine = EM_X86_64;
+        if (machine != EM_X86_64 && machine != EM_AARCH64)
+            die("unsupported ELF machine %d", machine);
+        l->machine = machine;
+    }
     prof_mark("parse");
     size_t total_syms = 0;
     for (size_t i = 0; i < pl.n; i++) {
