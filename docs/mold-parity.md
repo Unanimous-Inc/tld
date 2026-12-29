@@ -61,7 +61,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-if-needed` | [ ] | PT_GNU_STACK always RW |
 | Text relocation checks | `-z text`, `-z notext`, `-z textoff` | [ ] | |
 | ICF | `--icf=[all,safe,none]`, `--ignore-data-address-equality` | [ ] | |
-| GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [ ] | mold gc-sections test fails (also missing libgcc_s.so.1 multiarch search path) |
+| GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [x] | mark-and-sweep over sections via relocations; entry/`-u`/`--gc-keep-exported` roots; removed sections printed by `--print-gc-sections` and reported under `--stats` |
 | Section shuffling / reordering | `--shuffle-sections[=SEED]`, `--reverse-sections`, `--sort-section`, `--sort-common` | [ ] | |
 | Emit relocations | `--emit-relocs`, `-q` | [ ] | |
 | Zero-to-bss | `--zero-to-bss` | [ ] | |
@@ -157,7 +157,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--pack-dyn-relocs=...`, `-z pack-relative-relocs`, `-z nopack-relative-relocs` | [ ] | |
 | `--section-start`, `--Ttext`, `--Tdata`, `--Tbss`, `--Ttext-segment` | [ ] | |
 | `--icf=...`, `--no-icf`, `--ignore-data-address-equality` | [ ] | |
-| `--gc-sections`, `--no-gc-sections` | [ ] | |
+| `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |
 | `--relax`, `--no-relax` | [ ] | |
 | `--fat-lto-objects`, `--no-fat-lto-objects` | [ ] | |
 | `--compact-debug`, `--compress-debug-sections=...` | [ ] | |

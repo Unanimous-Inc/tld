@@ -105,7 +105,6 @@ void sym_reset(void) {
     sym_list = NULL;
     sym_list_built = 0;
     table_ready = sym_slots != NULL;
-    tls_chunk = NULL;
 }
 
 void sym_reserve(Link *l, size_t total) {
@@ -540,6 +539,10 @@ void sym_finalize_addrs(Link *l) {
                     s->final_addr = 0;
                     s->final_sec = -1;
                 }
+                break;
+            case 6:
+                s->final_addr = 0;
+                s->final_sec = -1;
                 break;
             case 5: {
                 uint64_t gotbase = l->os[OS_GOT_PLT].present ? l->os[OS_GOT_PLT].vaddr

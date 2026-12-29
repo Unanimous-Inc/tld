@@ -54,8 +54,7 @@ uint64_t sym_addr(Symbol *s) {
 
 static uint64_t local_addr(InputSection *isec, uint64_t value) {
     if (!isec) return 0;
-    if (isec->discarded)
-        die("relocation against discarded section %s", isec->name);
+    if (isec->discarded) return 0;
     OutSection *os = &L->os[isec->outsec];
     return os->vaddr + isec->out_off + value;
 }
