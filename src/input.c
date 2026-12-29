@@ -261,11 +261,18 @@ Archive *archive_load(const char *path) {
     return ar;
 }
 
+static const char **comdat_names;
+static size_t comdat_nb;
+
+void comdat_reset(void) {
+    if (comdat_names) memset(comdat_names, 0, comdat_nb * sizeof(char *));
+}
+
 /* COMDAT group deduplication: discard later copies of a signature */
 void comdat_dedup(Link *l) {
-    static const char **names;
-    static size_t nb;
-    if (!names) { nb = 1 << 14; names = xcalloc(nb, sizeof(char *)); }
+    if (!comdat_names) { comdat_nb = 1 << 14; comdat_names = xcalloc(comdat_nb, sizeof(char *)); }
+    const char **names = comdat_names;
+    size_t nb = comdat_nb;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->shdrs || f->comdat_done) continue;

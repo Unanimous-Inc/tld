@@ -16,6 +16,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <limits.h>
+#include <setjmp.h>
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #define ALIGN_UP(x, a) (((x) + ((a) - 1)) & ~((uint64_t)(a) - 1))
@@ -26,6 +27,8 @@
 #define TLD_VERSION "0.1.0"
 
 /* ---------- util ---------- */
+extern __thread jmp_buf *tld_die_jmp;
+extern __thread char tld_die_msg[512];
 void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 void warn(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void *xmalloc(size_t n);
@@ -392,9 +395,11 @@ void archive_probe(Archive *ar);
 void archive_pull(Archive *ar, Link *l);
 int parse_elf_file(InputFile *f);
 int outsec_for_input(const char *name, uint64_t flags, uint32_t type);
+void comdat_reset(void);
 
 /* symbols.c */
 void sym_init(Link *l);
+void sym_reset(void);
 void sym_reserve(Link *l, size_t total_syms);
 Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
@@ -435,5 +440,8 @@ uint64_t sym_addr(Symbol *s);
 /* main.c */
 void link_enable_dynamic(Link *l, int shared, int pie);
 int link_write(Link *l);
+
+/* memory.c */
+void link_build_image(Link *l);
 
 #endif

@@ -1,12 +1,15 @@
 #include "tld.h"
 
+__thread jmp_buf *tld_die_jmp;
+__thread char tld_die_msg[512];
+
 void die(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "tld: error: ");
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
+    vsnprintf(tld_die_msg, sizeof(tld_die_msg), fmt, ap);
     va_end(ap);
+    if (tld_die_jmp) longjmp(*tld_die_jmp, 1);
+    fprintf(stderr, "tld: error: %s\n", tld_die_msg);
     exit(1);
 }
 
