@@ -235,6 +235,8 @@ check gc_keep_exported_shared 0 $?
 readelf -sW "$OUT/gc_entry" > "$OUT/check.out"
 grep -q gc_unused_func "$OUT/check.out"
 check entry_symbol_root 0 $?
+# 20. mold-compatible linker swap: -run, -B wrapper dir, LD=, CMake
+bash tests/driver.sh
 
 # 20. LTO through the LLVM gold plugin: raw bitcode and modern .llvm.lto object
 if command -v clang >/dev/null 2>&1; then
