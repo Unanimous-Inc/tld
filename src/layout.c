@@ -174,6 +174,7 @@ void layout_sections(Link *l) {
         layout_binary(l);
         return;
     }
+    if (l->script && script_layout(l, l->script)) return;
     OutSection *os = l->os;
     if (l->ngot) { os[OS_GOT].size = l->ngot * 8; os[OS_GOT].present = 1; }
     finalize_present(l);
