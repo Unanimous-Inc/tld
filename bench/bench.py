@@ -72,6 +72,7 @@ def main() -> int:
     ap.add_argument("--linkers", default="")
     ap.add_argument("--json", default=os.path.join(REPO, "bench", "results", "last.json"))
     ap.add_argument("--md", default=os.path.join(REPO, "bench", "results", "last.md"))
+    ap.add_argument("--outdir", default=OUTDIR)
     args = ap.parse_args()
 
     linkers = find_linkers()
@@ -82,7 +83,8 @@ def main() -> int:
         print("no linkers found", file=sys.stderr)
         return 1
     crt = crt_paths()
-    os.makedirs(OUTDIR, exist_ok=True)
+    outdir = args.outdir
+    os.makedirs(outdir, exist_ok=True)
     results = {}
     for cname in args.corpora.split(","):
         mpath = os.path.join(args.corpus_root, cname, "manifest.json")
@@ -95,7 +97,7 @@ def main() -> int:
         results[cname] = {}
         ref_output = None
         for lname, lpath in linkers:
-            out = os.path.join(OUTDIR, f"{cname}-{lname}")
+            out = os.path.join(outdir, f"{cname}-{lname}")
             cmd = link_cmd(lpath, manifest, out, crt)
             # verify
             t, rc, err, _mf = run_once(cmd)
