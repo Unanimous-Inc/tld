@@ -111,5 +111,68 @@ check response_file "$("$OUT/hello_resp")" "hello from tld"
 "$GCC" -O1 -pthread -Iinclude tests/mem_link_test.c $(ls src/*.c | grep -v '/main.c$') -o "$OUT/mem_link_test"
 check mem_link "$("$OUT/mem_link_test" "$OUT/mem_a.o" "$OUT/mem_b.o")" "mem link ok"
 
+# 13. --gc-sections removes unreferenced sections and reports them
+cat > "$OUT/gc.c" <<'CEOF'
+#include <stdio.h>
+int gc_used_value = 42;
+int gc_unused_func(void) { return 7; }
+int gc_unused_data[8] = {1};
+int main(void) { printf("gc %d\n", gc_used_value); return 0; }
+CEOF
+"$GCC" -c -fPIE -O2 -ffunction-sections -fdata-sections "$OUT/gc.c" -o "$OUT/gc.o"
+"$TLD" -pie --gc-sections --stats --dynamic-linker "$DL" -o "$OUT/gc" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/gc.stats"
+check gc_runs "$("$OUT/gc")" "gc 42"
+readelf -sW "$OUT/gc" > "$OUT/check.out"
+if grep -q gc_unused_func "$OUT/check.out" || grep -q gc_unused_data "$OUT/check.out"; then
+    check gc_removed_sym 0 1
+else
+    check gc_removed_sym 0 0
+fi
+grep -q 'gc_removed_sections=[1-9]' "$OUT/gc.stats" && grep -q 'gc_unused_func' "$OUT/gc.stats"
+check gc_stats_reports_removed 0 $?
+
+"$TLD" -pie --gc-sections --dynamic-linker "$DL" -o "$OUT/multi_gc" "${CRT_PIE[@]}" "$OUT/multi_a.o" "$OUT/multi_b.o" -lc "${CRT_PIE_END[@]}"
+check gc_data_reloc_chain "$("$OUT/multi_gc")" "multi 45 3 Success"
+
+# 14. --print-gc-sections writes removed section names to a file
+"$TLD" -pie --gc-sections --print-gc-sections="$OUT/gc.removed" --dynamic-linker "$DL" -o "$OUT/gc_print" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
+grep -q 'gc_unused_func' "$OUT/gc.removed"
+check gc_print_sections 0 $?
+
+# 15. without --gc-sections (and with --no-gc-sections) the section survives
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/gc_none" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/gc_none" > "$OUT/check.out"
+grep -q gc_unused_func "$OUT/check.out"
+check gc_disabled_keeps 0 $?
+"$TLD" -pie --gc-sections --no-gc-sections --dynamic-linker "$DL" -o "$OUT/gc_off" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/gc_off" > "$OUT/check.out"
+grep -q gc_unused_func "$OUT/check.out"
+check no_gc_sections_keeps 0 $?
+
+# 16. --gc-keep-exported keeps sections holding default-visibility globals
+"$TLD" -pie --gc-sections --gc-keep-exported --dynamic-linker "$DL" -o "$OUT/gc_keep" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/gc_keep" > "$OUT/check.out"
+grep -q gc_unused_func "$OUT/check.out"
+check gc_keep_exported 0 $?
+check gc_keep_runs "$("$OUT/gc_keep")" "gc 42"
+
+# 17. --undefined is a GC root
+"$TLD" -pie --gc-sections -u gc_unused_func --dynamic-linker "$DL" -o "$OUT/gc_u" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/gc_u" > "$OUT/check.out"
+grep -q gc_unused_func "$OUT/check.out"
+check undefined_root 0 $?
+
+# 18. --gc-keep-exported keeps exported symbols in a shared library
+"$TLD" -shared --gc-sections --gc-keep-exported -soname libfoo_gc.so.1 -o "$OUT/libfoo_gc.so.1" "$OUT/foo.o"
+readelf --dyn-syms "$OUT/libfoo_gc.so.1" > "$OUT/check.out"
+grep -q foo_value "$OUT/check.out"
+check gc_keep_exported_shared 0 $?
+
+# 19. --entry-symbol is a GC root
+"$TLD" -pie --gc-sections --entry-symbol gc_unused_func --dynamic-linker "$DL" -o "$OUT/gc_entry" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/gc_entry" > "$OUT/check.out"
+grep -q gc_unused_func "$OUT/check.out"
+check entry_symbol_root 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

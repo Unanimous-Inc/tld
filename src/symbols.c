@@ -541,6 +541,10 @@ void sym_finalize_addrs(Link *l) {
                     s->final_sec = -1;
                 }
                 break;
+            case 6:
+                s->final_addr = 0;
+                s->final_sec = -1;
+                break;
             case 5: {
                 uint64_t gotbase = l->os[OS_GOT_PLT].present ? l->os[OS_GOT_PLT].vaddr
                                                                : l->os[OS_GOT].vaddr;

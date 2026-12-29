@@ -473,7 +473,10 @@ static void print_usage(FILE *out) {
         "  -z now, -z relro, -z norelro  Dynamic linking flags\n"
         "  -t, --trace                   Trace input files\n"
         "  -M, --print-map, --Map FILE   Print section map\n"
-        "  -u SYMBOL, --undefined SYMBOL Force unresolved symbol\n"
+        "  -u SYMBOL, --undefined SYMBOL Add an undefined symbol root\n"
+        "  --gc-sections / --no-gc-sections\n"
+        "  --gc-keep-exported            Keep sections with exported symbols\n"
+        "  --print-gc-sections[=FILE]    Print removed sections\n"
         "  --require-defined SYMBOL      Require symbol to be defined\n"
         "  --whole-archive / --no-whole-archive\n"
         "  --version, -V                 Print version\n");
@@ -541,7 +544,7 @@ int main(int argc, char **argv) {
         } else if (strcmp(a, "-static") == 0) {
             l->opt.static_link = 1;
             l->opt.pie = 0;
-        } else if ((strcmp(a, "-e") == 0 || strcmp(a, "--entry") == 0) && i + 1 < argc) {
+        } else if ((strcmp(a, "-e") == 0 || strcmp(a, "--entry") == 0 || strcmp(a, "--entry-symbol") == 0) && i + 1 < argc) {
             l->opt.entry = argv[++i];
         } else if (strcmp(a, "-dynamic-linker") == 0 || strcmp(a, "--dynamic-linker") == 0) {
             if (i + 1 < argc) l->opt.dynamic_linker = argv[++i];
@@ -551,6 +554,15 @@ int main(int argc, char **argv) {
             l->opt.build_id = 1;
         } else if (strcmp(a, "--gc-sections") == 0) {
             l->opt.gc_sections = 1;
+        } else if (strcmp(a, "--no-gc-sections") == 0) {
+            l->opt.gc_sections = 0;
+        } else if (strcmp(a, "--gc-keep-exported") == 0) {
+            l->opt.gc_keep_exported = 1;
+        } else if (strcmp(a, "--print-gc-sections") == 0) {
+            l->opt.print_gc_sections = 1;
+        } else if (strncmp(a, "--print-gc-sections=", 20) == 0) {
+            l->opt.print_gc_sections = 1;
+            l->opt.gc_file = (char *)a + 20;
         } else if (strcmp(a, "--help") == 0) {
             print_usage(stdout);
             return 0;
@@ -676,6 +688,7 @@ int main(int argc, char **argv) {
         if (pl.items[i].f && pl.items[i].f->is_obj) total_syms += pl.items[i].f->nsyms;
     }
     sym_reserve(l, total_syms);
+    for (size_t i = 0; i < l->nundefined_syms; i++) sym_get(l->undefined_syms[i]);
 
     InputFile **batch = NULL;
     size_t nbatch = 0, capbatch = 0;
@@ -712,6 +725,7 @@ int main(int argc, char **argv) {
         if (!s || s->state != 1)
             die("required symbol '%s' is not defined", l->require_defined[i]);
     }
+    gc_sections(l);
     prof_mark("resolve");
     reloc_prescan(l);
     prof_mark("prescan");
@@ -741,9 +755,10 @@ int main(int argc, char **argv) {
         if (mf) { print_link_map(l, mf); fclose(mf); }
     }
     if (l->opt.stats || prof_on) {
-        fprintf(stderr, "tld-stats objects=%zu symbols=%zu sections=%llu size=%llu\n",
+        fprintf(stderr, "tld-stats objects=%zu symbols=%zu sections=%llu size=%llu gc_removed_sections=%zu gc_removed_bytes=%llu\n",
                 l->nordered, l->nglobal_syms, (unsigned long long)l->shnum,
-                (unsigned long long)l->file_size);
+                (unsigned long long)l->file_size,
+                l->gc_removed_sections, (unsigned long long)l->gc_removed_bytes);
     }
     prof_mark("write");
     if (prof_on) fprintf(stderr, "tld-phase total      %8.3f ms\n", now_ms() - prof_start);

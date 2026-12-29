@@ -5,7 +5,7 @@ void symtab_prepare(Link *l) {
     size_t strsize = 1;
     size_t count = 0;
     for (Symbol *s = l->sym_list; s; s = s->next) {
-        if (s->state == 5) continue;
+        if (s->state == 5 || s->state == 6) continue;
         if (s->state == 0 && s->binding != STB_WEAK) continue;
         if (s->visibility == STV_HIDDEN && s->state == 1) continue;
         strsize += (size_t)s->name_len + 1;
@@ -14,7 +14,7 @@ void symtab_prepare(Link *l) {
     uint8_t *strp = thread_alloc(strsize);
     size_t pos = 1;
     for (Symbol *s = l->sym_list; s; s = s->next) {
-        if (s->state == 5) continue;
+        if (s->state == 5 || s->state == 6) continue;
         if (s->state == 0 && s->binding != STB_WEAK) continue;
         if (s->visibility == STV_HIDDEN && s->state == 1) continue;
         if (l->nout_syms == l->cap_out_syms) {

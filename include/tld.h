@@ -82,6 +82,9 @@ typedef struct {
     int stats;
     int emit_symtab;
     int gc_sections;
+    int gc_keep_exported;
+    int print_gc_sections;
+    const char *gc_file;
     int now;          /* DT_FLAGS_1 NOW */
     int allow_multiple_defs;
     int verbose;
@@ -142,6 +145,7 @@ typedef struct InputSection {
     const uint8_t *data;
     int index;
     int discarded;
+    int gc_live;
     int outsec;           /* OutSecId or -1 */
     uint64_t out_off;     /* offset within output section */
     uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
@@ -370,6 +374,8 @@ typedef struct Link {
     uint64_t hash_addr;
 
     int common_total_off;
+    size_t gc_removed_sections;
+    uint64_t gc_removed_bytes;
     Symbol **common_syms;
     size_t ncommon;
 
@@ -431,6 +437,9 @@ void build_id_finalize(Link *l);
 void symtab_finalize(Link *l);
 void dyn_finalize(Link *l);
 void dyn_emit_sizes(Link *l);
+
+/* gc.c */
+void gc_sections(Link *l);
 
 /* reloc.c */
 void reloc_prescan(Link *l);
