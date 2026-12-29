@@ -21,7 +21,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | SPARC64, m68k, SH | `-m elf64_sparc`, `-m m68kelf`, `-m shlelf_linux` | [ ] | |
 | Relocatable object input | `.o` (ET_REL) | [x] | mmap'd, straight from file |
 | Static archive input | `.a` | [x] | sequential symbol-index pull; index speed-up pending |
-| Thin archive input | `.a` with thin members | [ ] | |
+| Thin archive input | `.a` with thin members | [x] | member headers resolved relative to archive path |
 | Shared library input | `.so` (ET_DYN) | [x] | `.dynsym` + DT_NEEDED |
 | PIE executable output | `-pie` / `--pic-executable` | [x] | `DF_1_PIE`, PT_PHDR |
 | Non-PIE executable output | `-no-pie` / `--no-pic-executable` | [x] | |
@@ -29,10 +29,10 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Static PIE output | `-static-pie` | [x] | ET_DYN with self-relocation: no PT_INTERP, DT_RELA relative relocations, DF_1_PIE |
 | Relocatable output | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, copies and retargets relocations without applying them |
 | Linker scripts | `-T FILE`, `--script FILE`, `--default-script` | [ ] | only library `GROUP`/`INPUT` expansion today |
-| Binary output | `--oformat=binary` | [ ] | |
+| Binary output | `--oformat=binary` | [x] | raw allocated sections, no ELF/section headers |
 | Reproducible output / repro | `--repro` | [ ] | |
 | Map file | `-M`, `--print-map`, `--Map FILE` | [x] | basic section table |
-| Dependency file (Make) | `--dependency-file=FILE` | [ ] | |
+| Dependency file (Make) | `--dependency-file=FILE` | [x] | one Make rule with all input files |
 | CMake / autotools drop-in | `mold -run`, `-B` wrapper, `LD=mold` | [x] | `tld -run CMD...` builds with a temp `ld` wrapper dir on `PATH` and `LD`; `tld -B DIR` / `--wrapper-dir DIR` creates persistent `ld`/`ld.bfd`/`ld.gold`/`ld.lld` symlinks for `gcc -B`, `CC=`, CMake, autotools; `LD=DIR/ld` works directly |
 | Tandem in-process link (tld extension) | in-memory object handoff API | [x] | `include/tld_mem.h`: `tld_link_memory()` links object images from buffers and returns the ELF image; `tests/mem_link_test.c` links two objects and runs the result |
 
@@ -106,7 +106,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `-s`, `--strip-all`, `-S`, `--strip-debug`, `-X`, `--discard-locals`, `--discard-none` | [x]/[ ] | `-s` drops `.symtab`; debug stripping not done |
 | `--unique PATTERN` | [ ] | |
 | `-n`/`--nmagic`, `--no-nmagic`, `-N`/`--omagic`, `--no-omagic` | [ ] | |
-| `--oformat=binary` | [ ] | |
+| `--oformat=binary` | [x] | flat binary, no headers |
 | `--mmap-output-file`, `--no-mmap-output-file` | [x]/[ ] | output file mmap'd MAP_SHARED and prefaulted in parallel; flag accepted |
 | `--image-base ADDR`, `--section-start=SECTION=ADDR`, `--Ttext=ADDR`, `--Tdata=ADDR`, `--Tbss=ADDR`, `--Ttext-segment=ADDR` | [ ] | |
 | `--spare-dynamic-tags NUMBER`, `--spare-program-headers NUMBER` | [ ] | |

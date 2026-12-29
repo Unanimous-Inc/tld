@@ -205,8 +205,9 @@ Archive *archive_load(const char *path) {
     size_t size;
     if (read_file(path, &data, &size) < 0)
         die("cannot open %s: %s", path, strerror(errno));
-    if (size < 8 || memcmp(data, "!<arch>\n", 8) != 0)
+    if (!archive_magic(data, size))
         die("%s: not an archive", path);
+    int thin = memcmp(data, "!<thin>\n", 8) == 0;
     Archive *ar = xcalloc(1, sizeof(Archive));
     ar->path = xstrdup(path);
     ar->data = data;
@@ -226,13 +227,17 @@ Archive *archive_load(const char *path) {
         szbuf[10] = 0;
         unsigned long long msz = strtoull(szbuf, NULL, 10);
         off += 60;
-        if (off + msz > size) die("%s: truncated archive member", path);
         if (strcmp(raw, "/") == 0 || strcmp(raw, "/SYM64/") == 0) {
             /* symbol index: ignored */
+            if (off + msz > size) die("%s: truncated archive member", path);
+            off += msz;
         } else if (strcmp(raw, "//") == 0) {
+            if (off + msz > size) die("%s: truncated archive member", path);
             longnames = (const char *)(data + off);
             longnames_size = msz;
+            off += msz;
         } else {
+            if (!thin && off + msz > size) die("%s: truncated archive member", path);
             char *mname;
             if (raw[0] == '/' && raw[1] >= '0' && raw[1] <= '9') {
                 size_t loff = strtoull(raw + 1, NULL, 10);
@@ -252,10 +257,15 @@ Archive *archive_load(const char *path) {
             ArchiveMember *m = &ar->members[ar->nmembers++];
             memset(m, 0, sizeof(*m));
             m->name = mname;
-            m->data = data + off;
-            m->size = msz;
+            if (thin) {
+                if (thin_read_member(path, mname, &m->data, &m->size) < 0)
+                    die("%s: cannot open thin archive member %s: %s", path, mname, strerror(errno));
+            } else {
+                m->data = data + off;
+                m->size = msz;
+                off += msz;
+            }
         }
-        off += msz;
         if (off & 1) off++;
     }
     return ar;

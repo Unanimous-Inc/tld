@@ -176,7 +176,7 @@ static void map_item_task(void *arg, size_t idx) {
 
 static void add_mapped_pending(Link *l, PendingList *pl, const char *path,
                                uint8_t *data, size_t size, int whole) {
-    if (size >= 8 && memcmp(data, "!<arch>\n", 8) == 0) {
+    if (archive_magic(data, size)) {
         Archive *ar = archive_load(path);
         ar->whole = whole;
         Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path) };
@@ -206,7 +206,7 @@ static void add_path_pending(Link *l, PendingList *pl, const char *path, int as_
         if (as_needed) { free(full); return; }
         die("cannot open %s: %s", path, strerror(errno));
     }
-    if (size >= 8 && memcmp(data, "!<arch>\n", 8) == 0) {
+    if (archive_magic(data, size)) {
         Archive *ar = archive_load(path);
         Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path) };
         pl_add(pl, p);
@@ -401,6 +401,7 @@ static void process_archive(Link *l, Archive *ar) {
 }
 
 int link_write(Link *l) {
+    if (l->opt.oformat_binary) return 0;
     link_build_image(l);
 
     return 0;
@@ -487,6 +488,8 @@ static void print_usage(FILE *out) {
         "  --whole-archive / --no-whole-archive\n"
         "  -run COMMAND [ARG...]         Run COMMAND with tld as the linker\n"
         "  -B DIR, --wrapper-dir DIR     Create a linker wrapper directory in DIR\n"
+        "  --oformat=binary              Emit a flat binary without headers\n"
+        "  --dependency-file=FILE        Write a Make dependency rule\n"
         "  --version, -V                 Print version\n");
 }
 
@@ -631,6 +634,18 @@ int main(int argc, char **argv) {
             l->opt.map_file = argv[++i];
         } else if (strncmp(a, "--Map=", 6) == 0) {
             l->opt.map_file = (char *)a + 6;
+        } else if (strcmp(a, "--dependency-file") == 0 && i + 1 < argc) {
+            l->opt.dependency_file = argv[++i];
+        } else if (strncmp(a, "--dependency-file=", 18) == 0) {
+            l->opt.dependency_file = (char *)a + 18;
+        } else if (strcmp(a, "--oformat") == 0 && i + 1 < argc) {
+            const char *fmt = argv[++i];
+            if (strcmp(fmt, "binary") != 0) die("--oformat: %s is not supported", fmt);
+            l->opt.oformat_binary = 1;
+        } else if (strncmp(a, "--oformat=", 10) == 0) {
+            const char *fmt = a + 10;
+            if (strcmp(fmt, "binary") != 0) die("--oformat: %s is not supported", fmt);
+            l->opt.oformat_binary = 1;
         } else if (strcmp(a, "--stats") == 0 || strcmp(a, "--perf") == 0) {
             l->opt.stats = 1;
         } else if ((strcmp(a, "-u") == 0 || strcmp(a, "--undefined") == 0) && i + 1 < argc) {
@@ -700,6 +715,9 @@ int main(int argc, char **argv) {
         if (!mapitems[i].ok)
             die("cannot open %s: %s", mapitems[i].path, strerror(mapitems[i].err));
     }
+    if (l->opt.dependency_file) {
+        for (size_t i = 0; i < nspecs; i++) dep_add_file(l, mapitems[i].path);
+    }
     LtoItem *litems = xcalloc(nspecs ? nspecs : 1, sizeof(LtoItem));
     for (size_t i = 0; i < nspecs; i++) {
         litems[i].path = mapitems[i].path;
@@ -737,6 +755,9 @@ int main(int argc, char **argv) {
         }
     }
     free(litems);
+    if (l->opt.dependency_file) {
+        for (size_t i = 0; i < pl.n; i++) dep_add_file(l, pl.items[i].path);
+    }
 
     prof_mark("map");
     pool_parallel(parse_pending_task, &pl, pl.n);
@@ -820,6 +841,7 @@ int main(int argc, char **argv) {
     build_id_finalize(l);
     link_write(l);
     lto_cleanup();
+    if (l->opt.dependency_file) write_dependency_file(l);
     if (l->opt.print_map) print_link_map(l, stdout);
     if (l->opt.map_file) {
         FILE *mf = fopen(l->opt.map_file, "w");

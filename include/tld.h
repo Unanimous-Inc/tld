@@ -82,6 +82,8 @@ typedef struct {
     int trace;
     int print_map;
     const char *map_file;
+    const char *dependency_file;
+    int oformat_binary;
     int stats;
     int relocatable;
     int static_pie;
@@ -386,6 +388,10 @@ typedef struct Link {
     Symbol **common_syms;
     size_t ncommon;
 
+    char **dep_files;
+    size_t ndep_files;
+    size_t cap_dep_files;
+
     int exited;
 } Link;
 
@@ -467,6 +473,17 @@ int lto_is_lto_data(const uint8_t *data, size_t size);
 void lto_process(Link *l, LtoItem *items, size_t nitems, char ***extra_paths,
                  size_t *nextra);
 void lto_cleanup(void);
+
+/* thin.c */
+int archive_magic(const uint8_t *data, size_t size);
+int thin_read_member(const char *archive_path, const char *name, uint8_t **data, size_t *size);
+
+/* binary.c */
+void layout_binary(Link *l);
+
+/* depfile.c */
+void dep_add_file(Link *l, const char *path);
+void write_dependency_file(Link *l);
 
 /* main.c */
 void link_enable_dynamic(Link *l, int shared, int pie);

@@ -276,5 +276,51 @@ else
     echo "skip lto (clang not installed)"
 fi
 
+# 21. thin archive input (long member name from the name table, no member data)
+"$GCC" -c -fPIE tests/progs/arch_b.c -o "$OUT/thin_long_member_name_arch_b.o"
+"$GCC" -c -fPIE tests/progs/arch_a.c -o "$OUT/thin_arch_extra.o"
+ar rcsT "$OUT/libarch_thin.a" "$OUT/thin_long_member_name_arch_b.o" "$OUT/thin_arch_extra.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/arch_thin" "${CRT_PIE[@]}" "$OUT/arch_main.o" "$OUT/libarch_thin.a" -lc "${CRT_PIE_END[@]}"
+check thin_archive "$("$OUT/arch_thin")" "arch 42"
+
+# 22. --oformat=binary
+cat > "$OUT/binfmt.c" <<'CEOF'
+const char bin_banner[] = "TLD_RAW_BINARY";
+int bin_value(void) { return 42; }
+CEOF
+"$GCC" -c -fno-pie -O2 "$OUT/binfmt.c" -o "$OUT/binfmt.o"
+"$TLD" -no-pie -e bin_value --oformat=binary --Map="$OUT/binfmt.map" -o "$OUT/binfmt.bin" "$OUT/binfmt.o"
+if [[ "$(head -c 4 "$OUT/binfmt.bin" | od -An -tx1 | tr -d ' \n')" == "7f454c46" ]]; then
+    check binary_no_elf 0 1
+else
+    check binary_no_elf 0 0
+fi
+grep -aq 'TLD_RAW_BINARY' "$OUT/binfmt.bin"
+check binary_content 0 $?
+if grep -aq 'GCC:' "$OUT/binfmt.bin"; then
+    check binary_no_comment 0 1
+else
+    check binary_no_comment 0 0
+fi
+grep -q '\.text' "$OUT/binfmt.map"
+check binary_map_text 0 $?
+if grep -qE '\.(symtab|strtab|shstrtab|comment)' "$OUT/binfmt.map"; then
+    check binary_map_no_meta 0 1
+else
+    check binary_map_no_meta 0 0
+fi
+
+# 23. --dependency-file
+"$TLD" -pie --dynamic-linker "$DL" --dependency-file="$OUT/multi.dep" -o "$OUT/multi_dep" "${CRT_PIE[@]}" "$OUT/multi_a.o" "$OUT/multi_b.o" -lc "${CRT_PIE_END[@]}"
+check dep_binary "$("$OUT/multi_dep")" "multi 45 3 Success"
+dep_target=$(head -n 1 "$OUT/multi.dep")
+if [[ "$dep_target" == "$OUT/multi_dep: "* ]] && [[ "$dep_target" == *"$OUT/multi_a.o"* ]] && [[ "$dep_target" == *"$OUT/multi_b.o"* ]]; then
+    check dep_rule 0 0
+else
+    check dep_rule 0 1
+fi
+grep -Fxq "$OUT/multi_a.o:" "$OUT/multi.dep"
+check dep_member_rule 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
