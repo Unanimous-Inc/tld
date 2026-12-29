@@ -213,14 +213,12 @@ struct Symbol {
     InputSection *isec;
     uint64_t value;       /* st_value within section, or abs value, or common size */
     uint64_t sym_size;
-    uint64_t abs_value;
     int abs_sec;          /* SHN_ABS */
     uint64_t common_size;
     uint64_t common_align;
     uint64_t common_off;  /* offset inside .bss */
     InputFile *dso;
     uint64_t dso_size;
-    uint64_t dso_align;
     int dynsym_idx;
     uint32_t dynstr_off;
     uint32_t symtab_off;
@@ -229,13 +227,10 @@ struct Symbol {
     int is_dynamic;
     int is_import;
     int is_exported;
-    int needs_got;
     int needs_plt;
     int is_copy;
-    int copy_got_idx;     /* unused */
     uint64_t final_addr;
     int final_sec;        /* output section id */
-    int referenced;
     int undefined_refs;
     Symbol *next;
 };

@@ -99,7 +99,7 @@ static char *resolve_lib(Link *l, const char *spec) {
             dirs[ndirs++] = tok;
         }
     }
-    static char *defdirs[] = { "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib" };
+    static char *defdirs[] = { "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib" };
     for (size_t i = 0; i < ARRAY_SIZE(defdirs); i++) {
         if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
         dirs[ndirs++] = defdirs[i];
@@ -569,17 +569,6 @@ int link_write(Link *l) {
         else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = 1; }
     }
 
-    int fd = open(l->opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
-    if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
-    uint8_t *p = l->outbuf;
-    size_t left = l->outbuf_size;
-    while (left) {
-        ssize_t w = write(fd, p, left);
-        if (w < 0) { if (errno == EINTR) continue; die("write %s: %s", l->opt.output, strerror(errno)); }
-        p += w;
-        left -= (size_t)w;
-    }
-    close(fd);
     return 0;
 }
 
@@ -928,7 +917,6 @@ int main(int argc, char **argv) {
     }
     prof_mark("write");
     if (prof_on) fprintf(stderr, "tld-phase total      %8.3f ms\n", now_ms() - prof_start);
-    pool_shutdown();
 
     if (l->opt.verbose) {
         fprintf(stderr, "tld: wrote %s (%llu bytes)\n", l->opt.output,

@@ -46,14 +46,14 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Local and section symbols | `STB_LOCAL`, `STT_SECTION` | [x] | |
 | GOT / PLT | `.got`, `.got.plt`, `.plt` | [x] | lazy PLT, JUMP_SLOT, GLOB_DAT |
 | Dynamic relocations | `.rela.dyn`, `.rela.plt` | [x] | RELATIVE, GLOB_DAT, JUMP_SLOT, 64, COPY |
-| Copy relocations | `R_X86_64_COPY`, `-z nocopyreloc` | [x] | basic path; not yet covered by a test |
+| Copy relocations | `R_X86_64_COPY`, `-z nocopyreloc` | [ ] | links, but mold copyrel/abs-reloc-promotion tests give wrong runtime output |
 | Symbol tables in output | `.symtab`, `.strtab` | [x] | default on, `-s` strips |
 | Section header control | `-z sectionheader` / `-z nosectionheader` | [x] / [ ] | section headers emitted |
 | `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [ ] | concatenated; `.eh_frame_hdr` generation missing |
 | `.hash` (SysV) | `--hash-style=sysv` | [x] | |
 | `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [x] | gnu default, sysv, both, none |
-| Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [ ] | |
-| TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [ ] | sections mapped, relocations pending |
+| Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [ ] | mold version-script test fails |
+| TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [ ] | sections mapped; mold tls-ie fails on reloc type 22 |
 | IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [ ] | |
 | Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | fast digest note emitted; md5/sha1/sha256/uuid select digest width (not byte-identical to those algorithms) |
 | Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [ ] | |
@@ -61,7 +61,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-if-needed` | [ ] | PT_GNU_STACK always RW |
 | Text relocation checks | `-z text`, `-z notext`, `-z textoff` | [ ] | |
 | ICF | `--icf=[all,safe,none]`, `--ignore-data-address-equality` | [ ] | |
-| GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [ ] | |
+| GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [ ] | mold gc-sections test fails (also missing libgcc_s.so.1 multiarch search path) |
 | Section shuffling / reordering | `--shuffle-sections[=SEED]`, `--reverse-sections`, `--sort-section`, `--sort-common` | [ ] | |
 | Emit relocations | `--emit-relocs`, `-q` | [ ] | |
 | Zero-to-bss | `--zero-to-bss` | [ ] | |
@@ -73,7 +73,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [ ] | |
 | SHF_MERGE string merging | `.rodata.str*` | [ ] | concatenated today |
 | Note sections | `.note.*` | [x] | concatenated into `.note.gnu.property` / build-id |
-| Init/fini arrays | `.init_array`, `.fini_array`, `.preinit_array` | [x] | relative relocations emitted |
+| Init/fini arrays | `.init_array`, `.fini_array`, `.preinit_array` | [x] | relative relocations emitted; priority sorting missing (mold init-array-priorities fails) |
 
 ## Options
 
