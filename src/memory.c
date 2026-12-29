@@ -184,7 +184,7 @@ static void mem_add_ordered(Link *l, InputFile *f) {
 
 static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
     InputFile **files = xcalloc(n ? n : 1, sizeof(InputFile *));
-    size_t total_syms = 0;
+    size_t total_syms = 0, total_globals = 0;
     for (size_t i = 0; i < n; i++) {
         const TldMemObj *o = &objs[i];
         if (!o->data || o->size < sizeof(Elf64_Ehdr))
@@ -205,8 +205,9 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
             die("unsupported ELF machine %d", l->machine);
         files[i] = f;
         total_syms += f->nsyms;
+        total_globals += f->nglobal_entries;
     }
-    sym_reserve(l, total_syms);
+    sym_reserve(l, total_syms, total_globals);
     for (size_t i = 0; i < n; i++) {
         InputFile *f = files[i];
         mem_add_ordered(l, f);

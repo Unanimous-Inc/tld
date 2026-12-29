@@ -107,7 +107,7 @@ void sym_reset(void) {
     table_ready = sym_slots != NULL;
 }
 
-void sym_reserve(Link *l, size_t total) {
+void sym_reserve(Link *l, size_t total, size_t global_entries) {
     if (!sym_arena) {
         sym_arena_cap = total + 16;
         sym_arena = huge_alloc(sym_arena_cap * sizeof(Symbol));
@@ -117,7 +117,9 @@ void sym_reserve(Link *l, size_t total) {
         if (sym_block < 64) sym_block = 64;
     }
     size_t want = 2048;
-    while (want < total * 2 + 1024) want <<= 1;
+    size_t target = global_entries + global_entries / 2 + 1024;
+    if (target < total * 2 + 1024 && global_entries == 0) target = total * 2 + 1024;
+    while (want < target) want <<= 1;
     if (!table_ready || sym_cap < want) sym_table_alloc(want);
 }
 

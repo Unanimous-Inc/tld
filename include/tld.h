@@ -192,6 +192,7 @@ struct InputFile {
     int nisec;
     Elf64_Sym *syms;
     size_t nsyms;
+    size_t nglobal_entries;
     const char *strtab;
     size_t strtab_size;
     Symbol **symmap;      /* per-symtab global symbol */
@@ -449,7 +450,7 @@ void comdat_reset(void);
 /* symbols.c */
 void sym_init(Link *l);
 void sym_reset(void);
-void sym_reserve(Link *l, size_t total_syms);
+void sym_reserve(Link *l, size_t total_syms, size_t global_entries);
 Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);

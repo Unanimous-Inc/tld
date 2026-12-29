@@ -901,11 +901,14 @@ int main(int argc, char **argv) {
         l->machine = machine;
     }
     prof_mark("parse");
-    size_t total_syms = 0;
+    size_t total_syms = 0, total_globals = 0;
     for (size_t i = 0; i < pl.n; i++) {
-        if (pl.items[i].f && pl.items[i].f->is_obj) total_syms += pl.items[i].f->nsyms;
+        if (pl.items[i].f && pl.items[i].f->is_obj) {
+            total_syms += pl.items[i].f->nsyms;
+            total_globals += pl.items[i].f->nglobal_entries;
+        }
     }
-    sym_reserve(l, total_syms);
+    sym_reserve(l, total_syms, total_globals);
     for (size_t i = 0; i < l->nundefined_syms; i++) sym_get(l->undefined_syms[i]);
 
     InputFile **batch = NULL;
