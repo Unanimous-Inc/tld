@@ -1,0 +1,38 @@
+#include "tld.h"
+
+int archive_magic(const uint8_t *data, size_t size) {
+    if (size < 8) return 0;
+    return memcmp(data, "!<arch>\n", 8) == 0 || memcmp(data, "!<thin>\n", 8) == 0;
+}
+
+int thin_read_member(const char *archive_path, const char *name, uint8_t **data, size_t *size) {
+    char *path;
+    if (name[0] == '/') {
+        path = xstrdup(name);
+    } else {
+        const char *slash = strrchr(archive_path, '/');
+        if (!slash) {
+            path = xstrdup(name);
+        } else {
+            size_t dlen = (size_t)(slash - archive_path);
+            size_t nlen = strlen(name);
+            path = xmalloc(dlen + 1 + nlen + 1);
+            memcpy(path, archive_path, dlen);
+            path[dlen] = '/';
+            memcpy(path + dlen + 1, name, nlen + 1);
+        }
+    }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { free(path); return -1; }
+    struct stat st;
+    if (fstat(fd, &st) < 0) { close(fd); free(path); return -1; }
+    size_t sz = (size_t)st.st_size;
+    uint8_t *p = mmap(NULL, sz ? sz : 1, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) { free(path); return -1; }
+    madvise(p, sz, MADV_WILLNEED);
+    free(path);
+    *data = p;
+    *size = sz;
+    return 0;
+}

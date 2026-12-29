@@ -124,6 +124,10 @@ static int is_nobits(int id) {
 }
 
 void layout_sections(Link *l) {
+    if (l->opt.oformat_binary) {
+        layout_binary(l);
+        return;
+    }
     OutSection *os = l->os;
     if (l->ngot) { os[OS_GOT].size = l->ngot * 8; os[OS_GOT].present = 1; }
     finalize_present(l);
