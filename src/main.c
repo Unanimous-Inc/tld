@@ -75,6 +75,9 @@ static char *resolve_lib(Link *l, const char *spec) {
     if (spec[0] == ':') {
         snprintf(c1, sizeof(c1), "%s", libname);
         cands[nc++] = c1;
+    } else if (l->opt.static_link) {
+        snprintf(c2, sizeof(c2), "%s.a", libname);
+        cands[nc++] = c2;
     } else {
         snprintf(c1, sizeof(c1), "%s.so", libname);
         snprintf(c2, sizeof(c2), "%s.a", libname);
@@ -358,6 +361,7 @@ static void add_dso(Link *l, InputFile *f) {
 }
 
 static void process_object(Link *l, InputFile *f) {
+    if (l->opt.relocatable) relocout_mark_sections(f);
     ordered_add(l, f);
     comdat_dedup(l);
     sym_register_object(f);
@@ -465,6 +469,8 @@ static void print_usage(FILE *out) {
         "  -l LIB, --library LIB         Search for library\n"
         "  -shared, --Bshareable         Create a shared library\n"
         "  -pie, --pic-executable        Create a PIE executable\n"
+        "  -static-pie                   Create a static PIE executable\n"
+        "  -r, -i, --relocatable         Generate relocatable output\n"
         "  -e SYMBOL, --entry SYMBOL     Set entry point\n"
         "  -h NAME, --soname NAME        Set shared library name\n"
         "  -E, --export-dynamic          Export dynamic symbols\n"
@@ -544,6 +550,16 @@ int main(int argc, char **argv) {
         } else if (strcmp(a, "-static") == 0) {
             l->opt.static_link = 1;
             l->opt.pie = 0;
+        } else if (strcmp(a, "-static-pie") == 0 || strcmp(a, "--static-pie") == 0) {
+            l->opt.static_link = 1;
+            l->opt.static_pie = 1;
+            l->opt.pie = 1;
+            l->opt.no_dynamic_linker = 1;
+        } else if (strcmp(a, "--no-dynamic-linker") == 0) {
+            l->opt.no_dynamic_linker = 1;
+        } else if (strcmp(a, "-r") == 0 || strcmp(a, "-i") == 0 ||
+                   strcmp(a, "--relocatable") == 0) {
+            l->opt.relocatable = 1;
         } else if ((strcmp(a, "-e") == 0 || strcmp(a, "--entry") == 0 || strcmp(a, "--entry-symbol") == 0) && i + 1 < argc) {
             l->opt.entry = argv[++i];
         } else if (strcmp(a, "-dynamic-linker") == 0 || strcmp(a, "--dynamic-linker") == 0) {
@@ -734,6 +750,7 @@ int main(int argc, char **argv) {
         Pending *p = &pl.items[i];
         if (p->kind == 0) {
             if (l->opt.trace) fprintf(stderr, "%s\n", p->path);
+            if (l->opt.relocatable) relocout_mark_sections(p->f);
             ordered_add(l, p->f);
             comdat_dedup(l);
             if (nbatch == capbatch) {
@@ -758,6 +775,16 @@ int main(int argc, char **argv) {
 
     prof_mark("register");
     sym_finalize(l);
+    if (l->opt.relocatable) {
+        for (size_t i = 0; i < l->nrequire_defined; i++) {
+            Symbol *s = sym_find(l->require_defined[i]);
+            if (!s || s->state != 1)
+                die("required symbol '%s' is not defined", l->require_defined[i]);
+        }
+        relocout_run(l);
+        pool_shutdown();
+        return 0;
+    }
     for (size_t i = 0; i < l->nrequire_defined; i++) {
         Symbol *s = sym_find(l->require_defined[i]);
         if (!s || s->state != 1)
@@ -769,7 +796,8 @@ int main(int argc, char **argv) {
     prof_mark("prescan");
 
     layout_size_inputs(l);
-    l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0);
+    l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0) ||
+                     l->opt.static_pie;
     if (l->has_dynamic) dyn_prepare(l);
     symtab_prepare(l);
     build_id_prepare(l);

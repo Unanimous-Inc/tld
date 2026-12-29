@@ -80,6 +80,9 @@ typedef struct {
     int print_map;
     const char *map_file;
     int stats;
+    int relocatable;
+    int static_pie;
+    int no_dynamic_linker;
     int emit_symtab;
     int gc_sections;
     int gc_keep_exported;
@@ -468,5 +471,9 @@ int link_write(Link *l);
 
 /* memory.c */
 void link_build_image(Link *l);
+
+/* relocout.c */
+int relocout_run(Link *l);
+void relocout_mark_sections(InputFile *f);
 
 #endif

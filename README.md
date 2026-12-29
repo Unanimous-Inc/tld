@@ -25,8 +25,11 @@ tld -pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 -o hello \
 Supported today: relocatable ELF64 x86-64 objects, archives (`.a`, including
 `--whole-archive`), shared libraries (`.so`, DT_NEEDED, PLT/GOT and dynamic
 relocations), PIE and non-PIE executables, shared-library output with `-soname`,
-COMDAT groups, common symbols, GNU ld script `GROUP`/`INPUT` expansion for `-lc`,
-and the common x86-64 relocation types. Output supports GNU and SysV hash
+static PIE output with `-static-pie` (self-relocating ET_DYN, no interpreter),
+relocatable output with `-r`/`-i`/`--relocatable` (merges sections and symbols
+and keeps relocations), COMDAT groups, common symbols, GNU ld script
+`GROUP`/`INPUT` expansion for `-lc`, and the common x86-64 relocation types.
+Output supports GNU and SysV hash
 tables (`--hash-style`), `--build-id`, `-z relro`, `-E`/`--export-dynamic`,
 `-u`/`--require-defined`, `-t`, `-M`/`--Map`, `--stats`, response files
 (`@file`), `--help` and `--version`. LLVM LTO is supported through LLVM's gold plugin

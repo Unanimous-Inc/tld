@@ -436,6 +436,11 @@ void sym_finalize(Link *l) {
         }
         l->sym_list = sym_list;
     }
+    if (l->opt.relocatable) {
+        /* A relocatable link keeps unresolved references unresolved and
+         * leaves common symbols for the final link. */
+        return;
+    }
     for (Symbol *s = sym_list; s; s = s->next) {
         if (s->state != 0) continue;
         if (is_linker_defined(s->name)) {
