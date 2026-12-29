@@ -16,6 +16,7 @@ void outsec_init(Link *l) {
         { OS_NOTE_BUILDID,    ".note.gnu.build-id",  SHT_NOTE,        SHF_ALLOC,                       4,  0 },
         { OS_NOTE_PROPERTY,   ".note.gnu.property",  SHT_NOTE,        SHF_ALLOC,                       8,  0 },
         { OS_HASH,            ".hash",               SHT_HASH,        SHF_ALLOC,                       4,  4 },
+        { OS_GNU_HASH,        ".gnu.hash",           SHT_GNU_HASH,    SHF_ALLOC,                       8,  0 },
         { OS_DYNSYM,          ".dynsym",             SHT_DYNSYM,      SHF_ALLOC,                       8,  24 },
         { OS_DYNSTR,          ".dynstr",             SHT_STRTAB,      SHF_ALLOC,                       1,  0 },
         { OS_RELA_DYN,        ".rela.dyn",           SHT_RELA,        SHF_ALLOC,                       8,  24 },
@@ -53,7 +54,7 @@ void outsec_init(Link *l) {
         o->shndx = -1;
         o->is_input = 1;
     }
-    int generated[] = { OS_INTERP, OS_HASH, OS_DYNSYM, OS_DYNSTR, OS_RELA_DYN,
+    int generated[] = { OS_INTERP, OS_NOTE_BUILDID, OS_HASH, OS_GNU_HASH, OS_DYNSYM, OS_DYNSTR, OS_RELA_DYN,
                         OS_RELA_PLT, OS_PLT, OS_EH_FRAME_HDR, OS_DYNAMIC,
                         OS_GOT, OS_GOT_PLT, OS_SYMTAB, OS_STRTAB, OS_SHSTRTAB };
     for (size_t i = 0; i < ARRAY_SIZE(generated); i++) os[generated[i]].is_input = 0;
@@ -140,13 +141,14 @@ void layout_sections(Link *l) {
     if (has_dyn) nph++;
     if (has_eh_hdr) nph++;
     if (has_tls) nph++;
+    if (l->opt.relro) nph++;                  /* PT_GNU_RELRO */
     nph++;                                    /* PT_GNU_STACK */
     l->nphdr = nph;
     l->phdr_size = (uint64_t)sizeof(Elf64_Phdr);
     l->ehdr_size = sizeof(Elf64_Ehdr);
 
     static const int seg_order[3][32] = {
-        { OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PROPERTY, OS_HASH, OS_DYNSYM,
+        { OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PROPERTY, OS_HASH, OS_GNU_HASH, OS_DYNSYM,
           OS_DYNSTR, OS_RELA_DYN, OS_RELA_PLT, OS_RODATA, OS_EH_FRAME_HDR, OS_EH_FRAME, -1 },
         { OS_INIT, OS_PLT, OS_TEXT, OS_FINI, -1 },
         { OS_DATA_REL_RO, OS_PREINIT_ARRAY, OS_INIT_ARRAY, OS_FINI_ARRAY,

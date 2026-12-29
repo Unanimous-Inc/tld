@@ -60,11 +60,21 @@ typedef struct {
     const char *output;
     const char *dynamic_linker;
     const char *entry;
+    const char *soname;
     int shared;
     int pie;
     int nostdlib;
     int static_link;
     int build_id;
+    int build_id_style;
+    int hash_gnu;
+    int hash_sysv;
+    int export_dynamic;
+    int relro;
+    int trace;
+    int print_map;
+    const char *map_file;
+    int stats;
     int emit_symtab;
     int gc_sections;
     int now;          /* DT_FLAGS_1 NOW */
@@ -83,6 +93,7 @@ typedef enum {
     OS_NOTE_BUILDID,
     OS_NOTE_PROPERTY,
     OS_HASH,
+    OS_GNU_HASH,
     OS_DYNSYM,
     OS_DYNSTR,
     OS_RELA_DYN,
@@ -177,6 +188,7 @@ typedef struct Archive {
     size_t size;
     ArchiveMember *members;
     int nmembers;
+    int whole;
     struct Archive *next;
 } Archive;
 
@@ -333,6 +345,16 @@ typedef struct Link {
     /* dynamic */
     uint64_t dynsym_count;
     uint64_t hash_nbucket;
+    uint64_t gnu_nbucket;
+    uint64_t gnu_maskwords;
+    uint64_t gnu_shift2;
+    char **export_patterns;
+    size_t nexport_patterns;
+    uint32_t soname_off;
+    char **require_defined;
+    size_t nrequire_defined;
+    char **undefined_syms;
+    size_t nundefined_syms;
     int gnu_hash;
     uint64_t eh_frame_hdr_addr;
     uint64_t got_addr;
@@ -398,6 +420,8 @@ void build_outbuf(Link *l);
 /* dynamic.c */
 void dyn_prepare(Link *l);
 void symtab_prepare(Link *l);
+void build_id_prepare(Link *l);
+void build_id_finalize(Link *l);
 void symtab_finalize(Link *l);
 void dyn_finalize(Link *l);
 void dyn_emit_sizes(Link *l);
