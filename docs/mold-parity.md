@@ -41,12 +41,12 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Feature | Option / mechanism | Status | Notes |
 |---|---|---|---|
 | COMDAT group dedup | `SHT_GROUP` GRP_COMDAT | [x] | |
-| Common symbols | `SHN_COMMON` | [x] | merged into `.bss` |
+| Common symbols | `SHN_COMMON` | [x] | merged into `.bss`; archive strong definitions override COMMON, weak undefined references do not pull members (mold common-archive) |
 | Weak / strong symbol resolution | ELF bindings | [x] | weak vs strong, multiple-def errors |
 | Local and section symbols | `STB_LOCAL`, `STT_SECTION` | [x] | |
 | GOT / PLT | `.got`, `.got.plt`, `.plt` | [x] | lazy PLT, JUMP_SLOT, GLOB_DAT |
 | Dynamic relocations | `.rela.dyn`, `.rela.plt` | [x] | RELATIVE, GLOB_DAT, JUMP_SLOT, 64, COPY |
-| Copy relocations | `R_X86_64_COPY`, `-z nocopyreloc` | [ ] | links, but mold copyrel/abs-reloc-promotion tests give wrong runtime output |
+| Copy relocations | `R_X86_64_COPY`, `-z nocopyreloc` | [x] | aliases in one DSO share a copy in `.bss`; non-PIE absolute references promote to copy/canonical PLT (mold copyrel, abs-reloc-promotion) |
 | Symbol tables in output | `.symtab`, `.strtab` | [x] | default on, `-s` strips |
 | Section header control | `-z sectionheader` / `-z nosectionheader` | [x] / [ ] | section headers emitted |
 | `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [ ] | concatenated; `.eh_frame_hdr` generation missing |
@@ -55,7 +55,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [ ] | mold version-script test fails |
 | TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [x] | `.tdata`/`.tbss` mapped into `PT_TLS`; `TPOFF32/64`, `GOTTPOFF`, `DTPMOD64`, `DTPOFF32/64`; static IE and LE models |
 | IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [ ] | |
-| Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | fast digest note emitted; md5/sha1/sha256/uuid select digest width (not byte-identical to those algorithms) |
+| Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | md5/sha1/sha256 compute the named digest over the zeroed image; fast is 32 bytes; uuid is v4-shaped; HEXSTRING emitted verbatim (mold build-id) |
 | Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [ ] | |
 | RELRO | `-z relro` / `-z norelro` | [x] | PT_GNU_RELRO emitted by default |
 | Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-if-needed` | [ ] | PT_GNU_STACK always RW |
@@ -73,7 +73,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [ ] | |
 | SHF_MERGE string merging | `.rodata.str*` | [ ] | concatenated today |
 | Note sections | `.note.*` | [x] | concatenated into `.note.gnu.property` / build-id |
-| Init/fini arrays | `.init_array`, `.fini_array`, `.preinit_array` | [x] | relative relocations emitted; priority sorting missing (mold init-array-priorities fails) |
+| Init/fini arrays | `.init_array`, `.fini_array`, `.preinit_array` | [x] | relative relocations emitted; priority-suffixed sections sorted ascending before plain sections (mold init-array-priorities) |
 
 ## Options
 

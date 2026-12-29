@@ -60,6 +60,33 @@ void outsec_init(Link *l) {
     for (size_t i = 0; i < ARRAY_SIZE(generated); i++) os[generated[i]].is_input = 0;
 }
 
+static int init_fini_priority(const InputSection *is) {
+    const char *name = is->name;
+    const char *dot = strrchr(name, '.');
+    if (dot && dot[1]) {
+        const char *p = dot + 1;
+        while (*p >= '0' && *p <= '9') p++;
+        if (*p == 0) {
+            unsigned long long v = strtoull(dot + 1, NULL, 10);
+            return v > 65535 ? 65535 : (int)v;
+        }
+    }
+    return 65536;
+}
+
+static void sort_init_fini(OutSection *o) {
+    for (size_t i = 1; i < o->nins; i++) {
+        InputSection *key = o->ins[i];
+        int kp = init_fini_priority(key);
+        size_t j = i;
+        while (j > 0 && init_fini_priority(o->ins[j - 1]) > kp) {
+            o->ins[j] = o->ins[j - 1];
+            j--;
+        }
+        o->ins[j] = key;
+    }
+}
+
 static void size_inputs(Link *l) {
     OutSection *os = l->os;
     for (size_t oi = 0; oi < l->nordered; oi++) {
@@ -75,6 +102,8 @@ static void size_inputs(Link *l) {
     for (int id = 0; id < OS_COUNT; id++) {
         OutSection *o = &os[id];
         if (!o->is_input) continue;
+        if (id == OS_INIT_ARRAY || id == OS_FINI_ARRAY || id == OS_PREINIT_ARRAY)
+            sort_init_fini(o);
         uint64_t off = 0;
         if (id == OS_BSS) off = l->bss_used;
         for (size_t i = 0; i < o->nins; i++) {

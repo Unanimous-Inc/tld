@@ -573,8 +573,6 @@ int main(int argc, char **argv) {
             if (i + 1 < argc) l->opt.dynamic_linker = argv[++i];
         } else if (strncmp(a, "--dynamic-linker=", 17) == 0) {
             l->opt.dynamic_linker = (char *)a + 17;
-        } else if (strncmp(a, "--build-id", 10) == 0) {
-            l->opt.build_id = 1;
         } else if (strcmp(a, "--gc-sections") == 0) {
             l->opt.gc_sections = 1;
         } else if (strcmp(a, "--no-gc-sections") == 0) {
@@ -611,18 +609,45 @@ int main(int argc, char **argv) {
         } else if (strncmp(a, "--build-id", 10) == 0 && (a[10] == 0 || a[10] == '=')) {
             if (a[10] == '=') {
                 const char *v = a + 11;
-                if (strcmp(v, "none") == 0) l->opt.build_id = 0;
-                else {
+                if (strcmp(v, "none") == 0) {
+                    l->opt.build_id = 0;
+                } else {
                     l->opt.build_id = 1;
                     if (strcmp(v, "md5") == 0) l->opt.build_id_style = 1;
                     else if (strcmp(v, "sha1") == 0) l->opt.build_id_style = 2;
                     else if (strcmp(v, "sha256") == 0) l->opt.build_id_style = 3;
                     else if (strcmp(v, "uuid") == 0) l->opt.build_id_style = 4;
-                    else l->opt.build_id_style = 0;
+                    else if (strcmp(v, "fast") == 0) l->opt.build_id_style = 5;
+                    else if ((v[0] == '0') && (v[1] == 'x' || v[1] == 'X') &&
+                             v[2] && (strlen(v + 2) % 2) == 0) {
+                        const char *h = v + 2;
+                        size_t n = strlen(h) / 2;
+                        int ok = 1;
+                        for (size_t k = 0; k < strlen(h); k++) {
+                            char c = h[k];
+                            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                                  (c >= 'A' && c <= 'F'))) { ok = 0; break; }
+                        }
+                        if (!ok) die("invalid --build-id argument: %s", v);
+                        uint8_t *bytes = xmalloc(n ? n : 1);
+                        for (size_t k = 0; k < n; k++) {
+                            char hi = h[2 * k], lo = h[2 * k + 1];
+                            unsigned hv = (hi <= '9') ? (unsigned)(hi - '0') :
+                                          (unsigned)((hi | 32) - 'a' + 10);
+                            unsigned lv = (lo <= '9') ? (unsigned)(lo - '0') :
+                                          (unsigned)((lo | 32) - 'a' + 10);
+                            bytes[k] = (uint8_t)((hv << 4) | lv);
+                        }
+                        l->opt.build_id_style = 6;
+                        l->opt.build_id_hex = bytes;
+                        l->opt.build_id_hex_len = n;
+                    } else {
+                        die("invalid --build-id argument: %s", v);
+                    }
                 }
             } else {
                 l->opt.build_id = 1;
-                l->opt.build_id_style = 0;
+                l->opt.build_id_style = 2;
             }
         } else if (strcmp(a, "--no-build-id") == 0) {
             l->opt.build_id = 0;
@@ -840,7 +865,6 @@ int main(int argc, char **argv) {
     prof_mark("copy");
     reloc_apply(l);
     prof_mark("relocate");
-    build_id_finalize(l);
     link_write(l);
     lto_cleanup();
     if (l->opt.dependency_file) write_dependency_file(l);

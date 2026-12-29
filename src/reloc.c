@@ -88,20 +88,36 @@ static DynReloc *add_dynrel(Link *l, int is_plt) {
     return add_dynrel_raw(&l->dynrels, &l->ndynrels, &l->cap_dynrels);
 }
 
+static void mark_copy_symbol(Link *l, Symbol *s, uint64_t off) {
+    s->is_copy = 1;
+    s->state = 4;
+    s->common_off = off;
+    sym_ensure_dynsym(l, s);
+}
+
 static void ensure_copy_reloc(Link *l, Symbol *gs) {
     if (gs->is_copy) return;
-    gs->is_copy = 1;
+    for (Symbol *s = l->sym_list; s; s = s->next) {
+        if (s->is_copy && s->dso == gs->dso && s->dso_value == gs->dso_value) {
+            mark_copy_symbol(l, gs, s->common_off);
+            return;
+        }
+    }
     uint64_t align = gs->dso_size >= 16 ? 16 : (gs->dso_size >= 8 ? 8 : (gs->dso_size >= 4 ? 4 : 1));
     uint64_t off;
     bss_alloc_reserved(l, gs->dso_size ? gs->dso_size : 1, align, &off);
-    gs->common_off = off;
-    gs->state = 4;
-    sym_ensure_dynsym(l, gs);
+    mark_copy_symbol(l, gs, off);
     DynReloc *d = add_dynrel(l, 0);
     d->type = R_X86_64_COPY;
     d->sym = gs;
     d->got_kind = 3;
     d->got_off = off;
+    for (Symbol *s = l->sym_list; s; s = s->next) {
+        if (s != gs && !s->is_copy && s->state == 2 &&
+            s->dso == gs->dso && s->dso_value == gs->dso_value) {
+            mark_copy_symbol(l, s, off);
+        }
+    }
 }
 
 static int is_got_reloc(uint32_t t) {
@@ -287,6 +303,17 @@ static void prescan_task(void *arg, size_t idx) {
                         d.off = r->r_offset;
                         d.addend = (uint64_t)r->r_addend;
                         local_dyn_add(&ld, &d);
+                    }
+                }
+            } else if (!sr.is_local && !sr.is_zero && !sr.weak_undef) {
+                Symbol *gs = sr.gs;
+                if (gs->state == 2 && !gs->is_copy) {
+                    if (gs->type == STT_FUNC) {
+                        need_plt_parallel(l, gs);
+                    } else {
+                        pthread_mutex_lock(&prescan_mu);
+                        ensure_copy_reloc(l, gs);
+                        pthread_mutex_unlock(&prescan_mu);
                     }
                 }
             }

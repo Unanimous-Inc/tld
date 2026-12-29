@@ -75,6 +75,8 @@ typedef struct {
     int static_link;
     int build_id;
     int build_id_style;
+    const uint8_t *build_id_hex;
+    size_t build_id_hex_len;
     int hash_gnu;
     int hash_sysv;
     int export_dynamic;
@@ -235,6 +237,7 @@ struct Symbol {
     uint64_t common_off;  /* offset inside .bss */
     InputFile *dso;
     uint64_t dso_size;
+    uint64_t dso_value;
     int dynsym_idx;
     uint32_t dynstr_off;
     uint32_t symtab_off;
