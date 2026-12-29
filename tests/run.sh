@@ -696,6 +696,7 @@ if "$TLD" -m aarch64linux -no-pie -o "$OUT/mismatch" "$OUT/start.o" 2>"$OUT/mism
     check aarch64_machine_mismatch 1 0
 else
     check aarch64_machine_mismatch 1 1
+fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
