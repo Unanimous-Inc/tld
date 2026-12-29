@@ -97,7 +97,8 @@ static void mark_copy_symbol(Link *l, Symbol *s, uint64_t off) {
 
 static void ensure_copy_reloc(Link *l, Symbol *gs) {
     if (gs->is_copy) return;
-    for (Symbol *s = l->sym_list; s; s = s->next) {
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *s = l->sym_all[si];
         if (s->is_copy && s->dso == gs->dso && s->dso_value == gs->dso_value) {
             mark_copy_symbol(l, gs, s->common_off);
             return;
@@ -112,7 +113,8 @@ static void ensure_copy_reloc(Link *l, Symbol *gs) {
     d->sym = gs;
     d->got_kind = 3;
     d->got_off = off;
-    for (Symbol *s = l->sym_list; s; s = s->next) {
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *s = l->sym_all[si];
         if (s != gs && !s->is_copy && s->state == 2 &&
             s->dso == gs->dso && s->dso_value == gs->dso_value) {
             mark_copy_symbol(l, s, off);

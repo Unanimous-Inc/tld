@@ -325,7 +325,8 @@ static int split_symver(const char *name, const char **base, size_t *base_len,
 static int symbol_defined_with_base(Link *l, const char *name) {
     Symbol *s = sym_find(name);
     if (s && (s->state == 1 || s->state == 3 || s->state == 4)) return 1;
-    for (Symbol *p = l->sym_list; p; p = p->next) {
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *p = l->sym_all[si];
         if (p->state != 1 && p->state != 3 && p->state != 4) continue;
         const char *base;
         size_t blen, vlen;
@@ -342,7 +343,8 @@ static int has_wildcard(const char *pat) {
 }
 
 void version_apply(Link *l) {
-    for (Symbol *s = l->sym_list; s; s = s->next) {
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *s = l->sym_all[si];
         if (s->state != 1 && s->state != 3 && s->state != 4) continue;
         const char *base;
         size_t blen, vlen;

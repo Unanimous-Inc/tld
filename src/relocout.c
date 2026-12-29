@@ -286,11 +286,11 @@ static void build_symbols(RCtx *c, Link *l, int nrela) {
     c->first_global = (int)(st->len / sizeof(Elf64_Sym));
 
     /* global and weak symbols, deduplicated through the linker's symbol table */
-    size_t nsyms_hint = 0;
-    for (Symbol *s = l->sym_list; s; s = s->next) nsyms_hint++;
+    size_t nsyms_hint = l->nsym_all;
     symmap_init(&c->symmap, nsyms_hint ? nsyms_hint : 16);
 
-    for (Symbol *s = l->sym_list; s; s = s->next) {
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *s = l->sym_all[si];
         uint8_t bind = s->binding ? s->binding : STB_GLOBAL;
         if (bind == STB_LOCAL) bind = STB_GLOBAL;
         uint8_t type = s->type ? s->type : STT_NOTYPE;

@@ -192,6 +192,7 @@ struct InputFile {
     int nisec;
     Elf64_Sym *syms;
     size_t nsyms;
+    size_t nglobal_entries;
     const char *strtab;
     size_t strtab_size;
     Symbol **symmap;      /* per-symtab global symbol */
@@ -329,7 +330,8 @@ typedef struct Link {
     Symbol **sym_buckets;
     size_t sym_buckets_size;
     size_t nglobal_syms;
-    Symbol *sym_list;
+    Symbol **sym_all;
+    size_t nsym_all;
 
     DynReloc *dynrels;
     size_t ndynrels;
@@ -379,6 +381,7 @@ typedef struct Link {
     uint64_t shnum;
     uint8_t *outbuf;
     size_t outbuf_size;
+    int out_fd;
 
     /* dynamic */
     uint64_t dynsym_count;
@@ -448,7 +451,7 @@ void comdat_reset(void);
 /* symbols.c */
 void sym_init(Link *l);
 void sym_reset(void);
-void sym_reserve(Link *l, size_t total_syms);
+void sym_reserve(Link *l, size_t total_syms, size_t global_entries);
 Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);
@@ -473,6 +476,7 @@ void layout_size_inputs(Link *l);
 void layout_sections(Link *l);
 void copy_input_sections(Link *l);
 void build_outbuf(Link *l);
+void flush_outbuf(Link *l);
 
 /* version.c */
 void version_parse_script(Link *l, const char *path);

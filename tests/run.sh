@@ -764,5 +764,18 @@ check script_provide_no_override 0 $?
 grep -qE '0000000000401014 .* ABS script_text_end' "$OUT/check.out"
 check script_provide_referenced 0 $?
 
+# 35. both output paths (shared map and buffered write) produce a working binary
+for mode in mmap write; do
+    TLD_OUTBUF="$mode" "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/hello_$mode" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+    check "output_$mode" "$("$OUT/hello_$mode")" "hello from tld"
+done
+
+# 36. linking over a larger existing file truncates it
+head -c 200000 /dev/zero > "$OUT/hello_trunc"; chmod +x "$OUT/hello_trunc"
+TLD_OUTBUF=write "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/hello_trunc" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check output_truncate "$("$OUT/hello_trunc")" "hello from tld"
+[[ "$(stat -c %s "$OUT/hello_trunc")" -lt 200000 ]]
+check output_truncate_size 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

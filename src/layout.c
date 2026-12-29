@@ -1,4 +1,7 @@
 #include "tld.h"
+#include <sys/vfs.h>
+
+#define BTRFS_SUPER_MAGIC 0x9123683E
 
 static void add_insec(OutSection *os, InputSection *is) {
     if (os->nins == os->capins) {
@@ -282,50 +285,127 @@ void layout_sections(Link *l) {
 void layout_size_inputs(Link *l) { size_inputs(l); }
 
 typedef struct {
-    Link *l;
-    InputSection **tasks;
-} CopyCtx;
+    int sec_id;
+    size_t start;
+    size_t end;
+    int gen;
+} CopyTask;
 
-static void copy_one_object(void *arg, size_t idx) {
-    CopyCtx *ctx = arg;
-    Link *l = ctx->l;
-    InputFile *f = l->ordered[idx];
-    if (!f->is_obj || !f->isecs) return;
-    for (int i = 0; i < f->nisec; i++) {
-        InputSection *is = &f->isecs[i];
-        if (is->discarded || is->folded || is->outsec < 0) continue;
-        if (is->type == SHT_NOBITS || !is->data) continue;
-        OutSection *o = &l->os[is->outsec];
-        if (!o->present) continue;
-        memcpy(l->outbuf + o->offset + is->out_off, is->data, is->copy_size);
+typedef struct {
+    Link *l;
+    CopyTask *tasks;
+    size_t ntasks;
+} CopyWork;
+
+static void add_copy_task(CopyTask **tasks, size_t *n, size_t *cap, CopyTask t) {
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 32;
+        *tasks = xrealloc(*tasks, *cap * sizeof(CopyTask));
     }
+    (*tasks)[(*n)++] = t;
 }
 
-static void copy_one_gen(void *arg, size_t idx) {
-    Link *l = arg;
-    OutSection *o = &l->os[idx];
-    if (!o->present || !o->gen.len) return;
-    if (o->gen.len > o->size) die("internal: generated section %s larger than size", o->name);
-    memcpy(l->outbuf + o->offset, o->gen.p, o->gen.len);
+static void copy_task(void *arg, size_t idx) {
+    CopyWork *w = arg;
+    CopyTask *t = &w->tasks[idx];
+    Link *l = w->l;
+    OutSection *o = &l->os[t->sec_id];
+    if (t->gen) {
+        if (o->gen.len > o->size) die("internal: generated section %s larger than size", o->name);
+        memcpy(l->outbuf + o->offset, o->gen.p, o->gen.len);
+        return;
+    }
+    uint8_t *dst = l->outbuf + o->offset;
+    for (size_t i = t->start; i < t->end; i++) {
+        InputSection *is = o->ins[i];
+        if (is->type == SHT_NOBITS || !is->data || !is->copy_size) continue;
+        memcpy(dst + is->out_off, is->data, is->copy_size);
+    }
 }
 
 void build_outbuf(Link *l) {
     size_t mapsize = l->file_size ? l->file_size : 1;
-    uint8_t *buf;
-    if (l->opt.output) {
+    if (!l->opt.output) {
+        l->out_fd = -1;
+        l->outbuf = huge_alloc(mapsize);
+    } else {
         int fd = open(l->opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
         if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
-        if (ftruncate(fd, (off_t)mapsize) < 0)
-            die("cannot size %s: %s", l->opt.output, strerror(errno));
-        buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (buf == MAP_FAILED) die("cannot map output %s: %s", l->opt.output, strerror(errno));
-        close(fd);
-    } else {
-        buf = huge_alloc(mapsize);
+        int writing = 0;
+        const char *mode = getenv("TLD_OUTBUF");
+        struct statfs sfs;
+        if (mode && strcmp(mode, "write") == 0) writing = 1;
+        else if (mode && strcmp(mode, "mmap") == 0) writing = 0;
+        else if (fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BTRFS_SUPER_MAGIC) writing = 1;
+        if (writing) {
+            /* btrfs with compression pays more when the output is dirtied
+               through a shared mapping than for one buffered write. */
+            l->out_fd = fd;
+            l->outbuf = huge_alloc(mapsize);
+        } else {
+            if (ftruncate(fd, (off_t)mapsize) < 0)
+                die("cannot size %s: %s", l->opt.output, strerror(errno));
+            uint8_t *buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (buf == MAP_FAILED) die("cannot map output %s: %s", l->opt.output, strerror(errno));
+            close(fd);
+            l->outbuf = buf;
+            l->out_fd = -1;
+        }
     }
-    l->outbuf = buf;
     l->outbuf_size = l->file_size;
-    CopyCtx ctx = { .l = l };
-    pool_parallel(copy_one_object, &ctx, l->nordered);
-    pool_parallel(copy_one_gen, l, OS_COUNT);
+
+    /* Claim whole output sections (or contiguous chunks of a big one) per
+       task so each thread writes its slice of the file in one sequential
+       pass instead of interleaving 4 threads across the same pages. */
+    size_t workers = (size_t)pool_workers();
+    size_t cap = 0, n = 0;
+    CopyTask *tasks = NULL;
+    for (int id = 0; id < OS_COUNT; id++) {
+        OutSection *o = &l->os[id];
+        if (!o->present) continue;
+        if (o->nins > 0) {
+            size_t total = 0;
+            for (size_t i = 0; i < o->nins; i++) {
+                InputSection *is = o->ins[i];
+                if (is->type != SHT_NOBITS && is->data) total += is->copy_size;
+            }
+            if (total > 0) {
+                size_t target = total / (workers * 2);
+                if (target < 32768) target = 32768;
+                size_t start = 0, acc = 0;
+                for (size_t i = 0; i < o->nins; i++) {
+                    InputSection *is = o->ins[i];
+                    if (is->type != SHT_NOBITS && is->data) acc += is->copy_size;
+                    if (acc >= target && i + 1 < o->nins) {
+                        add_copy_task(&tasks, &n, &cap,
+                                      (CopyTask){ .sec_id = id, .start = start, .end = i + 1 });
+                        start = i + 1;
+                        acc = 0;
+                    }
+                }
+                add_copy_task(&tasks, &n, &cap,
+                              (CopyTask){ .sec_id = id, .start = start, .end = o->nins });
+            }
+        }
+        if (o->gen.len)
+            add_copy_task(&tasks, &n, &cap, (CopyTask){ .sec_id = id, .gen = 1 });
+    }
+    CopyWork w = { .l = l, .tasks = tasks, .ntasks = n };
+    pool_parallel(copy_task, &w, n);
+    free(tasks);
+}
+
+void flush_outbuf(Link *l) {
+    if (l->out_fd < 0) return;
+    int fd = l->out_fd;
+    l->out_fd = -1;
+    uint8_t *p = l->outbuf;
+    size_t left = l->outbuf_size;
+    while (left) {
+        ssize_t w = write(fd, p, left);
+        if (w < 0) { if (errno == EINTR) continue; die("cannot write %s: %s", l->opt.output, strerror(errno)); }
+        p += w;
+        left -= (size_t)w;
+    }
+    close(fd);
 }

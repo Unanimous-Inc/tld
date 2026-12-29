@@ -112,6 +112,7 @@ int parse_elf_file(InputFile *f) {
             if (sh->sh_type == SHT_SYMTAB) {
                 f->syms = (Elf64_Sym *)is->data;
                 f->nsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
+                f->nglobal_entries = sh->sh_info <= f->nsyms ? f->nsyms - sh->sh_info : f->nsyms;
                 if (sh->sh_link < (uint32_t)f->nisec) {
                     f->strtab = (const char *)(f->data + f->shdrs[sh->sh_link].sh_offset);
                     f->strtab_size = f->shdrs[sh->sh_link].sh_size;

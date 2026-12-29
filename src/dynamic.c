@@ -337,7 +337,8 @@ fill_tables:
         os[OS_GOT].gen.p = xcalloc(1, os[OS_GOT].size);
         os[OS_GOT].gen.len = os[OS_GOT].size;
         os[OS_GOT].gen.cap = os[OS_GOT].size;
-        for (Symbol *s = l->sym_list; s; s = s->next) {
+        for (size_t si = 0; si < l->nsym_all; si++) {
+            Symbol *s = l->sym_all[si];
             if (s->got_idx < 0) continue;
             if (s->state == 2) continue; /* loader fills GLOB_DAT */
             uint64_t v = s->final_addr;

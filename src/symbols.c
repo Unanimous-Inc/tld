@@ -12,7 +12,6 @@ static SymSlot *sym_slots;
 static size_t sym_cap;
 static size_t nsyms_total;
 static int table_ready;
-static Symbol *sym_list;
 static int sym_list_built;
 Link *L;
 
@@ -25,6 +24,14 @@ static size_t sym_overflow_cap, sym_overflow_used;
 static pthread_mutex_t sym_overflow_mu = PTHREAD_MUTEX_INITIALIZER;
 static __thread Symbol *tls_sym_ptr;
 static __thread size_t tls_sym_left;
+static __thread size_t tls_new_syms;
+
+static void tls_flush_new_syms(void) {
+    if (!tls_new_syms) return;
+    __atomic_fetch_add(&nsyms_total, tls_new_syms, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&L->nglobal_syms, tls_new_syms, __ATOMIC_RELAXED);
+    tls_new_syms = 0;
+}
 
 static Symbol *sym_alloc(void) {
     if (!tls_sym_left) {
@@ -96,28 +103,30 @@ static void sym_rehash_to(size_t cap) {
 
 void sym_init(Link *l) {
     L = l;
-    l->sym_list = NULL;
+    l->sym_all = NULL;
+    l->nsym_all = 0;
 }
 
 void sym_reset(void) {
     if (sym_slots) memset(sym_slots, 0, sym_cap * sizeof(SymSlot));
     nsyms_total = 0;
-    sym_list = NULL;
     sym_list_built = 0;
     table_ready = sym_slots != NULL;
 }
 
-void sym_reserve(Link *l, size_t total) {
+void sym_reserve(Link *l, size_t total, size_t global_entries) {
     if (!sym_arena) {
         sym_arena_cap = total + 16;
         sym_arena = huge_alloc(sym_arena_cap * sizeof(Symbol));
         sym_arena_used = 0;
         sym_block = sym_arena_cap / 8;
-        if (sym_block > 2048) sym_block = 2048;
-        if (sym_block < 64) sym_block = 64;
+        if (sym_block > 64) sym_block = 64;
+        if (sym_block < 8) sym_block = 8;
     }
     size_t want = 2048;
-    while (want < total * 2 + 1024) want <<= 1;
+    size_t target = global_entries + global_entries / 2 + 1024;
+    if (target < total * 2 + 1024 && global_entries == 0) target = total * 2 + 1024;
+    while (want < target) want <<= 1;
     if (!table_ready || sym_cap < want) sym_table_alloc(want);
 }
 
@@ -135,7 +144,7 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create
         if (m == 0) {
             if (!create) return NULL;
             Symbol *s = sym_alloc();
-            s->name = name;
+            s->name = NULL;
             s->name_len = (uint32_t)len;
             s->hash = h;
             s->state = 0;
@@ -143,9 +152,9 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create
             uint64_t zero = 0;
             if (__atomic_compare_exchange_n(&sl->meta, &zero, meta, 0,
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                s->name = name;
                 __atomic_store_n(&sl->ptr, s, __ATOMIC_RELEASE);
-                __atomic_fetch_add(&nsyms_total, 1, __ATOMIC_RELAXED);
-                __atomic_fetch_add(&L->nglobal_syms, 1, __ATOMIC_RELAXED);
+                tls_new_syms++;
                 return s;
             }
             continue;
@@ -171,7 +180,9 @@ Symbol *sym_find(const char *name) {
 
 Symbol *sym_get_len(const char *name, size_t len) {
     uint32_t h = hash_bytes(name, len);
-    return sym_find_raw(name, len, h, 1);
+    Symbol *s = sym_find_raw(name, len, h, 1);
+    tls_flush_new_syms();
+    return s;
 }
 
 Symbol *sym_get(const char *name) {
@@ -214,81 +225,105 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
     s->is_import = 0;
 }
 
+static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nlen, uint32_t h) {
+    Elf64_Sym *es = &f->syms[i];
+    Symbol *s = sym_find_raw(name, nlen, h, 1);
+    uint8_t bind = ELF64_ST_BIND(es->st_info);
+    uint8_t type = ELF64_ST_TYPE(es->st_info);
+    f->symmap[i] = s;
+
+    if (es->st_shndx == SHN_UNDEF) {
+        __atomic_fetch_add(&s->undefined_refs, 1, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
+            if (bind == STB_GLOBAL)
+                __atomic_store_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
+            else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
+                __atomic_store_n(&s->binding, STB_WEAK, __ATOMIC_RELAXED);
+        }
+        if (type != STT_NOTYPE && __atomic_load_n(&s->type, __ATOMIC_RELAXED) == STT_NOTYPE)
+            __atomic_store_n(&s->type, type, __ATOMIC_RELAXED);
+        return;
+    }
+    sym_lock(s);
+    if (es->st_shndx == SHN_COMMON) {
+        uint64_t align = es->st_value ? es->st_value : 1;
+        if (s->state == 3) {
+            if (es->st_size > s->common_size) s->common_size = es->st_size;
+            if (align > s->common_align) s->common_align = align;
+            if (bind == STB_GLOBAL) s->binding = STB_GLOBAL;
+        } else if (s->state == 0) {
+            s->state = 3;
+            s->file = f;
+            s->common_size = es->st_size;
+            s->common_align = align;
+            s->type = type;
+            s->binding = bind;
+        } else if (s->state == 2) {
+            s->state = 3;
+            s->file = f;
+            s->common_size = es->st_size;
+            s->common_align = align;
+            s->binding = bind;
+        }
+    } else if (es->st_shndx == SHN_ABS) {
+        if (s->state == 0 || s->state == 3 || s->state == 2) {
+            s->state = 1;
+            s->file = f;
+            s->isec = NULL;
+            s->value = es->st_value;
+            s->abs_sec = SHN_ABS;
+            s->type = type;
+            s->binding = bind;
+            s->sym_size = es->st_size;
+            s->is_import = 0;
+        }
+    } else if (es->st_shndx < (uint32_t)f->nisec) {
+        InputSection *is = &f->isecs[es->st_shndx];
+        if (is->discarded) { sym_unlock(s); return; }
+        if (is->outsec < 0) { sym_unlock(s); return; }
+        if (s->state == 3) {
+            s->state = 0;
+            s->common_size = 0;
+        }
+        set_defined(s, f, is, es->st_value, type, bind, es->st_size);
+        s->abs_sec = -1;
+    }
+    sym_unlock(s);
+}
+
 void sym_register_object(InputFile *f) {
     if (!f->syms) return;
     if (nsyms_total * 10 >= sym_cap * 7)
         sym_rehash_to(sym_cap * 2);
-    for (size_t i = 1; i < f->nsyms; i++) {
-        Elf64_Sym *es = &f->syms[i];
-        if (es->st_name == 0) continue;
-        if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
-        const char *name = f->strtab + es->st_name;
-        if (!name[0]) continue;
-        size_t nlen = strlen(name);
-        uint32_t h = hash_bytes(name, nlen);
-        Symbol *s = sym_find_raw(name, nlen, h, 1);
-        uint8_t bind = ELF64_ST_BIND(es->st_info);
-        uint8_t type = ELF64_ST_TYPE(es->st_info);
-        f->symmap[i] = s;
-
-        if (es->st_shndx == SHN_UNDEF) {
-            __atomic_fetch_add(&s->undefined_refs, 1, __ATOMIC_RELAXED);
-            if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
-                if (bind == STB_GLOBAL)
-                    __atomic_store_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
-                else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
-                    __atomic_store_n(&s->binding, STB_WEAK, __ATOMIC_RELAXED);
-            }
-            if (type != STT_NOTYPE && __atomic_load_n(&s->type, __ATOMIC_RELAXED) == STT_NOTYPE)
-                __atomic_store_n(&s->type, type, __ATOMIC_RELAXED);
-            continue;
+    typedef struct { uint32_t idx, len, hash; } PreSym;
+    PreSym pre[128];
+    size_t i = 1, n = f->nsyms;
+    while (i < n) {
+        size_t end = MIN(n, i + ARRAY_SIZE(pre));
+        size_t np = 0;
+        /* hash a batch and prefetch each hash slot before probing it, so the
+           table miss is overlapped with hashing the following names. */
+        for (size_t j = i; j < end; j++) {
+            Elf64_Sym *es = &f->syms[j];
+            if (es->st_name == 0) continue;
+            if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
+            const char *name = f->strtab + es->st_name;
+            if (!name[0]) continue;
+            size_t nlen = strlen(name);
+            uint32_t h = hash_bytes(name, nlen);
+            pre[np].idx = (uint32_t)j;
+            pre[np].len = (uint32_t)nlen;
+            pre[np].hash = h;
+            np++;
+            __builtin_prefetch(&sym_slots[h & (sym_cap - 1)], 1, 2);
         }
-        sym_lock(s);
-        if (es->st_shndx == SHN_COMMON) {
-            uint64_t align = es->st_value ? es->st_value : 1;
-            if (s->state == 3) {
-                if (es->st_size > s->common_size) s->common_size = es->st_size;
-                if (align > s->common_align) s->common_align = align;
-                if (bind == STB_GLOBAL) s->binding = STB_GLOBAL;
-            } else if (s->state == 0) {
-                s->state = 3;
-                s->file = f;
-                s->common_size = es->st_size;
-                s->common_align = align;
-                s->type = type;
-                s->binding = bind;
-            } else if (s->state == 2) {
-                s->state = 3;
-                s->file = f;
-                s->common_size = es->st_size;
-                s->common_align = align;
-                s->binding = bind;
-            }
-        } else if (es->st_shndx == SHN_ABS) {
-            if (s->state == 0 || s->state == 3 || s->state == 2) {
-                s->state = 1;
-                s->file = f;
-                s->isec = NULL;
-                s->value = es->st_value;
-                s->abs_sec = SHN_ABS;
-                s->type = type;
-                s->binding = bind;
-                s->sym_size = es->st_size;
-                s->is_import = 0;
-            }
-        } else if (es->st_shndx < (uint32_t)f->nisec) {
-            InputSection *is = &f->isecs[es->st_shndx];
-            if (is->discarded) { sym_unlock(s); continue; }
-            if (is->outsec < 0) { sym_unlock(s); continue; }
-            if (s->state == 3) {
-                s->state = 0;
-                s->common_size = 0;
-            }
-            set_defined(s, f, is, es->st_value, type, bind, es->st_size);
-            s->abs_sec = -1;
+        for (size_t k = 0; k < np; k++) {
+            const char *name = f->strtab + f->syms[pre[k].idx].st_name;
+            sym_register_one(f, pre[k].idx, name, pre[k].len, pre[k].hash);
         }
-        sym_unlock(s);
+        i = end;
     }
+    tls_flush_new_syms();
 }
 
 /* archive probing: does this member define a symbol we still need? */
@@ -422,7 +457,8 @@ static int is_linker_defined(const char *name) {
 }
 
 static void common_alloc(Link *l) {
-    for (Symbol *s = sym_list; s; s = s->next) {
+    for (size_t ai = 0; ai < l->nsym_all; ai++) {
+        Symbol *s = l->sym_all[ai];
         if (s->state != 3) continue;
         uint64_t align = s->common_align ? s->common_align : 1;
         uint64_t off;
@@ -434,21 +470,46 @@ static void common_alloc(Link *l) {
 void sym_finalize(Link *l) {
     if (!sym_list_built) {
         sym_list_built = 1;
+        Symbol **all = xmalloc((nsyms_total + 1) * sizeof(Symbol *));
+        size_t n = 0;
+        uintptr_t lo = UINTPTR_MAX, hi = 0;
         for (size_t i = 0; i < sym_cap; i++) {
             if (!sym_slots[i].meta) continue;
             Symbol *s = sym_slots[i].ptr;
             if (!s) continue;
-            s->next = sym_list;
-            sym_list = s;
+            all[n++] = s;
+            uintptr_t a = (uintptr_t)s;
+            if (a < lo) lo = a;
+            if (a > hi) hi = a;
         }
-        l->sym_list = sym_list;
+        /* Symbols are allocated from arena blocks, so ordering the list by
+           address (one linear counting sort over 4K pages) makes every later
+           pass walk sequential memory instead of chasing random pointers. */
+        size_t nb = ((hi - lo) >> 12) + 1;
+        if (n > 1 && nb <= (1u << 20)) {
+            uint32_t *pos = xcalloc(nb + 1, sizeof(uint32_t));
+            for (size_t i = 0; i < n; i++)
+                pos[(((uintptr_t)all[i] - lo) >> 12) + 1]++;
+            for (size_t b = 1; b <= nb; b++) pos[b] += pos[b - 1];
+            Symbol **sorted = xmalloc(n * sizeof(Symbol *));
+            for (size_t i = 0; i < n; i++)
+                sorted[pos[((uintptr_t)all[i] - lo) >> 12]++] = all[i];
+            free(all);
+            all = sorted;
+            free(pos);
+        }
+        l->sym_all = all;
+        l->nsym_all = n;
     }
     if (l->opt.relocatable) {
         /* A relocatable link keeps unresolved references unresolved and
          * leaves common symbols for the final link. */
         return;
     }
-    for (Symbol *s = sym_list; s; s = s->next) {
+    Symbol **all = l->sym_all;
+    size_t nall = l->nsym_all;
+    for (size_t ai = 0; ai < nall; ai++) {
+        Symbol *s = all[ai];
         if (s->state != 0) continue;
         if (is_linker_defined(s->name)) {
             s->state = 5;
@@ -475,7 +536,8 @@ void sym_finalize(Link *l) {
     version_apply(l);
     /* exports for shared libraries: every defined global/weak with default visibility */
     if (l->opt.shared) {
-        for (Symbol *s = sym_list; s; s = s->next) {
+        for (size_t ai = 0; ai < nall; ai++) {
+            Symbol *s = all[ai];
             if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
                 !s->ver_local &&
                 (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
@@ -485,7 +547,8 @@ void sym_finalize(Link *l) {
         }
     }
     if (l->opt.export_dynamic) {
-        for (Symbol *s = sym_list; s; s = s->next) {
+        for (size_t ai = 0; ai < nall; ai++) {
+            Symbol *s = all[ai];
             if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
                 !s->ver_local &&
                 (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
@@ -495,7 +558,8 @@ void sym_finalize(Link *l) {
         }
     }
     if (l->nexport_patterns) {
-        for (Symbol *s = sym_list; s; s = s->next) {
+        for (size_t ai = 0; ai < nall; ai++) {
+            Symbol *s = all[ai];
             if (s->state != 1 || s->abs_sec == SHN_ABS || s->visibility == STV_HIDDEN || s->ver_local) continue;
             for (size_t i = 0; i < l->nexport_patterns; i++) {
                 const char *pat = l->export_patterns[i];
@@ -523,7 +587,8 @@ void sym_finalize(Link *l) {
 }
 
 void sym_finalize_addrs(Link *l) {
-    for (Symbol *s = sym_list; s; s = s->next) {
+    for (size_t ai = 0; ai < l->nsym_all; ai++) {
+        Symbol *s = l->sym_all[ai];
         {
             switch (s->state) {
             case 1:
