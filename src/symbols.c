@@ -88,6 +88,15 @@ void sym_init(Link *l) {
     l->sym_list = NULL;
 }
 
+void sym_reset(void) {
+    if (sym_slots) memset(sym_slots, 0, sym_cap * sizeof(SymSlot));
+    nsyms_total = 0;
+    sym_list = NULL;
+    sym_list_built = 0;
+    table_ready = sym_slots != NULL;
+    tls_chunk = NULL;
+}
+
 void sym_reserve(Link *l, size_t total) {
     size_t want = 2048;
     while (want < total * 2 + 1024) want <<= 1;

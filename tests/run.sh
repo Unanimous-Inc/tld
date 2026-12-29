@@ -96,5 +96,11 @@ echo "-pie --dynamic-linker $DL -o $OUT/hello_resp ${CRT_PIE[*]} $OUT/hello.o -l
 "$TLD" @"$OUT/args.rsp"
 check response_file "$("$OUT/hello_resp")" "hello from tld"
 
+# 12. in-process link API (tld_link_memory): two in-memory objects, run output
+"$GCC" -c -O2 -fno-stack-protector tests/progs/mem_a.c -o "$OUT/mem_a.o"
+"$GCC" -c -O2 -fno-stack-protector tests/progs/mem_b.c -o "$OUT/mem_b.o"
+"$GCC" -O1 -pthread -Iinclude tests/mem_link_test.c $(ls src/*.c | grep -v '/main.c$') -o "$OUT/mem_link_test"
+check mem_link "$("$OUT/mem_link_test" "$OUT/mem_a.o" "$OUT/mem_b.o")" "mem link ok"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

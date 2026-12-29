@@ -34,7 +34,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Map file | `-M`, `--print-map`, `--Map FILE` | [x] | basic section table |
 | Dependency file (Make) | `--dependency-file=FILE` | [ ] | |
 | CMake / autotools drop-in | `mold -run`, `-B` wrapper, `LD=mold` | [ ] | |
-| Tandem in-process link (tld extension) | in-memory object handoff API | [ ] | design goal beyond mold |
+| Tandem in-process link (tld extension) | in-memory object handoff API | [x] | `include/tld_mem.h`: `tld_link_memory()` links object images from buffers and returns the ELF image; `tests/mem_link_test.c` links two objects and runs the result |
 
 ## Sections, symbols and relocations
 
