@@ -51,7 +51,15 @@ static size_t count_dynamic_entries(Link *l) {
 static void gnu_hash_build(Link *l) {
     OutSection *os = l->os;
     size_t n = l->ndynsyms;
-    if (!n) return;
+    if (!n) {
+        Buf b = {0};
+        uint32_t hdr[4] = { 1, 1, 1, 6 };
+        buf_append(&b, hdr, sizeof(hdr));
+        buf_zero(&b, 8 + 4);
+        os[OS_GNU_HASH].gen = b;
+        os[OS_GNU_HASH].size = b.len;
+        return;
+    }
     size_t nbuckets = 1;
     while (nbuckets < n) nbuckets <<= 1;
     l->gnu_nbucket = nbuckets;

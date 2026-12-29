@@ -26,8 +26,8 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | PIE executable output | `-pie` / `--pic-executable` | [x] | `DF_1_PIE`, PT_PHDR |
 | Non-PIE executable output | `-no-pie` / `--no-pic-executable` | [x] | |
 | Shared library output | `-shared` / `--Bshareable` | [x] | exports globals, no interp |
-| Static PIE output | `-static-pie` | [ ] | |
-| Relocatable output | `-r`, `-i`, `--relocatable` | [ ] | |
+| Static PIE output | `-static-pie` | [x] | ET_DYN with self-relocation: no PT_INTERP, DT_RELA relative relocations, DF_1_PIE |
+| Relocatable output | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, copies and retargets relocations without applying them |
 | Linker scripts | `-T FILE`, `--script FILE`, `--default-script` | [ ] | only library `GROUP`/`INPUT` expansion today |
 | Binary output | `--oformat=binary` | [ ] | |
 | Reproducible output / repro | `--repro` | [ ] | |
@@ -89,7 +89,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `-l LIBNAME`, `--library LIBNAME` | [x] | `.so`, `.a`, linker-script `GROUP` |
 | `-o FILE`, `--output FILE` | [x] | |
 | `-m TARGET` | [x]/[ ] | accepts x86-64 only |
-| `--Bdynamic`, `--dy`, `--Bstatic`, `--dn`, `--static` | [x]/[ ] | flags accepted; archives not yet chosen for `-static` |
+| `--Bdynamic`, `--dy`, `--Bstatic`, `--dn`, `--static` | [x]/[x] | flags accepted; `-static` selects `.a` archives |
 | `--start-lib`, `--end-lib` | [ ] | |
 | `--whole-archive`, `--no-whole-archive` | [x] | |
 | `--push-state`, `--pop-state` | [ ] | |
@@ -131,7 +131,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `-t`, `--trace`, `--trace-symbol SYMBOL`/`-y SYMBOL` | [x]/[ ] | trace supported |
 | `--chroot DIR`, `--sysroot DIR` | [ ] | |
 | `--run COMMAND ARG...` | [ ] | |
-| `-r`, `-i`, `--relocatable` | [ ] | |
+| `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, preserves relocations |
 | `--repro` | [ ] | |
 | `-T FILE`, `--script FILE` | [ ] | only `GROUP`/`INPUT`/`AS_NEEDED` parsed from library scripts |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | [ ] | accepted, section not generated |

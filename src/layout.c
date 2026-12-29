@@ -108,7 +108,8 @@ static void finalize_present(Link *l) {
     for (int id = 0; id < OS_COUNT; id++) {
         if (os[id].size > 0 || os[id].nins > 0 || os[id].gen.len > 0) os[id].present = 1;
     }
-    if (l->has_dynamic && l->opt.dynamic_linker && !l->opt.shared) {
+    if (l->has_dynamic && l->opt.dynamic_linker && !l->opt.shared &&
+        !l->opt.no_dynamic_linker) {
         Buf b = {0};
         buf_append_str(&b, l->opt.dynamic_linker);
         buf_append_u8(&b, 0);

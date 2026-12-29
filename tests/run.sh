@@ -110,6 +110,68 @@ check response_file "$("$OUT/hello_resp")" "hello from tld"
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_b.c -o "$OUT/mem_b.o"
 "$GCC" -O1 -pthread -Iinclude tests/mem_link_test.c $(ls src/*.c | grep -v '/main.c$') -o "$OUT/mem_link_test"
 check mem_link "$("$OUT/mem_link_test" "$OUT/mem_a.o" "$OUT/mem_b.o")" "mem link ok"
+# 13. relocatable output: merge sections and symbols, keep relocations
+"$GCC" -c -fPIE -O1 tests/progs/reloc_a.c -o "$OUT/reloc_a.o"
+"$GCC" -c -fPIE -O1 tests/progs/reloc_b.c -o "$OUT/reloc_b.o"
+"$GCC" -c -fPIE -O1 tests/progs/reloc_main.c -o "$OUT/reloc_main.o"
+"$TLD" -r -o "$OUT/reloc_ab.o" "$OUT/reloc_a.o" "$OUT/reloc_b.o"
+readelf -h "$OUT/reloc_ab.o" > "$OUT/check.out"
+if grep -q 'REL (Relocatable file)' "$OUT/check.out"; then check relocatable_type 0 0; else check relocatable_type 0 1; fi
+readelf -rW "$OUT/reloc_ab.o" > "$OUT/check.out"
+if grep -qE 'R_X86_64_(PC32|PLT32)' "$OUT/check.out"; then check relocatable_relocs 0 0; else check relocatable_relocs 0 1; fi
+readelf -sW "$OUT/reloc_ab.o" > "$OUT/check.out"
+if grep -q reloc_hello "$OUT/check.out" && grep -q reloc_counter "$OUT/check.out"; then
+    check relocatable_symbols 0 0
+else
+    check relocatable_symbols 0 1
+fi
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/reloc_prog" "${CRT_PIE[@]}" "$OUT/reloc_main.o" "$OUT/reloc_ab.o" -lc "${CRT_PIE_END[@]}"
+check relocatable_link "$("$OUT/reloc_prog")" "reloc 42"
+"$TLD" -i -o "$OUT/reloc_ab_i.o" "$OUT/reloc_a.o" "$OUT/reloc_b.o"
+if cmp -s "$OUT/reloc_ab.o" "$OUT/reloc_ab_i.o"; then check relocatable_alias_i 0 0; else check relocatable_alias_i 0 1; fi
+"$TLD" --relocatable -o "$OUT/reloc_ab_long.o" "$OUT/reloc_a.o" "$OUT/reloc_b.o"
+if cmp -s "$OUT/reloc_ab.o" "$OUT/reloc_ab_long.o"; then check relocatable_alias_long 0 0; else check relocatable_alias_long 0 1; fi
+
+# 14. static PIE: ET_DYN, no PT_INTERP, DT_RELA self-relocation applied by _start
+"$GCC" -c tests/progs/spie_start.s -o "$OUT/spie_start.o"
+"$GCC" -c -fPIE -O1 tests/progs/spie_main.c -o "$OUT/spie_main.o"
+"$TLD" -static-pie -o "$OUT/spie" "$OUT/spie_start.o" "$OUT/spie_main.o"
+readelf -h "$OUT/spie" > "$OUT/check.out"
+if grep -q 'DYN (Position-Independent Executable file)' "$OUT/check.out"; then check static_pie_type 0 0; else check static_pie_type 0 1; fi
+readelf -lW "$OUT/spie" > "$OUT/check.out"
+if grep -q 'INTERP' "$OUT/check.out"; then check static_pie_no_interp 0 1; else check static_pie_no_interp 0 0; fi
+readelf -dW "$OUT/spie" > "$OUT/check.out"
+if grep -q '(RELA)' "$OUT/check.out" && grep -q '(FLAGS_1)' "$OUT/check.out"; then
+    check static_pie_dynamic 0 0
+else
+    check static_pie_dynamic 0 1
+fi
+readelf -rW "$OUT/spie" > "$OUT/check.out"
+if grep -q 'R_X86_64_RELATIVE' "$OUT/check.out"; then check static_pie_reloc 0 0; else check static_pie_reloc 0 1; fi
+check static_pie_run "$("$OUT/spie")" "static pie ok"
+
+# 15. -static prefers an archive over a shared library of the same name
+mkdir -p "$OUT/libdir"
+cat > "$OUT/pref.c" <<'CEOF'
+int pref_value(void) { return 3; }
+CEOF
+"$GCC" -c -fno-pie -fno-pic "$OUT/pref.c" -o "$OUT/pref_a.o"
+"$GCC" -c -fPIC "$OUT/pref.c" -o "$OUT/pref_so.o"
+ar rcs "$OUT/libdir/libpref.a" "$OUT/pref_a.o"
+"$TLD" -shared -o "$OUT/libdir/libpref.so" "$OUT/pref_so.o"
+cat > "$OUT/pref_start.s" <<'AEOF'
+    .text
+    .globl _start
+_start:
+    call pref_value
+    mov %eax, %edi
+    mov $60, %eax
+    syscall
+AEOF
+"$GCC" -c "$OUT/pref_start.s" -o "$OUT/pref_start.o"
+"$TLD" -static -o "$OUT/pref" "$OUT/pref_start.o" -L "$OUT/libdir" -lpref
+rc=0; "$OUT/pref" || rc=$?
+check static_archive_pref 3 "$rc"
 
 # 13. --gc-sections removes unreferenced sections and reports them
 cat > "$OUT/gc.c" <<'CEOF'
