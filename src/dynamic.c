@@ -67,18 +67,17 @@ static void gnu_hash_build(Link *l) {
     buf_append(&b, hdr, sizeof(hdr));
     size_t bloom_off = b.len;
     buf_zero(&b, maskwords * 8);
-    uint64_t *bloom = xcalloc(maskwords, sizeof(uint64_t));
+    uint64_t *bloom = thread_alloc(maskwords * sizeof(uint64_t));
     for (size_t i = 0; i < n; i++) {
         uint32_t h = gnu_hash_str(l->dynsyms[i]->name);
         size_t w = (h >> 6) & (maskwords - 1);
         bloom[w] |= (1ULL << (h & 63)) | (1ULL << ((h >> shift2) & 63));
     }
     buf_put(&b, bloom_off, bloom, maskwords * 8);
-    free(bloom);
     size_t buckets_off = b.len;
     buf_zero(&b, nbuckets * 4);
-    uint32_t *buckets = xcalloc(nbuckets, sizeof(uint32_t));
-    uint32_t *chains = xcalloc(n, sizeof(uint32_t));
+    uint32_t *buckets = thread_alloc(nbuckets * sizeof(uint32_t));
+    uint32_t *chains = thread_alloc(n * sizeof(uint32_t));
     for (size_t i = 0; i < n; i++) {
         uint32_t h = gnu_hash_str(l->dynsyms[i]->name);
         uint32_t bucket = h % (uint32_t)nbuckets;
@@ -93,8 +92,6 @@ static void gnu_hash_build(Link *l) {
     }
     buf_put(&b, buckets_off, buckets, nbuckets * 4);
     buf_append(&b, chains, n * 4);
-    free(buckets);
-    free(chains);
     os[OS_GNU_HASH].gen = b;
     os[OS_GNU_HASH].size = b.len;
 }
@@ -102,7 +99,7 @@ static void gnu_hash_build(Link *l) {
 void dyn_prepare(Link *l) {
     OutSection *os = l->os;
     size_t n = l->ndynsyms;
-    l->needed_off = xcalloc(l->nneeded ? l->nneeded : 1, sizeof(uint64_t));
+    l->needed_off = thread_alloc((l->nneeded ? l->nneeded : 1) * sizeof(uint64_t));
 
     if (l->opt.hash_gnu) gnu_hash_build(l);
     if (!l->opt.hash_sysv) {

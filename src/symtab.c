@@ -11,7 +11,7 @@ void symtab_prepare(Link *l) {
         strsize += (size_t)s->name_len + 1;
         count++;
     }
-    uint8_t *strp = xcalloc(1, strsize);
+    uint8_t *strp = thread_alloc(strsize);
     size_t pos = 1;
     for (Symbol *s = l->sym_list; s; s = s->next) {
         if (s->state == 5) continue;
@@ -35,8 +35,8 @@ void symtab_prepare(Link *l) {
 void symtab_finalize(Link *l) {
     if (!l->opt.emit_symtab) return;
     if (!l->os[OS_SYMTAB].size) return;
-    Buf b = {0};
-    buf_zero(&b, l->os[OS_SYMTAB].size);
+    size_t tabsize = l->os[OS_SYMTAB].size;
+    uint8_t *tabp = thread_alloc(tabsize);
     for (size_t i = 0; i < l->nout_syms; i++) {
         Symbol *s = l->out_syms[i];
         Elf64_Sym es;
@@ -65,7 +65,8 @@ void symtab_finalize(Link *l) {
             es.st_info = ELF64_ST_INFO(STB_WEAK, type);
         }
         es.st_other = s->visibility;
-        buf_put(&b, (i + 1) * 24, &es, 24);
+        memcpy(tabp + (i + 1) * 24, &es, 24);
     }
+    Buf b = { .p = tabp, .len = tabsize, .cap = tabsize };
     l->os[OS_SYMTAB].gen = b;
 }

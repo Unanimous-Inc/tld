@@ -256,27 +256,9 @@ static void copy_one_gen(void *arg, size_t idx) {
     memcpy(l->outbuf + o->offset, o->gen.p, o->gen.len);
 }
 
-static void prefault_page(void *arg, size_t idx) {
-    Link *l = arg;
-    volatile uint8_t *p = l->outbuf + idx * PAGE_SIZE;
-    *p = 0;
-}
-
 void build_outbuf(Link *l) {
-    size_t mapsize = l->file_size ? l->file_size : 1;
-    int fd = open(l->opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
-    if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
-    if (ftruncate(fd, (off_t)mapsize) < 0)
-        die("cannot size %s: %s", l->opt.output, strerror(errno));
-    uint8_t *buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (buf == MAP_FAILED) die("cannot map output %s: %s", l->opt.output, strerror(errno));
-    close(fd);
-    madvise(buf, mapsize, MADV_HUGEPAGE);
-    l->outbuf = buf;
+    l->outbuf = huge_alloc(l->file_size ? l->file_size : 1);
     l->outbuf_size = l->file_size;
-
-    size_t npages = (mapsize + PAGE_SIZE - 1) / PAGE_SIZE;
-    pool_parallel(prefault_page, l, npages);
     CopyCtx ctx = { .l = l };
     pool_parallel(copy_one_object, &ctx, l->nordered);
     pool_parallel(copy_one_gen, l, OS_COUNT);

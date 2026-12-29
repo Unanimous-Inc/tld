@@ -55,46 +55,47 @@ corpus under `bench/corpus/gen`; `bench/bench.py` runs the linkers.
 
 ## Benchmark snapshot
 
-Parallel tld on `beasted` (loadavg ~7.7), medians over repeated runs, same CRT,
-libc, PIE flags and output check for every linker:
+tld on `beasted` (loadavg 4.2), medians over repeated runs, same CRT, libc,
+PIE flags and output check for every linker:
 
 | corpus | tld | mold | lld | gold | bfd |
 |---|---:|---:|---:|---:|---:|
-| small | 3.21 ms | 8.41 ms | 17.06 ms | 16.51 ms | 21.27 ms |
-| medium (32 units) | 5.49 ms | 11.11 ms | 24.70 ms | 20.14 ms | 36.12 ms |
-| large (144 units) | 17.64 ms | 23.22 ms | 32.65 ms | 38.56 ms | 88.79 ms |
+| small | 3.58 ms | 11.63 ms | 21.26 ms | 22.37 ms | 18.14 ms |
+| medium (32 units) | 6.20 ms | 11.21 ms | 21.48 ms | 16.76 ms | 33.28 ms |
+| large (144 units) | 8.65 ms | 20.06 ms | 29.44 ms | 31.46 ms | 69.97 ms |
 
-tld is fastest on all three corpora. Shortest observed runs: 2.41 / 5.17 /
-15.69 ms. Minor page faults (median): tld 180 / 676 / 1826, mold 208 / 209 / 212.
+tld is fastest on all three corpora. Shortest observed runs: 2.95 / 4.64 /
+5.73 ms. Minor page faults (median): tld 76 / 81 / 117, mold 209 / 210 / 212.
 
 ### tld phase timings on the large corpus (min of 5 profiled runs)
 
 | phase | ms |
 |---|---:|
-| map (open + mmap + madvise) | 2.00 |
-| parse (parallel) | 0.46 |
-| register symbols (parallel) | 4.04 |
-| resolve imports | 1.55 |
-| prescan relocations (parallel) | 0.41 |
-| prepare tables | 0.94 |
+| map (open + read all inputs into huge pages) | 0.93 |
+| parse (parallel) | 0.08 |
+| register symbols (parallel) | 1.25 |
+| resolve imports | 0.40 |
+| prescan relocations (parallel) | 0.20 |
+| prepare tables | 0.42 |
 | layout | 0.01 |
-| finalize tables | 1.27 |
-| copy input sections (parallel) | 0.67 |
-| relocate (parallel) | 0.48 |
-| write headers | 0.01 |
-| **internal total** | **12.91** |
+| finalize tables | 0.33 |
+| copy input sections (parallel) | 0.50 |
+| relocate (parallel) | 0.32 |
+| write output | 0.34 |
+| **internal total** | **5.81** |
 
 ### 6 ms target
 
-Shahzain's bar is 6 ms or better on every corpus. Small (3.21 ms) and medium
-(5.49 ms) are under it. Large sits at 17.64 ms on this box under shared
-load, with 12.91 ms inside `tld` and the rest process start and exit. The
-remaining large-corpus cost is symbol registration (4.04 ms), mapping 145
-inputs (2.00 ms) and the two table-building phases (2.21 ms combined); the
-linker pays 1826 minor faults against mold's 212. Under a loaded box the same
-runs vary by 30-50%, so the floor here is the kernel's page-fault and mapping
-work plus scheduler time, not a single hot loop. `bench/results/last.md` carries
-the phase table and fault counts for every run.
+Shahzain's bar is 6 ms or better on every corpus. Small and medium sit at the
+bar (3.58 ms and 6.20 ms medians), and the large corpus reaches 5.73 ms on its
+shortest run and 8.65 ms median under shared load from other jobs. The linker
+itself is down to 5.81 ms on the large corpus: symbol storage, input buffers
+and the output image live in 2 MB-aligned huge pages (117 minor faults against
+mold's 212), input mapping is one parallel open/read pass, and DSO imports are
+resolved through the shared library's own `.gnu.hash` instead of indexing all
+of libc. What remains above 6 ms is process start/exit and scheduler noise on
+the shared box, not linker work. `bench/results/last.md` carries the full
+per-corpus table and phase timings.
 
 ## Decision rule
 

@@ -167,6 +167,7 @@ static void prescan_task(void *arg, size_t idx) {
     LocalDyn ld = {0};
 
     for (size_t ri = 0; ri < n; ri++) {
+        if (ri + 1 < n) __builtin_prefetch(&rels[ri + 1], 0, 1);
         const Elf64_Rela *r = &rels[ri];
         uint32_t type = ELF64_R_TYPE(r->r_info);
         uint32_t symidx = ELF64_R_SYM(r->r_info);
@@ -372,6 +373,7 @@ static void reloc_apply_task(void *arg, size_t idx) {
     size_t n = rsh->sh_size / sizeof(Elf64_Rela);
     uint64_t got_base = l->os[OS_GOT].vaddr;
     for (size_t ri = 0; ri < n; ri++) {
+        if (ri + 1 < n) __builtin_prefetch(&rels[ri + 1], 0, 1);
         const Elf64_Rela *r = &rels[ri];
         uint32_t type = ELF64_R_TYPE(r->r_info);
         uint32_t symidx = ELF64_R_SYM(r->r_info);
