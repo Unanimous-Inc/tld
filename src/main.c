@@ -124,6 +124,38 @@ static char *resolve_lib(Link *l, const char *spec) {
 
 static void add_path_pending(Link *l, PendingList *pl, const char *path, int as_needed, const char *basedir);
 
+static char *find_in_libdirs(Link *l, const char *name) {
+    char **dirs = NULL;
+    size_t ndirs = 0, capdirs = 0;
+    for (size_t i = 0; i < l->opt.nlibdirs; i++) {
+        if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
+        dirs[ndirs++] = l->opt.libdirs[i];
+    }
+    const char *env = getenv("LIBRARY_PATH");
+    if (env && *env) {
+        char *copy = xstrdup(env);
+        char *save = NULL;
+        for (char *tok = strtok_r(copy, ":", &save); tok; tok = strtok_r(NULL, ":", &save)) {
+            if (!*tok) continue;
+            if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
+            dirs[ndirs++] = tok;
+        }
+    }
+    static char *defdirs[] = { "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib" };
+    for (size_t i = 0; i < ARRAY_SIZE(defdirs); i++) {
+        if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
+        dirs[ndirs++] = defdirs[i];
+    }
+    char *found = NULL;
+    for (size_t d = 0; d < ndirs && !found; d++) {
+        char *p = path_join(dirs[d], name);
+        if (access(p, R_OK) == 0) found = p;
+        else free(p);
+    }
+    free(dirs);
+    return found;
+}
+
 static void parse_script_text(Link *l, PendingList *pl, const char *text, size_t len,
                               const char *basedir, int as_needed);
 
@@ -297,6 +329,20 @@ static void parse_script_list(Link *l, PendingList *pl, Toks *t, size_t *pos,
         }
         if (w[0] == '-') continue;
         if (as_needed) continue;
+        if (w[0] != '/' && !strchr(w, '/')) {
+            char *found = NULL;
+            if (basedir && *basedir && strcmp(basedir, ".") != 0) {
+                char *rel = path_join(basedir, w);
+                if (access(rel, R_OK) == 0) found = rel;
+                else free(rel);
+            }
+            if (!found) found = find_in_libdirs(l, w);
+            if (found) {
+                add_path_pending(l, pl, found, 0, basedir);
+                free(found);
+                continue;
+            }
+        }
         add_path_pending(l, pl, w, 0, basedir);
     }
 }

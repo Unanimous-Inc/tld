@@ -15,6 +15,11 @@ crt_path() {
     printf '%s\n' "/usr/lib/$n"
 }
 
+GCCDIR=$("$GCC" -print-file-name=crtbeginS.o | xargs dirname)
+CRT_PIE=("$(crt_path Scrt1.o)" "$(crt_path crti.o)" "$GCCDIR/crtbeginS.o")
+CRT_PIE_END=("$GCCDIR/crtendS.o" "$(crt_path crtn.o)")
+DL=/lib64/ld-linux-x86-64.so.2
+
 pass=0; fail=0
 check() {
     local name="$1" want="$2" got="$3"
@@ -65,7 +70,26 @@ TLD_PROFILE=1 "$OUT/wdir/ld" -pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 \
 check ld_output "$("$OUT/hello_ld")" "tld driver"
 check ld_used_tld yes "$(grep -q 'tld-phase' "$OUT/ld.err" && echo yes || echo no)"
 
-# 6. CMake drop-in with one env var: CC="gcc -B DIR".
+# 6. a linker script naming a bare library file resolves it through -L dirs
+#    (Ubuntu's libgcc_s.so is GROUP ( libgcc_s.so.1 AS_NEEDED ( libc.so.6 ) )).
+mkdir -p "$OUT/scriptlib"
+cat > "$OUT/scriptlib/foo.c" <<'CEOF'
+int scripted_value(void) { return 3; }
+CEOF
+"$GCC" -c -fPIC "$OUT/scriptlib/foo.c" -o "$OUT/scriptlib/foo.o"
+"$TLD" -shared -soname libscripted.so.1 -o "$OUT/scriptlib/libscripted.so.1" "$OUT/scriptlib/foo.o"
+printf 'GROUP ( libscripted.so.1 )\n' > "$OUT/scriptlib/libwrap.so"
+cat > "$OUT/scriptlib/main.c" <<'CEOF'
+extern int scripted_value(void);
+int main(void) { return scripted_value() == 3 ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE "$OUT/scriptlib/main.c" -o "$OUT/scriptlib/main.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/scriptlib/wrap" "${CRT_PIE[@]}" \
+    "$OUT/scriptlib/main.o" -L "$OUT/scriptlib" -lwrap -lc "${CRT_PIE_END[@]}"
+LD_LIBRARY_PATH="$OUT/scriptlib" "$OUT/scriptlib/wrap"
+check lib_script_bare_name 0 $?
+
+# 7. CMake drop-in with one env var: CC="gcc -B DIR".
 if command -v cmake >/dev/null 2>&1; then
     mkdir -p "$OUT/cmake_src"
     cp "$OUT/hello.c" "$OUT/cmake_src/main.c"
