@@ -88,16 +88,7 @@ void link_build_image(Link *l) {
         p->p_align = 4;
     }
     if (os[OS_TDATA].present || os[OS_TBSS].present) {
-        Elf64_Phdr *p = &ph[np++];
-        memset(p, 0, sizeof(*p));
-        p->p_type = PT_TLS;
-        p->p_flags = PF_R;
-        p->p_offset = os[OS_TDATA].present ? os[OS_TDATA].offset : os[OS_TBSS].offset;
-        p->p_vaddr = os[OS_TDATA].present ? os[OS_TDATA].vaddr : os[OS_TBSS].vaddr;
-        p->p_paddr = p->p_vaddr;
-        p->p_filesz = os[OS_TDATA].size;
-        p->p_memsz = os[OS_TDATA].size + os[OS_TBSS].size;
-        p->p_align = MAX(os[OS_TDATA].align, os[OS_TBSS].align);
+        tls_write_phdr(l, &ph[np++]);
     }
     if (l->opt.relro) {
         uint64_t start = l->seg_vaddr[2];
@@ -216,12 +207,14 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
     sym_finalize(l);
     reloc_prescan(l);
     layout_size_inputs(l);
+    tls_pre_layout(l);
     l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0);
     if (l->has_dynamic) dyn_prepare(l);
     symtab_prepare(l);
     build_id_prepare(l);
     layout_sections(l);
     sym_finalize_addrs(l);
+    tls_prepare(l);
     symtab_finalize(l);
     dyn_finalize(l);
     build_outbuf(l);

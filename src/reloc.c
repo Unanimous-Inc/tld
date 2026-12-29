@@ -174,6 +174,10 @@ static void prescan_task(void *arg, size_t idx) {
         SymRef sr;
         get_symref(f, symidx, &sr);
 
+        if (tls_reloc_prescan(l, f, target, r, sr.gs, sr.isec, sr.value,
+                              sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef))
+            continue;
+
         if (is_got_reloc(type)) {
             if (sr.is_local) {
                 int slot = __atomic_load_n(&f->local_got[symidx], __ATOMIC_ACQUIRE);
@@ -382,6 +386,11 @@ static void reloc_apply_task(void *arg, size_t idx) {
 
         uint64_t P = tos->vaddr + target->out_off + r->r_offset;
         int64_t A = r->r_addend;
+
+        if (tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
+                            sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef, P, A))
+            continue;
+
         uint64_t S = 0;
         uint64_t G = 0;
 

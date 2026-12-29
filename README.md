@@ -28,8 +28,9 @@ relocations), PIE and non-PIE executables, shared-library output with `-soname`,
 static PIE output with `-static-pie` (self-relocating ET_DYN, no interpreter),
 relocatable output with `-r`/`-i`/`--relocatable` (merges sections and symbols
 and keeps relocations), COMDAT groups, common symbols, GNU ld script
-`GROUP`/`INPUT` expansion for `-lc`, and the common x86-64 relocation types.
-Output supports GNU and SysV hash
+`GROUP`/`INPUT` expansion for `-lc`, and the common x86-64 relocation types,
+including thread-local storage (`.tdata`/`.tbss`, `PT_TLS`, `TPOFF*`/`GOTTPOFF`,
+`DTPMOD*`/`DTPOFF*`, static initial-exec and local-exec). Output supports GNU and SysV hash
 tables (`--hash-style`), `--build-id`, `-z relro`, `-E`/`--export-dynamic`,
 `-u`/`--require-defined`, `-t`, `-M`/`--Map`, `--stats`, response files
 (`@file`), `--help` and `--version`. LLVM LTO is supported through LLVM's gold plugin
@@ -138,7 +139,6 @@ bake-off are tracked under **Roadmap**.
 - `.eh_frame_hdr` generation and full `.eh_frame` handling.
 - symbol version requirements (`.gnu.version_r`) for versioned shared libs.
 - copy relocations and full non-PIE dynamic data references.
-- TLS (`PT_TLS`, `TPOFF`/`GOTTPOFF` relocations).
 - `--gc-sections` and ICF.
 - linker-script output layouts beyond library `GROUP`/`INPUT` expansion.
 - the remaining arm64/RISC-V/PowerPC/s390x targets in `docs/mold-parity.md`.

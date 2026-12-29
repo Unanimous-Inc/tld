@@ -49,7 +49,7 @@ void symtab_finalize(Link *l) {
             es.st_info = ELF64_ST_INFO(bind, type);
         } else if (s->state == 3 || s->state == 4 || s->is_copy) {
             es.st_shndx = (uint16_t)l->os[OS_BSS].shndx;
-            es.st_value = s->final_addr;
+            es.st_value = tls_sym_st_value(l, s);
             es.st_size = s->state == 3 ? s->common_size : s->dso_size;
             es.st_info = ELF64_ST_INFO(bind, type);
         } else if (s->state == 1) {
@@ -57,7 +57,7 @@ void symtab_finalize(Link *l) {
             else if (s->final_sec >= 0 && l->os[s->final_sec].shndx > 0)
                 es.st_shndx = (uint16_t)l->os[s->final_sec].shndx;
             else es.st_shndx = SHN_ABS;
-            es.st_value = s->final_addr;
+            es.st_value = tls_sym_st_value(l, s);
             es.st_size = s->sym_size;
             es.st_info = ELF64_ST_INFO(bind, type);
         } else {
