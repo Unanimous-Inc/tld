@@ -37,8 +37,12 @@ tables (`--hash-style`), `--build-id`, `-z relro`, `-E`/`--export-dynamic`,
 or via `TLD_LTO_PLUGIN`: full LTO compiles raw LLVM bitcode objects and the
 modern ELF `.llvm.lto` section format (`SHT_LLVM_LTO`) before linking. The
 plugin must be LLVM's; GCC LTO bytecode and ThinLTO indexes are not supported,
-and an IR input without a usable plugin fails with a diagnostic. The full mold
-parity checklist and the remaining gaps are in `docs/mold-parity.md`.
+and an IR input without a usable plugin fails with a diagnostic. Build systems
+can swap tld in as the linker the mold way: `tld -run make` runs a command with
+`ld`/`ld.bfd`/`ld.gold`/`ld.lld` redirected to tld, `tld -B DIR` populates such
+a wrapper directory for `CC="gcc -B DIR"` or `-DCMAKE_LINKER=DIR/ld`, and
+`LD=DIR/ld` works directly. The full mold parity checklist and the remaining
+gaps are in `docs/mold-parity.md`.
 
 ## Test
 
