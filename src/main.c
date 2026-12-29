@@ -490,6 +490,8 @@ static void print_usage(FILE *out) {
         "  -B DIR, --wrapper-dir DIR     Create a linker wrapper directory in DIR\n"
         "  --oformat=binary              Emit a flat binary without headers\n"
         "  --dependency-file=FILE        Write a Make dependency rule\n"
+        "  --icf=<all|safe|none>         Fold identical sections\n"
+        "  --ignore-data-address-equality  Allow folding data sections\n"
         "  --version, -V                 Print version\n");
 }
 
@@ -584,6 +586,16 @@ int main(int argc, char **argv) {
         } else if (strncmp(a, "--print-gc-sections=", 20) == 0) {
             l->opt.print_gc_sections = 1;
             l->opt.gc_file = (char *)a + 20;
+        } else if (strncmp(a, "--icf=", 6) == 0 || strcmp(a, "--icf") == 0) {
+            const char *v = a[5] == '=' ? a + 6 : (i + 1 < argc ? argv[++i] : "");
+            if (strcmp(v, "all") == 0) l->opt.icf = 2;
+            else if (strcmp(v, "safe") == 0) l->opt.icf = 1;
+            else if (strcmp(v, "none") == 0) l->opt.icf = 0;
+            else die("unknown --icf argument: %s", v);
+        } else if (strcmp(a, "--no-icf") == 0) {
+            l->opt.icf = 0;
+        } else if (strcmp(a, "--ignore-data-address-equality") == 0) {
+            l->opt.ignore_data_address_equality = 1;
         } else if (strcmp(a, "--help") == 0) {
             print_usage(stdout);
             return 0;
@@ -845,6 +857,7 @@ int main(int argc, char **argv) {
     reloc_prescan(l);
     prof_mark("prescan");
 
+    icf_fold(l);
     layout_size_inputs(l);
     tls_pre_layout(l);
     l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0) ||

@@ -353,7 +353,7 @@ void reloc_prescan(Link *l) {
             uint32_t ti = rsh->sh_info;
             if (ti >= (uint32_t)f->nisec) continue;
             InputSection *target = &f->isecs[ti];
-            if (target->discarded || target->outsec < 0) continue;
+            if (target->discarded || target->folded || target->outsec < 0) continue;
             if (ntasks == cap) {
                 cap = cap ? cap * 2 : 64;
                 tasks = xrealloc(tasks, cap * sizeof(PrescanTask));
@@ -397,7 +397,7 @@ static void reloc_apply_task(void *arg, size_t idx) {
     uint32_t ti = rsh->sh_info;
     if (ti >= (uint32_t)f->nisec) return;
     InputSection *target = &f->isecs[ti];
-    if (target->discarded || target->outsec < 0) return;
+    if (target->discarded || target->folded || target->outsec < 0) return;
     OutSection *tos = &l->os[target->outsec];
     const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
     size_t n = rsh->sh_size / sizeof(Elf64_Rela);
@@ -542,7 +542,7 @@ void reloc_apply(Link *l) {
             uint32_t ti = rsh->sh_info;
             if (ti >= (uint32_t)f->nisec) continue;
             InputSection *target = &f->isecs[ti];
-            if (target->discarded || target->outsec < 0) continue;
+            if (target->discarded || target->folded || target->outsec < 0) continue;
             if (ntasks == cap) {
                 cap = cap ? cap * 2 : 64;
                 tasks = xrealloc(tasks, cap * sizeof(RelaTask));

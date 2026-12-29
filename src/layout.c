@@ -94,7 +94,7 @@ static void size_inputs(Link *l) {
         if (!f->is_obj || !f->isecs) continue;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
-            if (is->discarded || is->outsec < 0) continue;
+            if (is->discarded || is->folded || is->outsec < 0) continue;
             if (is->outsec == OS_COMMENT || is->outsec == OS_SYMTAB) continue;
             add_insec(&os[is->outsec], is);
         }
@@ -130,6 +130,20 @@ static void size_inputs(Link *l) {
     }
     /* .eh_frame gets a trailing zero terminator */
     if (os[OS_EH_FRAME].present) os[OS_EH_FRAME].size = os[OS_EH_FRAME].size + 4;
+
+    /* folded sections alias the address of their leader */
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs) continue;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (!is->folded || !is->folded_into) continue;
+            InputSection *rep = is->folded_into;
+            is->outsec = rep->outsec;
+            is->out_off = rep->out_off;
+            is->copy_size = rep->copy_size;
+        }
+    }
 }
 
 static void finalize_present(Link *l) {
@@ -274,7 +288,7 @@ static void copy_one_object(void *arg, size_t idx) {
     if (!f->is_obj || !f->isecs) return;
     for (int i = 0; i < f->nisec; i++) {
         InputSection *is = &f->isecs[i];
-        if (is->discarded || is->outsec < 0) continue;
+        if (is->discarded || is->folded || is->outsec < 0) continue;
         if (is->type == SHT_NOBITS || !is->data) continue;
         OutSection *o = &l->os[is->outsec];
         if (!o->present) continue;

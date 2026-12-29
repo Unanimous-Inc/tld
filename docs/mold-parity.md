@@ -60,7 +60,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | RELRO | `-z relro` / `-z norelro` | [x] | PT_GNU_RELRO emitted by default |
 | Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-if-needed` | [ ] | PT_GNU_STACK always RW |
 | Text relocation checks | `-z text`, `-z notext`, `-z textoff` | [ ] | |
-| ICF | `--icf=[all,safe,none]`, `--ignore-data-address-equality` | [ ] | |
+| ICF | `--icf=[all,safe,none]`, `--ignore-data-address-equality` | [x] | hash over contents + relocations, iterative target-class refinement; `safe` skips address-taken code via non-call relocations, reads `.llvm_addrsig` when present |
 | GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [x] | mark-and-sweep over sections via relocations; entry/`-u`/`--gc-keep-exported` roots; removed sections printed by `--print-gc-sections` and reported under `--stats` |
 | Section shuffling / reordering | `--shuffle-sections[=SEED]`, `--reverse-sections`, `--sort-section`, `--sort-common` | [ ] | |
 | Emit relocations | `--emit-relocs`, `-q` | [ ] | |
@@ -156,7 +156,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--apply-dynamic-relocs`, `--no-apply-dynamic-relocs` | [ ] | |
 | `--pack-dyn-relocs=...`, `-z pack-relative-relocs`, `-z nopack-relative-relocs` | [ ] | |
 | `--section-start`, `--Ttext`, `--Tdata`, `--Tbss`, `--Ttext-segment` | [ ] | |
-| `--icf=...`, `--no-icf`, `--ignore-data-address-equality` | [ ] | |
+| `--icf=...`, `--no-icf`, `--ignore-data-address-equality` | [x] | `--icf=all|safe|none` |
 | `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |
 | `--relax`, `--no-relax` | [ ] | |
 | `--fat-lto-objects`, `--no-fat-lto-objects` | [ ] | |

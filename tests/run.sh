@@ -505,5 +505,61 @@ check build_id_fast 0 "$(readelf -n "$OUT/bi_fast" | grep -q 'GNU.*0x00000020.*N
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_hex" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=0xdeadbeefdeadbeef
 check build_id_hex 0 "$(readelf -n "$OUT/bi_hex" | grep -q 'Build ID: deadbeefdeadbeef'; echo $?)"
 
+symval() {
+    readelf -sW "$1" | awk -v s="$2" '$8 == s { print $2; exit }'
+}
+
+# 30. ICF: --icf=all|safe|none, address significance, --ignore-data-address-equality
+cat > "$OUT/icf_calls.c" <<'CEOF'
+int foo(int x) { return x * 2 + 1; }
+int bar(int x) { return x * 2 + 1; }
+int main(void) { return (foo(1) == 3 && bar(2) == 5) ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/icf_calls.c" -o "$OUT/icf_calls.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/icf_none" "${CRT_PIE[@]}" "$OUT/icf_calls.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/icf_none"; check icf_none_run 0 $?
+[[ "$(symval "$OUT/icf_none" foo)" != "$(symval "$OUT/icf_none" bar)" ]]
+check icf_none_unfolded 0 $?
+"$TLD" -pie --icf=safe --dynamic-linker "$DL" -o "$OUT/icf_safe" "${CRT_PIE[@]}" "$OUT/icf_calls.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/icf_safe"; check icf_safe_run 0 $?
+[[ "$(symval "$OUT/icf_safe" foo)" == "$(symval "$OUT/icf_safe" bar)" ]]
+check icf_safe_folded 0 $?
+"$TLD" -pie --icf=all --dynamic-linker "$DL" -o "$OUT/icf_all" "${CRT_PIE[@]}" "$OUT/icf_calls.o" -lc "${CRT_PIE_END[@]}"
+[[ "$(symval "$OUT/icf_all" foo)" == "$(symval "$OUT/icf_all" bar)" ]]
+check icf_all_folded 0 $?
+
+cat > "$OUT/icf_addr.c" <<'CEOF'
+int h1(int x) { return x + 5; }
+int h2(int x) { return x + 5; }
+int (*p)(int) = h1;
+int main(void) { return (p(1) == 6 && h2(2) == 7) ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/icf_addr.c" -o "$OUT/icf_addr.o"
+"$TLD" -pie --icf=safe --dynamic-linker "$DL" -o "$OUT/icf_addr_safe" "${CRT_PIE[@]}" "$OUT/icf_addr.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/icf_addr_safe"; check icf_safe_addr_run 0 $?
+[[ "$(symval "$OUT/icf_addr_safe" h1)" != "$(symval "$OUT/icf_addr_safe" h2)" ]]
+check icf_safe_addr_kept 0 $?
+"$TLD" -pie --icf=all --dynamic-linker "$DL" -o "$OUT/icf_addr_all" "${CRT_PIE[@]}" "$OUT/icf_addr.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/icf_addr_all"; check icf_all_addr_run 0 $?
+[[ "$(symval "$OUT/icf_addr_all" h1)" == "$(symval "$OUT/icf_addr_all" h2)" ]]
+check icf_all_addr_folded 0 $?
+
+cat > "$OUT/icf_data.c" <<'CEOF'
+const int arr1[4] = {1, 2, 3, 4};
+const int arr2[4] = {1, 2, 3, 4};
+int main(void) { return (arr1[1] + arr2[2] == 5) ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/icf_data.c" -o "$OUT/icf_data.o"
+"$TLD" -pie --icf=all --dynamic-linker "$DL" -o "$OUT/icf_data_plain" "${CRT_PIE[@]}" "$OUT/icf_data.o" -lc "${CRT_PIE_END[@]}"
+[[ "$(symval "$OUT/icf_data_plain" arr1)" != "$(symval "$OUT/icf_data_plain" arr2)" ]]
+check icf_data_kept 0 $?
+"$TLD" -pie --icf=all --ignore-data-address-equality --dynamic-linker "$DL" -o "$OUT/icf_data_fold" "${CRT_PIE[@]}" "$OUT/icf_data.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/icf_data_fold"; check icf_data_fold_run 0 $?
+[[ "$(symval "$OUT/icf_data_fold" arr1)" == "$(symval "$OUT/icf_data_fold" arr2)" ]]
+check icf_data_folded 0 $?
+"$TLD" -pie --icf=all --no-icf --dynamic-linker "$DL" -o "$OUT/icf_data_no" "${CRT_PIE[@]}" "$OUT/icf_data.o" -lc "${CRT_PIE_END[@]}"
+[[ "$(symval "$OUT/icf_data_no" arr1)" != "$(symval "$OUT/icf_data_no" arr2)" ]]
+check icf_no_icf 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
