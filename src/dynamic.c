@@ -22,10 +22,10 @@ static size_t gnu_nbucket_sort;
 static int cmp_dynsym_bucket(const void *a, const void *b) {
     Symbol *sa = *(Symbol *const *)a;
     Symbol *sb = *(Symbol *const *)b;
-    uint32_t ha = gnu_hash_str(sa->name) % (uint32_t)gnu_nbucket_sort;
-    uint32_t hb = gnu_hash_str(sb->name) % (uint32_t)gnu_nbucket_sort;
+    uint32_t ha = gnu_hash_str(sym_dyn_name(sa)) % (uint32_t)gnu_nbucket_sort;
+    uint32_t hb = gnu_hash_str(sym_dyn_name(sb)) % (uint32_t)gnu_nbucket_sort;
     if (ha != hb) return ha < hb ? -1 : 1;
-    return strcmp(sa->name, sb->name);
+    return strcmp(sym_dyn_name(sa), sym_dyn_name(sb));
 }
 
 static size_t count_dynamic_entries(Link *l) {
@@ -44,6 +44,7 @@ static size_t count_dynamic_entries(Link *l) {
     if (l->os[OS_PREINIT_ARRAY].present) n += 2;
     if (l->opt.pie || l->opt.shared) n += 1; /* FLAGS_1 */
     if (l->opt.now) n += 1; /* FLAGS */
+    if (l->verdef_count) n += 3; /* VERSYM, VERDEF, VERDEFNUM */
     n += 1; /* NULL */
     return n;
 }
@@ -77,7 +78,7 @@ static void gnu_hash_build(Link *l) {
     buf_zero(&b, maskwords * 8);
     uint64_t *bloom = thread_alloc(maskwords * sizeof(uint64_t));
     for (size_t i = 0; i < n; i++) {
-        uint32_t h = gnu_hash_str(l->dynsyms[i]->name);
+        uint32_t h = gnu_hash_str(sym_dyn_name(l->dynsyms[i]));
         size_t w = (h >> 6) & (maskwords - 1);
         bloom[w] |= (1ULL << (h & 63)) | (1ULL << ((h >> shift2) & 63));
     }
@@ -87,14 +88,14 @@ static void gnu_hash_build(Link *l) {
     uint32_t *buckets = thread_alloc(nbuckets * sizeof(uint32_t));
     uint32_t *chains = thread_alloc(n * sizeof(uint32_t));
     for (size_t i = 0; i < n; i++) {
-        uint32_t h = gnu_hash_str(l->dynsyms[i]->name);
+        uint32_t h = gnu_hash_str(sym_dyn_name(l->dynsyms[i]));
         uint32_t bucket = h % (uint32_t)nbuckets;
         if (!buckets[bucket]) buckets[bucket] = (uint32_t)(i + 1);
         chains[i] = h & ~1u;
         if (i + 1 == n) {
             chains[i] |= 1;
         } else {
-            uint32_t nh = gnu_hash_str(l->dynsyms[i + 1]->name);
+            uint32_t nh = gnu_hash_str(sym_dyn_name(l->dynsyms[i + 1]));
             if (nh % (uint32_t)nbuckets != bucket) chains[i] |= 1;
         }
     }
@@ -131,9 +132,10 @@ void dyn_prepare(Link *l) {
         Symbol *s = l->dynsyms[i];
         s->dynsym_idx = (int)(i + 1);
         s->dynstr_off = (uint32_t)str.len;
-        buf_append_str(&str, s->name);
+        buf_append_str(&str, sym_dyn_name(s));
         buf_append_u8(&str, 0);
     }
+    version_prepare(l, &str);
     os[OS_DYNSTR].gen = str;
     os[OS_DYNSTR].size = str.len;
 
@@ -150,7 +152,7 @@ void dyn_prepare(Link *l) {
         uint32_t *buckets = (uint32_t *)(hb.p + 8);
         uint32_t *chains = buckets + nbuckets;
         for (size_t i = 0; i < n; i++) {
-            uint32_t h = elf_hash(l->dynsyms[i]->name) % (uint32_t)nbuckets;
+            uint32_t h = elf_hash(sym_dyn_name(l->dynsyms[i])) % (uint32_t)nbuckets;
             chains[i + 1] = buckets[h];
             buckets[h] = (uint32_t)(i + 1);
         }
@@ -305,6 +307,11 @@ void dyn_finalize(Link *l) {
     if (os[OS_PREINIT_ARRAY].present) {
         dyn_emit(&dyn, DT_PREINIT_ARRAY, os[OS_PREINIT_ARRAY].vaddr);
         dyn_emit(&dyn, DT_PREINIT_ARRAYSZ, os[OS_PREINIT_ARRAY].size);
+    }
+    if (l->verdef_count) {
+        dyn_emit(&dyn, DT_VERSYM, os[OS_GNU_VERSION].vaddr);
+        dyn_emit(&dyn, DT_VERDEF, os[OS_GNU_VERSION_D].vaddr);
+        dyn_emit(&dyn, DT_VERDEFNUM, (uint64_t)l->verdef_count);
     }
     if (l->opt.now)
         dyn_emit(&dyn, DT_FLAGS, DF_BIND_NOW);

@@ -101,6 +101,8 @@ typedef struct {
     int allow_multiple_defs;
     int verbose;
     const char *lto_plugin;
+    const char *version_script;
+    int undefined_version;
     char **libdirs;
     size_t nlibdirs;
 } Options;
@@ -108,6 +110,7 @@ typedef struct {
 /* ---------- input model ---------- */
 typedef struct Symbol Symbol;
 typedef struct InputFile InputFile;
+typedef struct VersionNode VersionNode;
 
 typedef enum {
     OS_INTERP = 0,
@@ -117,6 +120,8 @@ typedef enum {
     OS_GNU_HASH,
     OS_DYNSYM,
     OS_DYNSTR,
+    OS_GNU_VERSION,
+    OS_GNU_VERSION_D,
     OS_RELA_DYN,
     OS_RELA_PLT,
     OS_INIT,
@@ -254,6 +259,10 @@ struct Symbol {
     int is_exported;
     int needs_plt;
     int is_copy;
+    const char *ver_base; /* base name for .symver dynamics */
+    int ver_idx;          /* version definition index, 0 if none */
+    int ver_hidden;       /* VERSYM_HIDDEN (non-default .symver) */
+    int ver_local;        /* excluded by version script local pattern */
     uint64_t final_addr;
     int final_sec;        /* output section id */
     int undefined_refs;
@@ -391,6 +400,13 @@ typedef struct Link {
     uint64_t dynsym_addr;
     uint64_t hash_addr;
 
+    VersionNode *ver_nodes;
+    int nver_nodes;
+    int verdef_count;
+    int ver_parsed;
+    uint32_t ver_base_off;
+    char *ver_base_name;
+
     int common_total_off;
     size_t gc_removed_sections;
     uint64_t gc_removed_bytes;
@@ -453,6 +469,12 @@ void layout_size_inputs(Link *l);
 void layout_sections(Link *l);
 void copy_input_sections(Link *l);
 void build_outbuf(Link *l);
+
+/* version.c */
+void version_parse_script(Link *l, const char *path);
+void version_apply(Link *l);
+void version_prepare(Link *l, Buf *dynstr);
+const char *sym_dyn_name(const Symbol *s);
 
 /* dynamic.c */
 void dyn_prepare(Link *l);

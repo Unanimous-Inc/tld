@@ -161,6 +161,11 @@ void link_build_image(Link *l) {
         s->sh_entsize = o->entsize;
         if (id == OS_DYNSYM) { s->sh_link = (uint32_t)os[OS_DYNSTR].shndx; s->sh_info = 1; }
         else if (id == OS_HASH || id == OS_GNU_HASH) { s->sh_link = (uint32_t)os[OS_DYNSYM].shndx; }
+        else if (id == OS_GNU_VERSION) { s->sh_link = (uint32_t)os[OS_DYNSYM].shndx; }
+        else if (id == OS_GNU_VERSION_D) {
+            s->sh_link = (uint32_t)os[OS_DYNSTR].shndx;
+            s->sh_info = (uint32_t)l->verdef_count;
+        }
         else if (id == OS_RELA_DYN || id == OS_RELA_PLT) { s->sh_link = (uint32_t)os[OS_DYNSYM].shndx; }
         else if (id == OS_DYNAMIC) { s->sh_link = (uint32_t)os[OS_DYNSTR].shndx; }
         else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = 1; }
