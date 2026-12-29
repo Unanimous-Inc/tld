@@ -485,6 +485,8 @@ static void print_usage(FILE *out) {
         "  --print-gc-sections[=FILE]    Print removed sections\n"
         "  --require-defined SYMBOL      Require symbol to be defined\n"
         "  --whole-archive / --no-whole-archive\n"
+        "  -run COMMAND [ARG...]         Run COMMAND with tld as the linker\n"
+        "  -B DIR, --wrapper-dir DIR     Create a linker wrapper directory in DIR\n"
         "  --version, -V                 Print version\n");
 }
 
@@ -497,6 +499,8 @@ static void parse_pending_task(void *arg, size_t idx) {
 }
 
 int main(int argc, char **argv) {
+    int drv_status = 0;
+    if (tld_driver_try(argc, argv, &drv_status)) return drv_status;
     Link *l = xcalloc(1, sizeof(Link));
     int nw = getenv("TLD_WORKERS") ? atoi(getenv("TLD_WORKERS")) : 3;
     pool_init(nw);

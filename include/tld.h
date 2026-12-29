@@ -26,6 +26,9 @@
 
 #define TLD_VERSION "0.1.0"
 
+/* ---------- driver integration (src/driver.c) ---------- */
+int tld_driver_try(int argc, char **argv, int *status);
+
 /* ---------- util ---------- */
 extern __thread jmp_buf *tld_die_jmp;
 extern __thread char tld_die_msg[512];
