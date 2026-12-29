@@ -504,6 +504,69 @@ check build_id_sha256 0 "$(readelf -n "$OUT/bi_sha256" | grep -q 'GNU.*0x0000002
 check build_id_fast 0 "$(readelf -n "$OUT/bi_fast" | grep -q 'GNU.*0x00000020.*NT_GNU_BUILD_ID'; echo $?)"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_hex" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=0xdeadbeefdeadbeef
 check build_id_hex 0 "$(readelf -n "$OUT/bi_hex" | grep -q 'Build ID: deadbeefdeadbeef'; echo $?)"
+# 30. --version-script and .symver
+cat > "$OUT/ver.c" <<'CEOF'
+int foo_v1(void) { return 11; }
+int foo_v2(void) { return 22; }
+int keep_v(void) { return 44; }
+int hidden_v(void) { return 33; }
+__asm__(".symver foo_v1,foo@VER_1.0");
+__asm__(".symver foo_v2,foo@@VER_2.0");
+CEOF
+cat > "$OUT/ver.map" <<'CEOF'
+VER_1.0 {
+  global:
+    foo;
+    keep_*;
+  local:
+    *;
+};
+VER_2.0 {
+  global:
+    foo;
+};
+CEOF
+"$GCC" -fPIC -c "$OUT/ver.c" -o "$OUT/ver.o"
+"$TLD" -shared -soname libver_test.so.1 --version-script="$OUT/ver.map" \
+    -o "$OUT/libver_test.so.1" "$OUT/ver.o"
+ln -sf libver_test.so.1 "$OUT/libver_test.so"
+readelf -V "$OUT/libver_test.so.1" > "$OUT/check.out"
+grep -q 'VER_1.0' "$OUT/check.out" && grep -q 'VER_2.0' "$OUT/check.out" && grep -q 'BASE' "$OUT/check.out"
+check version_verdef 0 $?
+readelf --dyn-syms -W "$OUT/libver_test.so.1" > "$OUT/check.out"
+grep -q 'foo@@VER_2.0' "$OUT/check.out" && grep -q 'foo@VER_1.0' "$OUT/check.out" \
+    && grep -q 'keep_v@@VER_1.0' "$OUT/check.out"
+check version_dynsym 0 $?
+if grep -q 'hidden_v' "$OUT/check.out"; then
+    check version_local_hidden 1 0
+else
+    check version_local_hidden 1 1
+fi
+readelf -dW "$OUT/libver_test.so.1" > "$OUT/check.out"
+grep -q '(VERSYM)' "$OUT/check.out" && grep -q '(VERDEF)' "$OUT/check.out" \
+    && grep -q '(VERDEFNUM)' "$OUT/check.out"
+check version_dynamic 0 $?
+cat > "$OUT/ver_user.c" <<'CEOF'
+#include <stdio.h>
+extern int foo(void);
+extern int foo_old(void);
+__asm__(".symver foo_old,foo@VER_1.0");
+int main(void) { printf("%d %d\n", foo(), foo_old()); return 0; }
+CEOF
+"$GCC" "$OUT/ver_user.c" -L"$OUT" -lver_test -o "$OUT/ver_user"
+check version_runtime "$(LD_LIBRARY_PATH="$OUT" "$OUT/ver_user")" "22 11"
+cat > "$OUT/bad_ver.map" <<'CEOF'
+V1 { global: no_such_version_symbol; local: *; };
+CEOF
+"$TLD" -shared --undefined-version --version-script="$OUT/bad_ver.map" \
+    -o "$OUT/libbadver.so" "$OUT/foo.o"
+check version_undefined_version_ok 0 $?
+if "$TLD" -shared --no-undefined-version --version-script="$OUT/bad_ver.map" \
+    -o "$OUT/libbadver.so" "$OUT/foo.o" 2>/dev/null; then
+    check version_no_undefined_version 1 0
+else
+    check version_no_undefined_version 1 1
+fi
 
 symval() {
     readelf -sW "$1" | awk -v s="$2" '$8 == s { print $2; exit }'

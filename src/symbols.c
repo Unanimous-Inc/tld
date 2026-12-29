@@ -472,10 +472,12 @@ void sym_finalize(Link *l) {
             s->is_import = 0;
         }
     }
+    version_apply(l);
     /* exports for shared libraries: every defined global/weak with default visibility */
     if (l->opt.shared) {
         for (Symbol *s = sym_list; s; s = s->next) {
             if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
+                !s->ver_local &&
                 (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
                 sym_ensure_dynsym(l, s);
                 s->is_exported = 1;
@@ -485,6 +487,7 @@ void sym_finalize(Link *l) {
     if (l->opt.export_dynamic) {
         for (Symbol *s = sym_list; s; s = s->next) {
             if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
+                !s->ver_local &&
                 (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
                 sym_ensure_dynsym(l, s);
                 s->is_exported = 1;
@@ -493,7 +496,7 @@ void sym_finalize(Link *l) {
     }
     if (l->nexport_patterns) {
         for (Symbol *s = sym_list; s; s = s->next) {
-            if (s->state != 1 || s->abs_sec == SHN_ABS || s->visibility == STV_HIDDEN) continue;
+            if (s->state != 1 || s->abs_sec == SHN_ABS || s->visibility == STV_HIDDEN || s->ver_local) continue;
             for (size_t i = 0; i < l->nexport_patterns; i++) {
                 const char *pat = l->export_patterns[i];
                 size_t plen = strlen(pat);

@@ -492,6 +492,7 @@ static void print_usage(FILE *out) {
         "  --dependency-file=FILE        Write a Make dependency rule\n"
         "  --icf=<all|safe|none>         Fold identical sections\n"
         "  --ignore-data-address-equality  Allow folding data sections\n"
+        "  --version-script FILE         Control symbol versioning\n"
         "  --version, -V                 Print version\n");
 }
 
@@ -518,6 +519,7 @@ int main(int argc, char **argv) {
     l->opt.hash_gnu = 1;
     l->opt.hash_sysv = 0;
     l->opt.relro = 1;
+    l->opt.undefined_version = 1;
 
     InputSpec *specs = NULL;
     size_t nspecs = 0, capspecs = 0;
@@ -663,6 +665,14 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(a, "--no-build-id") == 0) {
             l->opt.build_id = 0;
+        } else if (strcmp(a, "--version-script") == 0 && i + 1 < argc) {
+            l->opt.version_script = argv[++i];
+        } else if (strncmp(a, "--version-script=", 17) == 0) {
+            l->opt.version_script = (char *)a + 17;
+        } else if (strcmp(a, "--undefined-version") == 0) {
+            l->opt.undefined_version = 1;
+        } else if (strcmp(a, "--no-undefined-version") == 0) {
+            l->opt.undefined_version = 0;
         } else if (strcmp(a, "-t") == 0 || strcmp(a, "--trace") == 0) {
             l->opt.trace = 1;
         } else if (strcmp(a, "-M") == 0 || strcmp(a, "--print-map") == 0) {
@@ -732,6 +742,9 @@ int main(int argc, char **argv) {
             nspecs++;
         }
     }
+
+    if (l->opt.version_script)
+        version_parse_script(l, l->opt.version_script);
 
     prof_on = getenv("TLD_PROFILE") != NULL;
     prof_last = now_ms();

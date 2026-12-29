@@ -52,7 +52,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [ ] | concatenated; `.eh_frame_hdr` generation missing |
 | `.hash` (SysV) | `--hash-style=sysv` | [x] | |
 | `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [x] | gnu default, sysv, both, none |
-| Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [ ] | mold version-script test fails |
+| Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [x] | `--version-script`, `.gnu.version`, `.gnu.version_d`; `.symver` aliases |
 | TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [x] | `.tdata`/`.tbss` mapped into `PT_TLS`; `TPOFF32/64`, `GOTTPOFF`, `DTPMOD64`, `DTPOFF32/64`; static IE and LE models |
 | IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [ ] | |
 | Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | md5/sha1/sha256 compute the named digest over the zeroed image; fast is 32 bytes; uuid is v4-shaped; HEXSTRING emitted verbatim (mold build-id) |
@@ -136,7 +136,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `-T FILE`, `--script FILE` | [ ] | only `GROUP`/`INPUT`/`AS_NEEDED` parsed from library scripts |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | [ ] | accepted, section not generated |
 | `--hash-style [sysv,gnu,both,none]` | [x] | |
-| `--version-script FILE`, `--undefined-version`, `--no-undefined-version` | [ ] | |
+| `--version-script FILE`, `--undefined-version`, `--no-undefined-version` | [x] | version script parsing, global/local patterns |
 | `--dynamic-linker FILE`/`-I FILE`, `--no-dynamic-linker` | [x]/[ ] | parsed |
 | `-e SYMBOL`/`--entry SYMBOL` | [x] | |
 | `--init SYMBOL`, `--fini SYMBOL` | [ ] | |
