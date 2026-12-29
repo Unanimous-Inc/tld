@@ -7,10 +7,19 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 GCC=$(command -v gcc)
 GCCDIR=$("$GCC" -print-file-name=crtbeginS.o | xargs dirname)
 GCCDIR_NP=$("$GCC" -print-file-name=crtbegin.o | xargs dirname)
-CRT_PIE=(/usr/lib/Scrt1.o /usr/lib/crti.o "$GCCDIR/crtbeginS.o")
-CRT_PIE_END=("$GCCDIR/crtendS.o" /usr/lib/crtn.o)
-CRT_NOPIE=(/usr/lib/crt1.o /usr/lib/crti.o "$GCCDIR_NP/crtbegin.o")
-CRT_NOPIE_END=("$GCCDIR_NP/crtend.o" /usr/lib/crtn.o)
+crt_path() {
+    local n="$1" p
+    p=$("$GCC" -print-file-name="$n")
+    if [ -f "$p" ]; then printf '%s\n' "$p"; return; fi
+    for p in "/usr/lib/x86_64-linux-gnu/$n" "/usr/lib/$n" "/usr/lib64/$n" "/lib/x86_64-linux-gnu/$n"; do
+        if [ -f "$p" ]; then printf '%s\n' "$p"; return; fi
+    done
+    printf '%s\n' "/usr/lib/$n"
+}
+CRT_PIE=("$(crt_path Scrt1.o)" "$(crt_path crti.o)" "$GCCDIR/crtbeginS.o")
+CRT_PIE_END=("$GCCDIR/crtendS.o" "$(crt_path crtn.o)")
+CRT_NOPIE=("$(crt_path crt1.o)" "$(crt_path crti.o)" "$GCCDIR_NP/crtbegin.o")
+CRT_NOPIE_END=("$GCCDIR_NP/crtend.o" "$(crt_path crtn.o)")
 DL=/lib64/ld-linux-x86-64.so.2
 
 pass=0; fail=0
