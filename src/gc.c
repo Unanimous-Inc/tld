@@ -97,7 +97,8 @@ void gc_sections(Link *l) {
         gc_mark_named(l, l->require_defined[i], &q);
 
     if (l->opt.gc_keep_exported) {
-        for (Symbol *s = l->sym_list; s; s = s->next) {
+        for (size_t si = 0; si < l->nsym_all; si++) {
+            Symbol *s = l->sym_all[si];
             if (s->state != 1 || s->abs_sec == SHN_ABS) continue;
             if (s->binding != STB_GLOBAL && s->binding != STB_WEAK) continue;
             if (s->visibility != STV_DEFAULT) continue;
@@ -142,7 +143,8 @@ void gc_sections(Link *l) {
 
     if (close_out && gc_out) fclose(gc_out);
 
-    for (Symbol *s = l->sym_list; s; s = s->next) {
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *s = l->sym_all[si];
         if (s->state == 1 && s->isec && s->isec->discarded) s->state = 6;
     }
 

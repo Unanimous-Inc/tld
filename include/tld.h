@@ -330,7 +330,8 @@ typedef struct Link {
     Symbol **sym_buckets;
     size_t sym_buckets_size;
     size_t nglobal_syms;
-    Symbol *sym_list;
+    Symbol **sym_all;
+    size_t nsym_all;
 
     DynReloc *dynrels;
     size_t ndynrels;

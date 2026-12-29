@@ -12,7 +12,6 @@ static SymSlot *sym_slots;
 static size_t sym_cap;
 static size_t nsyms_total;
 static int table_ready;
-static Symbol *sym_list;
 static int sym_list_built;
 Link *L;
 
@@ -96,13 +95,13 @@ static void sym_rehash_to(size_t cap) {
 
 void sym_init(Link *l) {
     L = l;
-    l->sym_list = NULL;
+    l->sym_all = NULL;
+    l->nsym_all = 0;
 }
 
 void sym_reset(void) {
     if (sym_slots) memset(sym_slots, 0, sym_cap * sizeof(SymSlot));
     nsyms_total = 0;
-    sym_list = NULL;
     sym_list_built = 0;
     table_ready = sym_slots != NULL;
 }
@@ -424,7 +423,8 @@ static int is_linker_defined(const char *name) {
 }
 
 static void common_alloc(Link *l) {
-    for (Symbol *s = sym_list; s; s = s->next) {
+    for (size_t ai = 0; ai < l->nsym_all; ai++) {
+        Symbol *s = l->sym_all[ai];
         if (s->state != 3) continue;
         uint64_t align = s->common_align ? s->common_align : 1;
         uint64_t off;
@@ -436,21 +436,46 @@ static void common_alloc(Link *l) {
 void sym_finalize(Link *l) {
     if (!sym_list_built) {
         sym_list_built = 1;
+        Symbol **all = xmalloc((nsyms_total + 1) * sizeof(Symbol *));
+        size_t n = 0;
+        uintptr_t lo = UINTPTR_MAX, hi = 0;
         for (size_t i = 0; i < sym_cap; i++) {
             if (!sym_slots[i].meta) continue;
             Symbol *s = sym_slots[i].ptr;
             if (!s) continue;
-            s->next = sym_list;
-            sym_list = s;
+            all[n++] = s;
+            uintptr_t a = (uintptr_t)s;
+            if (a < lo) lo = a;
+            if (a > hi) hi = a;
         }
-        l->sym_list = sym_list;
+        /* Symbols are allocated from arena blocks, so ordering the list by
+           address (one linear counting sort over 4K pages) makes every later
+           pass walk sequential memory instead of chasing random pointers. */
+        size_t nb = ((hi - lo) >> 12) + 1;
+        if (n > 1 && nb <= (1u << 20)) {
+            uint32_t *pos = xcalloc(nb + 1, sizeof(uint32_t));
+            for (size_t i = 0; i < n; i++)
+                pos[(((uintptr_t)all[i] - lo) >> 12) + 1]++;
+            for (size_t b = 1; b <= nb; b++) pos[b] += pos[b - 1];
+            Symbol **sorted = xmalloc(n * sizeof(Symbol *));
+            for (size_t i = 0; i < n; i++)
+                sorted[pos[((uintptr_t)all[i] - lo) >> 12]++] = all[i];
+            free(all);
+            all = sorted;
+            free(pos);
+        }
+        l->sym_all = all;
+        l->nsym_all = n;
     }
     if (l->opt.relocatable) {
         /* A relocatable link keeps unresolved references unresolved and
          * leaves common symbols for the final link. */
         return;
     }
-    for (Symbol *s = sym_list; s; s = s->next) {
+    Symbol **all = l->sym_all;
+    size_t nall = l->nsym_all;
+    for (size_t ai = 0; ai < nall; ai++) {
+        Symbol *s = all[ai];
         if (s->state != 0) continue;
         if (is_linker_defined(s->name)) {
             s->state = 5;
@@ -477,7 +502,8 @@ void sym_finalize(Link *l) {
     version_apply(l);
     /* exports for shared libraries: every defined global/weak with default visibility */
     if (l->opt.shared) {
-        for (Symbol *s = sym_list; s; s = s->next) {
+        for (size_t ai = 0; ai < nall; ai++) {
+            Symbol *s = all[ai];
             if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
                 !s->ver_local &&
                 (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
@@ -487,7 +513,8 @@ void sym_finalize(Link *l) {
         }
     }
     if (l->opt.export_dynamic) {
-        for (Symbol *s = sym_list; s; s = s->next) {
+        for (size_t ai = 0; ai < nall; ai++) {
+            Symbol *s = all[ai];
             if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
                 !s->ver_local &&
                 (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
@@ -497,7 +524,8 @@ void sym_finalize(Link *l) {
         }
     }
     if (l->nexport_patterns) {
-        for (Symbol *s = sym_list; s; s = s->next) {
+        for (size_t ai = 0; ai < nall; ai++) {
+            Symbol *s = all[ai];
             if (s->state != 1 || s->abs_sec == SHN_ABS || s->visibility == STV_HIDDEN || s->ver_local) continue;
             for (size_t i = 0; i < l->nexport_patterns; i++) {
                 const char *pat = l->export_patterns[i];
@@ -525,7 +553,8 @@ void sym_finalize(Link *l) {
 }
 
 void sym_finalize_addrs(Link *l) {
-    for (Symbol *s = sym_list; s; s = s->next) {
+    for (size_t ai = 0; ai < l->nsym_all; ai++) {
+        Symbol *s = l->sym_all[ai];
         {
             switch (s->state) {
             case 1:
