@@ -1,0 +1,403 @@
+#ifndef TLD_H
+#define TLD_H
+
+#define _GNU_SOURCE
+#include <elf.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <limits.h>
+
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+#define ALIGN_UP(x, a) (((x) + ((a) - 1)) & ~((uint64_t)(a) - 1))
+#define PAGE_SIZE 4096
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+
+#define TLD_VERSION "0.1.0"
+
+/* ---------- util ---------- */
+void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+void warn(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void *xmalloc(size_t n);
+void *xcalloc(size_t n, size_t sz);
+void *xrealloc(void *p, size_t n);
+char *xstrdup(const char *s);
+char *xstrndup(const char *s, size_t n);
+
+typedef struct {
+    uint8_t *p;
+    size_t len;
+    size_t cap;
+} Buf;
+
+void buf_reserve(Buf *b, size_t extra);
+void buf_append(Buf *b, const void *p, size_t n);
+void buf_append_str(Buf *b, const char *s);
+void buf_append_u8(Buf *b, uint8_t v);
+void buf_append_u32(Buf *b, uint32_t v);
+void buf_append_u64(Buf *b, uint64_t v);
+size_t buf_align(Buf *b, size_t align);
+void buf_zero(Buf *b, size_t n);
+void buf_put(Buf *b, size_t off, const void *p, size_t n);
+void buf_set_u32(Buf *b, size_t off, uint32_t v);
+void buf_set_u64(Buf *b, size_t off, uint64_t v);
+
+uint32_t hash_bytes(const char *s, size_t len);
+uint64_t hash_u64(uint64_t x);
+
+/* ---------- options ---------- */
+typedef struct {
+    const char *output;
+    const char *dynamic_linker;
+    const char *entry;
+    int shared;
+    int pie;
+    int nostdlib;
+    int static_link;
+    int build_id;
+    int emit_symtab;
+    int gc_sections;
+    int now;          /* DT_FLAGS_1 NOW */
+    int allow_multiple_defs;
+    int verbose;
+    char **libdirs;
+    size_t nlibdirs;
+} Options;
+
+/* ---------- input model ---------- */
+typedef struct Symbol Symbol;
+typedef struct InputFile InputFile;
+
+typedef enum {
+    OS_INTERP = 0,
+    OS_NOTE_BUILDID,
+    OS_NOTE_PROPERTY,
+    OS_HASH,
+    OS_DYNSYM,
+    OS_DYNSTR,
+    OS_RELA_DYN,
+    OS_RELA_PLT,
+    OS_INIT,
+    OS_PLT,
+    OS_TEXT,
+    OS_FINI,
+    OS_RODATA,
+    OS_EH_FRAME_HDR,
+    OS_EH_FRAME,
+    OS_DATA_REL_RO,
+    OS_PREINIT_ARRAY,
+    OS_INIT_ARRAY,
+    OS_FINI_ARRAY,
+    OS_TDATA,
+    OS_TBSS,
+    OS_DYNAMIC,
+    OS_GOT,
+    OS_GOT_PLT,
+    OS_DATA,
+    OS_BSS,
+    OS_COMMENT,
+    OS_SYMTAB,
+    OS_STRTAB,
+    OS_SHSTRTAB,
+    OS_COUNT
+} OutSecId;
+
+typedef struct InputSection {
+    InputFile *file;
+    const char *name;
+    uint64_t flags;
+    uint32_t type;
+    uint64_t size;        /* bytes present in file */
+    uint64_t mem_size;    /* includes zero tail */
+    uint64_t align;
+    uint64_t entsize;
+    uint32_t link;
+    uint32_t info;
+    const uint8_t *data;
+    int index;
+    int discarded;
+    int outsec;           /* OutSecId or -1 */
+    uint64_t out_off;     /* offset within output section */
+    uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
+    int reloc_count;
+    uint32_t *reloc_sec;  /* not used yet */
+} InputSection;
+
+struct InputFile {
+    char *path;
+    uint8_t *data;
+    size_t size;
+    int is_obj;
+    int is_dso;
+    int is_archive_member;
+    int loaded;           /* ordered into link */
+    int comdat_done;
+    Elf64_Ehdr *ehdr;
+    Elf64_Shdr *shdrs;
+    const char *shstr;
+    InputSection *isecs;
+    int nisec;
+    Elf64_Sym *syms;
+    size_t nsyms;
+    const char *strtab;
+    size_t strtab_size;
+    Symbol **symmap;      /* per-symtab global symbol */
+    int *local_got;       /* per-symtab index, -1 unset */
+    int *local_plt;
+    /* dynamic (DSO) symbols */
+    Elf64_Sym *dynsyms;
+    size_t ndynsyms;
+    const char *dynstr;
+    const char *soname;
+    int needed;
+    int lib_idx;
+    InputFile *next;
+};
+
+typedef struct ArchiveMember {
+    const char *name;
+    uint8_t *data;
+    size_t size;
+    int pulled;
+} ArchiveMember;
+
+typedef struct Archive {
+    char *path;
+    uint8_t *data;
+    size_t size;
+    ArchiveMember *members;
+    int nmembers;
+    struct Archive *next;
+} Archive;
+
+struct Symbol {
+    const char *name;
+    uint32_t hash;
+    uint8_t binding;
+    uint8_t type;
+    uint8_t visibility;
+    uint8_t is_weak_def;
+    /* definition state: 0 unresolved, 1 local def, 2 DSO import, 3 common, 4 copy */
+    int state;
+    InputFile *file;
+    InputSection *isec;
+    uint64_t value;       /* st_value within section, or abs value, or common size */
+    uint64_t sym_size;
+    uint64_t abs_value;
+    int abs_sec;          /* SHN_ABS */
+    uint64_t common_size;
+    uint64_t common_align;
+    uint64_t common_off;  /* offset inside .bss */
+    InputFile *dso;
+    uint64_t dso_size;
+    uint64_t dso_align;
+    int dynsym_idx;
+    uint32_t dynstr_off;
+    uint32_t symtab_off;
+    int got_idx;
+    int plt_idx;
+    int is_dynamic;
+    int is_import;
+    int is_exported;
+    int needs_got;
+    int needs_plt;
+    int is_copy;
+    int copy_got_idx;     /* unused */
+    uint64_t final_addr;
+    int final_sec;        /* output section id */
+    int referenced;
+    int undefined_refs;
+    Symbol *next;
+};
+
+typedef struct DynReloc {
+    uint32_t type;
+    uint32_t sym_idx;     /* dynsym index, or 0 */
+    /* target: input section offset, got slot, or bss copy */
+    InputSection *isec;
+    uint64_t off;
+    int got_kind;         /* 0=none, 1=.got slot, 2=.got.plt slot, 3=.bss copy */
+    uint64_t got_off;
+    Symbol *sym;
+    int is_local;
+    InputSection *local_isec;
+    uint64_t local_value;
+    uint64_t addend;      /* relocation addend A */
+    uint64_t target_addr;
+    uint64_t final_addend;
+    int is_rela_plt;
+} DynReloc;
+
+typedef struct OutSection {
+    const char *name;
+    uint32_t type;
+    uint64_t flags;
+    uint64_t align;
+    uint64_t entsize;
+    uint64_t size;
+    uint64_t offset;
+    uint64_t vaddr;
+    int is_input;
+    int present;
+    int shndx;
+    uint32_t name_off;
+    uint32_t sh_link;
+    uint32_t sh_info;
+    Buf gen;
+    InputSection **ins;
+    size_t nins;
+    size_t capins;
+} OutSection;
+
+typedef struct LocalGotRef {
+    InputFile *f;
+    uint32_t symidx;
+    uint32_t slot;
+} LocalGotRef;
+
+typedef struct Link {
+    Options opt;
+    InputFile *files;
+    InputFile **ordered;
+    size_t nordered;
+    size_t capordered;
+    Archive *archives;
+    OutSection os[OS_COUNT];
+
+    Symbol **sym_buckets;
+    size_t sym_buckets_size;
+    size_t nglobal_syms;
+
+    DynReloc *dynrels;
+    size_t ndynrels;
+    size_t cap_dynrels;
+    DynReloc *pltrels;
+    size_t npltrels;
+    size_t cap_pltrels;
+
+    InputFile **dsos;
+    size_t ndsos;
+    char **needed;
+    size_t nneeded;
+
+    size_t ngot;
+    size_t nplt;
+
+    Symbol **out_syms;
+    size_t nout_syms;
+    size_t cap_out_syms;
+    LocalGotRef *local_got_refs;
+    size_t nlocal_got_refs;
+    size_t cap_local_got_refs;
+    Symbol **dynsyms;
+    size_t ndynsyms;
+    size_t cap_dynsyms;
+    uint64_t *needed_off;
+    uint64_t bss_used;
+
+    int has_dynamic;
+    int output_type;      /* ET_EXEC or ET_DYN */
+    uint64_t base_addr;
+    uint64_t entry_addr;
+    uint64_t ehdr_size;
+    uint64_t phdr_size;
+    int nphdr;
+
+    /* layout */
+    uint64_t seg_off[4];
+    uint64_t seg_vaddr[4];
+    uint64_t seg_filesz[4];
+    uint64_t seg_memsz[4];
+    uint64_t seg_flags[4];
+    int nsegs;
+
+    uint64_t file_size;
+    uint64_t shoff;
+    uint64_t shnum;
+    uint8_t *outbuf;
+    size_t outbuf_size;
+
+    /* dynamic */
+    uint64_t dynsym_count;
+    uint64_t hash_nbucket;
+    int gnu_hash;
+    uint64_t eh_frame_hdr_addr;
+    uint64_t got_addr;
+    uint64_t gotplt_addr;
+    uint64_t plt_addr;
+    uint64_t dynamic_addr;
+    uint64_t dynstr_addr;
+    uint64_t dynsym_addr;
+    uint64_t hash_addr;
+
+    int common_total_off;
+    Symbol **common_syms;
+    size_t ncommon;
+
+    int exited;
+} Link;
+
+extern Link *L;
+extern OutSection *OS;
+
+/* input.c */
+InputFile *input_load_file(const char *path);
+InputFile *input_load_member(const uint8_t *data, size_t size, const char *name);
+Archive *archive_load(const char *path);
+void input_add_ordered(InputFile *f);
+void archive_probe(Archive *ar);
+void archive_pull(Archive *ar, Link *l);
+int parse_elf_file(InputFile *f);
+int outsec_for_input(const char *name, uint64_t flags, uint32_t type);
+
+/* symbols.c */
+void sym_init(Link *l);
+Symbol *sym_get(const char *name);
+Symbol *sym_get_len(const char *name, size_t len);
+Symbol *sym_find(const char *name);
+void sym_ensure_dynsym(Link *l, Symbol *s);
+Symbol *sym_insert(InputFile *f, Elf64_Sym *sym);
+void sym_register_object(InputFile *f);
+void sym_finalize(Link *l);
+void sym_finalize_addrs(Link *l);
+void bss_alloc_reserved(Link *l, uint64_t size, uint64_t align, uint64_t *off_out);
+void sym_apply_archive_symbols(InputFile *f, int pull);
+void sym_mark_undef(InputFile *f, uint32_t idx);
+Symbol *sym_lookup_dso(const char *name, size_t len);
+int sym_archive_member_needed(InputFile *mf);
+void comdat_dedup(Link *l);
+
+/* layout.c */
+void outsec_init(Link *l);
+void layout_size_inputs(Link *l);
+void layout_sections(Link *l);
+void copy_input_sections(Link *l);
+void build_outbuf(Link *l);
+
+/* dynamic.c */
+void dyn_prepare(Link *l);
+void symtab_prepare(Link *l);
+void symtab_finalize(Link *l);
+void dyn_finalize(Link *l);
+void dyn_emit_sizes(Link *l);
+
+/* reloc.c */
+void reloc_prescan(Link *l);
+void reloc_apply(Link *l);
+uint64_t sym_addr(Symbol *s);
+
+/* main.c */
+void link_enable_dynamic(Link *l, int shared, int pie);
+int link_write(Link *l);
+
+#endif

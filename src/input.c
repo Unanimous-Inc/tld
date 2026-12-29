@@ -1,0 +1,289 @@
+#include "tld.h"
+
+static int read_file(const char *path, uint8_t **data, size_t *size) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0) { close(fd); return -1; }
+    size_t sz = (size_t)st.st_size;
+    uint8_t *p = mmap(NULL, sz ? sz : 1, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return -1;
+    *data = p;
+    *size = sz;
+    return 0;
+}
+
+int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
+    if (!(flags & SHF_ALLOC)) return -1;
+    if (flags & SHF_EXCLUDE) return -1;
+    if (flags & SHF_TLS) {
+        if (type == SHT_NOBITS || strncmp(name, ".tbss", 5) == 0) return OS_TBSS;
+        return OS_TDATA;
+    }
+    if (type == SHT_NOBITS) return OS_BSS;
+    if (type == SHT_INIT_ARRAY) return OS_INIT_ARRAY;
+    if (type == SHT_FINI_ARRAY) return OS_FINI_ARRAY;
+    if (type == SHT_PREINIT_ARRAY) return OS_PREINIT_ARRAY;
+
+    if (strncmp(name, ".text", 5) == 0 && (name[5] == 0 || name[5] == '.'))
+        return OS_TEXT;
+    if (strncmp(name, ".gnu.linkonce.t.", 16) == 0) return OS_TEXT;
+    if (strcmp(name, ".init") == 0) return OS_INIT;
+    if (strcmp(name, ".fini") == 0) return OS_FINI;
+    if (strncmp(name, ".rodata", 7) == 0 && (name[7] == 0 || name[7] == '.'))
+        return OS_RODATA;
+    if (strncmp(name, ".gnu.linkonce.r.", 16) == 0) return OS_RODATA;
+    if (strncmp(name, ".gcc_except_table", 17) == 0) return OS_RODATA;
+    if (strncmp(name, ".eh_frame", 9) == 0) {
+        if (strcmp(name, ".eh_frame_hdr") == 0) return -1;
+        if (strcmp(name, ".eh_frame") == 0) return OS_EH_FRAME;
+        return -1;
+    }
+    if (strncmp(name, ".data.rel.ro", 12) == 0) return OS_DATA_REL_RO;
+    if (strncmp(name, ".data", 5) == 0 && (name[5] == 0 || name[5] == '.'))
+        return OS_DATA;
+    if (strncmp(name, ".gnu.linkonce.d.", 16) == 0) return OS_DATA;
+    if (strncmp(name, ".sdata", 6) == 0) return OS_DATA;
+    if (strncmp(name, ".bss", 4) == 0 && (name[4] == 0 || name[4] == '.'))
+        return OS_BSS;
+    if (strncmp(name, ".sbss", 5) == 0) return OS_BSS;
+    if (strncmp(name, ".init_array", 11) == 0) return OS_INIT_ARRAY;
+    if (strncmp(name, ".fini_array", 11) == 0) return OS_FINI_ARRAY;
+    if (strncmp(name, ".preinit_array", 14) == 0) return OS_PREINIT_ARRAY;
+    if (strncmp(name, ".ctors", 6) == 0) return OS_INIT_ARRAY;
+    if (strncmp(name, ".dtors", 6) == 0) return OS_FINI_ARRAY;
+    if (strncmp(name, ".note.gnu.build-id", 18) == 0) return OS_NOTE_BUILDID;
+    if (strncmp(name, ".note", 5) == 0) return OS_NOTE_PROPERTY;
+
+    if (flags & SHF_EXECINSTR) return OS_TEXT;
+    if (flags & SHF_WRITE) return OS_DATA;
+    return OS_RODATA;
+}
+
+int parse_elf_file(InputFile *f) {
+    if (f->size < sizeof(Elf64_Ehdr)) die("%s: file too small", f->path);
+    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)f->data;
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0)
+        die("%s: not an ELF file", f->path);
+    if (eh->e_ident[EI_CLASS] != ELFCLASS64)
+        die("%s: only 64-bit ELF is supported", f->path);
+    if (eh->e_ident[EI_DATA] != ELFDATA2LSB)
+        die("%s: only little-endian ELF is supported", f->path);
+    if (eh->e_machine != EM_X86_64)
+        die("%s: only x86-64 is supported", f->path);
+    f->ehdr = (Elf64_Ehdr *)eh;
+
+    if (eh->e_type == ET_REL) f->is_obj = 1;
+    else if (eh->e_type == ET_DYN) f->is_dso = 1;
+    else die("%s: unsupported ELF type %u", f->path, eh->e_type);
+
+    if (eh->e_shoff == 0 || eh->e_shnum == 0) {
+        if (f->is_dso) return 0;
+        die("%s: object without section headers", f->path);
+    }
+    f->shdrs = (Elf64_Shdr *)(f->data + eh->e_shoff);
+    f->nisec = eh->e_shnum;
+    if (eh->e_shstrndx < eh->e_shnum)
+        f->shstr = (const char *)(f->data + f->shdrs[eh->e_shstrndx].sh_offset);
+    else
+        f->shstr = "";
+
+    if (f->is_obj) {
+        f->isecs = xcalloc(f->nisec, sizeof(InputSection));
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            Elf64_Shdr *sh = &f->shdrs[i];
+            is->file = f;
+            is->index = i;
+            is->name = sh->sh_name && f->shstr ? f->shstr + sh->sh_name : "";
+            is->flags = sh->sh_flags;
+            is->type = sh->sh_type;
+            is->size = sh->sh_size;
+            is->mem_size = sh->sh_size;
+            is->align = sh->sh_addralign ? sh->sh_addralign : 1;
+            is->entsize = sh->sh_entsize;
+            is->link = sh->sh_link;
+            is->info = sh->sh_info;
+            is->outsec = -1;
+            if (sh->sh_type == SHT_NOBITS) is->data = NULL;
+            else is->data = f->data + sh->sh_offset;
+            if (sh->sh_type == SHT_SYMTAB) {
+                f->syms = (Elf64_Sym *)is->data;
+                f->nsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
+                if (sh->sh_link < (uint32_t)f->nisec) {
+                    f->strtab = (const char *)(f->data + f->shdrs[sh->sh_link].sh_offset);
+                    f->strtab_size = f->shdrs[sh->sh_link].sh_size;
+                }
+            }
+            if (sh->sh_type != SHT_NULL && sh->sh_type != SHT_SYMTAB &&
+                sh->sh_type != SHT_STRTAB && sh->sh_type != SHT_RELA &&
+                sh->sh_type != SHT_REL && sh->sh_type != SHT_GROUP &&
+                (sh->sh_flags & SHF_ALLOC)) {
+                is->outsec = outsec_for_input(is->name, is->flags, is->type);
+            }
+        }
+        if (!f->syms && f->nisec > 0) {
+            /* object with no symbol table is effectively empty */
+        }
+        if (f->nsyms && !f->strtab) die("%s: symbol table without string table", f->path);
+        if (f->nsyms) {
+            f->symmap = xcalloc(f->nsyms, sizeof(Symbol *));
+            f->local_got = xmalloc(f->nsyms * sizeof(int));
+            f->local_plt = xmalloc(f->nsyms * sizeof(int));
+            for (size_t i = 0; i < f->nsyms; i++) {
+                f->local_got[i] = -1;
+                f->local_plt[i] = -1;
+            }
+        }
+    } else {
+        /* shared library: dynsym + dynstr */
+        for (int i = 0; i < f->nisec; i++) {
+            Elf64_Shdr *sh = &f->shdrs[i];
+            if (sh->sh_type == SHT_DYNSYM) {
+                f->dynsyms = (Elf64_Sym *)(f->data + sh->sh_offset);
+                f->ndynsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
+                if (sh->sh_link < (uint32_t)f->nisec)
+                    f->dynstr = (const char *)(f->data + f->shdrs[sh->sh_link].sh_offset);
+            }
+        }
+        for (int i = 0; i < f->nisec; i++) {
+            Elf64_Shdr *sh = &f->shdrs[i];
+            if (sh->sh_type == SHT_DYNAMIC && f->dynstr) {
+                Elf64_Dyn *d = (Elf64_Dyn *)(f->data + sh->sh_offset);
+                size_t n = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
+                for (size_t j = 0; j < n; j++) {
+                    if (d[j].d_tag == DT_SONAME)
+                        f->soname = f->dynstr + d[j].d_un.d_val;
+                    else if (d[j].d_tag == DT_NULL) break;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+InputFile *input_load_file(const char *path) {
+    uint8_t *data;
+    size_t size;
+    if (read_file(path, &data, &size) < 0)
+        die("cannot open %s: %s", path, strerror(errno));
+    InputFile *f = xcalloc(1, sizeof(InputFile));
+    f->path = xstrdup(path);
+    f->data = data;
+    f->size = size;
+    parse_elf_file(f);
+    return f;
+}
+
+InputFile *input_load_member(const uint8_t *data, size_t size, const char *name) {
+    InputFile *f = xcalloc(1, sizeof(InputFile));
+    f->path = xstrdup(name);
+    f->data = xmalloc(size);
+    memcpy(f->data, data, size);
+    f->size = size;
+    f->is_archive_member = 1;
+    parse_elf_file(f);
+    return f;
+}
+
+Archive *archive_load(const char *path) {
+    uint8_t *data;
+    size_t size;
+    if (read_file(path, &data, &size) < 0)
+        die("cannot open %s: %s", path, strerror(errno));
+    if (size < 8 || memcmp(data, "!<arch>\n", 8) != 0)
+        die("%s: not an archive", path);
+    Archive *ar = xcalloc(1, sizeof(Archive));
+    ar->path = xstrdup(path);
+    ar->data = data;
+    ar->size = size;
+    size_t off = 8;
+    const char *longnames = NULL;
+    size_t longnames_size = 0;
+    int cap = 0;
+    while (off + 60 <= size) {
+        const char *hdr = (const char *)(data + off);
+        char raw[17];
+        memcpy(raw, hdr, 16);
+        raw[16] = 0;
+        for (int i = 15; i >= 0 && raw[i] == ' '; i--) raw[i] = 0;
+        char szbuf[11];
+        memcpy(szbuf, hdr + 48, 10);
+        szbuf[10] = 0;
+        unsigned long long msz = strtoull(szbuf, NULL, 10);
+        off += 60;
+        if (off + msz > size) die("%s: truncated archive member", path);
+        if (strcmp(raw, "/") == 0 || strcmp(raw, "/SYM64/") == 0) {
+            /* symbol index: ignored */
+        } else if (strcmp(raw, "//") == 0) {
+            longnames = (const char *)(data + off);
+            longnames_size = msz;
+        } else {
+            char *mname;
+            if (raw[0] == '/' && raw[1] >= '0' && raw[1] <= '9') {
+                size_t loff = strtoull(raw + 1, NULL, 10);
+                const char *p = longnames + loff;
+                size_t n = 0;
+                while (loff + n < longnames_size && p[n] != '/' && p[n] != '\n') n++;
+                mname = xstrndup(p, n);
+            } else {
+                size_t n = strlen(raw);
+                if (n && raw[n - 1] == '/') n--;
+                mname = xstrndup(raw, n);
+            }
+            if (ar->nmembers == cap) {
+                cap = cap ? cap * 2 : 16;
+                ar->members = xrealloc(ar->members, cap * sizeof(ArchiveMember));
+            }
+            ArchiveMember *m = &ar->members[ar->nmembers++];
+            memset(m, 0, sizeof(*m));
+            m->name = mname;
+            m->data = data + off;
+            m->size = msz;
+        }
+        off += msz;
+        if (off & 1) off++;
+    }
+    return ar;
+}
+
+/* COMDAT group deduplication: discard later copies of a signature */
+void comdat_dedup(Link *l) {
+    static const char **names;
+    static size_t nb;
+    if (!names) { nb = 1 << 14; names = xcalloc(nb, sizeof(char *)); }
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->shdrs || f->comdat_done) continue;
+        f->comdat_done = 1;
+        for (int i = 0; i < f->nisec; i++) {
+            Elf64_Shdr *sh = &f->shdrs[i];
+            if (sh->sh_type != SHT_GROUP) continue;
+            const uint8_t *gd = f->data + sh->sh_offset;
+            if (sh->sh_size < 4) continue;
+            uint32_t flags;
+            memcpy(&flags, gd, 4);
+            if (!(flags & GRP_COMDAT)) continue;
+            if (sh->sh_info >= f->nsyms) continue;
+            Elf64_Sym *sig = &f->syms[sh->sh_info];
+            const char *sname = f->strtab + sig->st_name;
+            size_t idx = hash_bytes(sname, strlen(sname)) & (nb - 1);
+            int seen = 0;
+            while (names[idx]) {
+                if (strcmp(names[idx], sname) == 0) { seen = 1; break; }
+                idx = (idx + 1) & (nb - 1);
+            }
+            if (!seen) {
+                names[idx] = xstrdup(sname);
+            } else {
+                size_t members = (sh->sh_size - 4) / 4;
+                for (size_t m = 0; m < members; m++) {
+                    uint32_t midx;
+                    memcpy(&midx, gd + 4 + 4 * m, 4);
+                    if (midx < (uint32_t)f->nisec) f->isecs[midx].discarded = 1;
+                }
+            }
+        }
+    }
+}
