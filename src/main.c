@@ -99,7 +99,7 @@ static char *resolve_lib(Link *l, const char *spec) {
             dirs[ndirs++] = tok;
         }
     }
-    static char *defdirs[] = { "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib" };
+    static char *defdirs[] = { "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib" };
     for (size_t i = 0; i < ARRAY_SIZE(defdirs); i++) {
         if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
         dirs[ndirs++] = defdirs[i];
