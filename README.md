@@ -69,52 +69,67 @@ corpus under `bench/corpus/gen`; `bench/bench.py` runs the linkers.
 
 ## Benchmark snapshot
 
-tld on `beasted` (loadavg 3.76 during the run), medians over repeated runs,
-same CRT, libc, PIE flags and output check for every linker:
+tld on `beasted` (loadavg 3.25 during the run), medians over repeated runs,
+same CRT, libc, PIE flags and output check for every linker. The harness
+writes its outputs to `bench/out`, which is btrfs with `compress=zstd:3`:
 
 | corpus | tld | mold | lld | gold | bfd |
 |---|---:|---:|---:|---:|---:|
-| small | 5.09 ms | 8.17 ms | 20.23 ms | 14.33 ms | 27.47 ms |
-| medium (32 units) | 9.59 ms | 12.80 ms | 32.66 ms | 19.54 ms | 34.76 ms |
-| large (144 units) | 11.07 ms | 19.23 ms | 28.02 ms | 34.30 ms | 73.17 ms |
+| small | 4.15 ms | 10.00 ms | 31.59 ms | 13.43 ms | 19.01 ms |
+| medium (32 units) | 9.26 ms | 9.29 ms | 18.80 ms | 15.86 ms | 26.61 ms |
+| large (144 units) | 7.96 ms | 16.68 ms | 31.56 ms | 26.69 ms | 61.32 ms |
 
-tld is fastest on all three corpora. Shortest observed runs: 2.97 / 5.72 /
-7.97 ms. Minor page faults (median): tld 71 / 137 / 437, mold 211 / 208 / 211.
-The shared box shows large run-to-run variance from other lanes; earlier quiet
-windows measured 3.58 / 6.20 / 8.65 ms and 5.84 ms on a `/tmp` output path for
-the large corpus.
+tld is fastest on all three corpora. Shortest observed runs: 2.65 / 5.61 /
+7.17 ms. Minor page faults (median): tld 73 / 88 / 149, mold 207 / 209 / 212.
 
-### tld phase timings on the large corpus (min of 5 profiled runs)
+The same harness writing to a tmpfs output (`--outdir`, loadavg 2.98):
+
+| corpus | tld median | tld min | mold median |
+|---|---:|---:|---:|
+| small | 2.33 ms | 2.13 ms | 11.06 ms |
+| medium (32 units) | 4.06 ms | 2.85 ms | 11.02 ms |
+| large (144 units) | 6.69 ms | 5.73 ms | 19.00 ms |
+
+A quiet window earlier measured 5.44 ms median (4.56 ms min) for the large
+corpus on tmpfs at loadavg 1.2. On btrfs writing the ~1 MB output itself costs
+2-3 ms in the compressor, so the wall number there includes filesystem work
+the linker cannot avoid.
+
+### tld phase timings on the large corpus (min of 5 profiled runs, btrfs output)
 
 | phase | ms |
 |---|---:|
-| map (open + read all inputs into huge pages) | 1.03 |
-| parse (parallel) | 0.10 |
-| register symbols (parallel) | 1.57 |
-| resolve imports | 0.49 |
-| prescan relocations (parallel) | 0.16 |
-| prepare tables | 0.43 |
+| map (open + read all inputs into huge pages) | 0.89 |
+| parse (parallel) | 0.08 |
+| register symbols (parallel) | 1.18 |
+| resolve imports | 0.30 |
+| prescan relocations (parallel) | 0.15 |
+| prepare tables | 0.18 |
 | layout | 0.01 |
-| finalize tables | 0.32 |
-| copy input sections into the output mapping (parallel) | 1.21 |
-| relocate (parallel) | 0.23 |
-| write headers | 0.01 |
-| **internal total** | **6.09** |
+| finalize tables | 0.15 |
+| copy input sections (parallel, one pass per claimed output section) | 0.57 |
+| relocate (parallel) | 0.27 |
+| write (single buffered write on btrfs) | 1.93 |
+| **internal total** | **5.88** |
 
 ### 6 ms target
 
-Shahzain's bar is 6 ms or better on every corpus. Small and medium sit at the
-bar on quiet windows (2.79 ms and 5.98 ms medians in the preceding run), and the
-large corpus reaches 5.73 ms on its shortest observed run; the shared box's
-median for large still lands around 7-11 ms under load from other lanes. The
-linker work itself is about 6.1 ms on the large corpus: symbol storage and
-input buffers use 2 MB-aligned huge pages, inputs are read in one parallel
-pass, DSO imports are resolved through the shared library's own `.gnu.hash`,
-and the output is mapped `MAP_SHARED` so sections are copied straight into
-their final pages with no second write syscall. What remains above 6 ms is
-output-page faults on the btrfs output path plus scheduler noise and process
-start/exit. `bench/results/last.md` carries the full per-corpus table and phase
-timings.
+Shahzain's bar is 6 ms or better on every corpus. On tmpfs the large-corpus
+median is under the bar on quiet windows and the small and medium medians sit
+well below it; on btrfs the ~1 MB output's compressed write costs 2-3 ms, and
+running the same link to tmpfs puts the internal total at 3.6-4.5 ms. The
+shared box still adds scheduler noise from other lanes.
+
+The speed-3 pass cut the large-corpus internal total from 6.09 ms to 5.88 ms
+on btrfs (3.73 ms min on tmpfs): output sections are claimed as contiguous
+chunks and copied in one pass per claiming thread, the symbol table is sized
+from each object's global-symbol count (and probes a prefetched batch of
+slots), symbols are walked in arena order through a dense list instead of a
+random linked list, and on btrfs the output is written with one buffered
+`write()` instead of a `MAP_SHARED` mapping whose dirty pages cost more at
+exit. `MAP_POPULATE` on the output mapping was tried and dropped: it did not
+help btrfs (the writeback dominates) and measured slightly slower on tmpfs.
+`bench/results/last.md` carries the full per-corpus table and phase timings.
 
 A second table, `bench/results/mold-suite.md`, records tld versus mold on mold's own ELF test programs and SQLite, with every failing row recorded as a parity gap.
 
