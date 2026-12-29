@@ -29,8 +29,13 @@ COMDAT groups, common symbols, GNU ld script `GROUP`/`INPUT` expansion for `-lc`
 and the common x86-64 relocation types. Output supports GNU and SysV hash
 tables (`--hash-style`), `--build-id`, `-z relro`, `-E`/`--export-dynamic`,
 `-u`/`--require-defined`, `-t`, `-M`/`--Map`, `--stats`, response files
-(`@file`), `--help` and `--version`. The full mold parity checklist and the
-remaining gaps are in `docs/mold-parity.md`.
+(`@file`), `--help` and `--version`. LLVM LTO is supported through LLVM's gold plugin
+(`LLVMgold.so` or `liblto_plugin.so`), found automatically, with `-plugin PATH`,
+or via `TLD_LTO_PLUGIN`: full LTO compiles raw LLVM bitcode objects and the
+modern ELF `.llvm.lto` section format (`SHT_LLVM_LTO`) before linking. The
+plugin must be LLVM's; GCC LTO bytecode and ThinLTO indexes are not supported,
+and an IR input without a usable plugin fails with a diagnostic. The full mold
+parity checklist and the remaining gaps are in `docs/mold-parity.md`.
 
 ## Test
 

@@ -636,7 +636,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(a, "-m") == 0 && i + 1 < argc) {
             i++;
         } else if (strcmp(a, "-plugin") == 0 && i + 1 < argc) {
-            i++;
+            l->opt.lto_plugin = argv[++i];
+        } else if (strncmp(a, "-plugin=", 8) == 0) {
+            l->opt.lto_plugin = (char *)a + 8;
         } else if (strncmp(a, "-plugin-opt=", 11) == 0) {
             /* ignore */
         } else if (strncmp(a, "--hash-style=", 13) == 0) {
@@ -677,8 +679,44 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < nspecs; i++) {
         if (!mapitems[i].ok)
             die("cannot open %s: %s", mapitems[i].path, strerror(mapitems[i].err));
-        add_mapped_pending(l, &pl, mapitems[i].path, mapitems[i].data, mapitems[i].size, mapitems[i].whole);
     }
+    LtoItem *litems = xcalloc(nspecs ? nspecs : 1, sizeof(LtoItem));
+    for (size_t i = 0; i < nspecs; i++) {
+        litems[i].path = mapitems[i].path;
+        litems[i].data = mapitems[i].data;
+        litems[i].size = mapitems[i].size;
+    }
+    char **lto_extra = NULL;
+    size_t nlto_extra = 0;
+    lto_process(l, litems, nspecs, &lto_extra, &nlto_extra);
+    int lto_extra_done = 0;
+    for (size_t i = 0; i < nspecs; i++) {
+        if (litems[i].drop) continue;
+        if (litems[i].replacement) {
+            uint8_t *nd = NULL;
+            size_t nsz = 0;
+            if (map_raw(litems[i].replacement, &nd, &nsz) < 0)
+                die("cannot open LTO output %s: %s", litems[i].replacement,
+                    strerror(errno));
+            mapitems[i].path = litems[i].replacement;
+            mapitems[i].data = nd;
+            mapitems[i].size = nsz;
+        }
+        add_mapped_pending(l, &pl, mapitems[i].path, mapitems[i].data,
+                           mapitems[i].size, mapitems[i].whole);
+        if (litems[i].replacement && !lto_extra_done) {
+            lto_extra_done = 1;
+            for (size_t k = 0; k < nlto_extra; k++) {
+                uint8_t *nd = NULL;
+                size_t nsz = 0;
+                if (map_raw(lto_extra[k], &nd, &nsz) < 0)
+                    die("cannot open LTO output %s: %s", lto_extra[k],
+                        strerror(errno));
+                add_mapped_pending(l, &pl, lto_extra[k], nd, nsz, 0);
+            }
+        }
+    }
+    free(litems);
 
     prof_mark("map");
     pool_parallel(parse_pending_task, &pl, pl.n);
@@ -749,6 +787,7 @@ int main(int argc, char **argv) {
     prof_mark("relocate");
     build_id_finalize(l);
     link_write(l);
+    lto_cleanup();
     if (l->opt.print_map) print_link_map(l, stdout);
     if (l->opt.map_file) {
         FILE *mf = fopen(l->opt.map_file, "w");

@@ -88,6 +88,7 @@ typedef struct {
     int now;          /* DT_FLAGS_1 NOW */
     int allow_multiple_defs;
     int verbose;
+    const char *lto_plugin;
     char **libdirs;
     size_t nlibdirs;
 } Options;
@@ -445,6 +446,21 @@ void gc_sections(Link *l);
 void reloc_prescan(Link *l);
 void reloc_apply(Link *l);
 uint64_t sym_addr(Symbol *s);
+
+/* lto.c */
+typedef struct {
+    const char *path;
+    uint8_t *data;
+    size_t size;
+    int is_lto;
+    int drop;
+    char *replacement;
+} LtoItem;
+
+int lto_is_lto_data(const uint8_t *data, size_t size);
+void lto_process(Link *l, LtoItem *items, size_t nitems, char ***extra_paths,
+                 size_t *nextra);
+void lto_cleanup(void);
 
 /* main.c */
 void link_enable_dynamic(Link *l, int shared, int pie);

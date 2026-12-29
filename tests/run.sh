@@ -174,5 +174,43 @@ readelf -sW "$OUT/gc_entry" > "$OUT/check.out"
 grep -q gc_unused_func "$OUT/check.out"
 check entry_symbol_root 0 $?
 
+# 20. LTO through the LLVM gold plugin: raw bitcode and modern .llvm.lto object
+if command -v clang >/dev/null 2>&1; then
+    cat > "$OUT/lto_a.c" <<'CEOF'
+int lto_foo(int x) { return x * 6; }
+int lto_unused(void) { return 99; }
+CEOF
+    cat > "$OUT/lto_b.c" <<'CEOF'
+#include <stdio.h>
+int lto_foo(int);
+int main(void) { printf("lto %d\n", lto_foo(7)); return 0; }
+CEOF
+    cat > "$OUT/lto_reg.c" <<'CEOF'
+int lto_foo(int x) { return x * 10; }
+CEOF
+    clang -flto -c "$OUT/lto_a.c" -o "$OUT/lto_a.o"
+    clang -flto -c "$OUT/lto_b.c" -o "$OUT/lto_b.o"
+    "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/lto_raw" "${CRT_PIE[@]}" "$OUT/lto_b.o" "$OUT/lto_a.o" -lc "${CRT_PIE_END[@]}"
+    check lto_raw "$("$OUT/lto_raw")" "lto 42"
+    if readelf -sW "$OUT/lto_raw" | grep -q lto_unused; then
+        check lto_unused_eliminated 0 1
+    else
+        check lto_unused_eliminated 0 0
+    fi
+
+    clang -flto -ffat-lto-objects -c "$OUT/lto_a.c" -o "$OUT/lto_a_fat.o"
+    clang -flto -ffat-lto-objects -c "$OUT/lto_b.c" -o "$OUT/lto_b_fat.o"
+    readelf -SW "$OUT/lto_a_fat.o" > "$OUT/check.out"; grep -q '\.llvm\.lto' "$OUT/check.out"
+    check lto_modern_section 0 $?
+    "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/lto_modern" "${CRT_PIE[@]}" "$OUT/lto_b_fat.o" "$OUT/lto_a_fat.o" -lc "${CRT_PIE_END[@]}"
+    check lto_modern "$("$OUT/lto_modern")" "lto 42"
+
+    "$GCC" -c -fPIC "$OUT/lto_reg.c" -o "$OUT/lto_reg.o"
+    "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/lto_reg" "${CRT_PIE[@]}" "$OUT/lto_b.o" "$OUT/lto_a.o" "$OUT/lto_reg.o" -lc "${CRT_PIE_END[@]}"
+    check lto_regular_wins "$("$OUT/lto_reg")" "lto 70"
+else
+    echo "skip lto (clang not installed)"
+fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

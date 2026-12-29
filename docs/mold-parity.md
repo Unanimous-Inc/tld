@@ -65,7 +65,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Section shuffling / reordering | `--shuffle-sections[=SEED]`, `--reverse-sections`, `--sort-section`, `--sort-common` | [ ] | |
 | Emit relocations | `--emit-relocs`, `-q` | [ ] | |
 | Zero-to-bss | `--zero-to-bss` | [ ] | |
-| LTO (LLVM plugin, modern LTO) | plugin interface | [ ] | |
+| LTO (LLVM plugin, modern LTO) | plugin interface | [x] | LLVM gold plugin (`LLVMgold.so` / `liblto_plugin.so`) loaded via `-plugin`, `TLD_LTO_PLUGIN`, or search; full LTO from raw LLVM bitcode and ELF `.llvm.lto` (`SHT_LLVM_LTO`) sections; GCC LTO bytecode and ThinLTO index not supported |
 | Relocation relaxation | `--relax` / `--no-relax` | [ ] | GOTPCRELX left unrelaxed |
 | Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
 | Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [ ] | |
