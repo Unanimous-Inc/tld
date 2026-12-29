@@ -800,6 +800,7 @@ int main(int argc, char **argv) {
     prof_mark("prescan");
 
     layout_size_inputs(l);
+    tls_pre_layout(l);
     l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0) ||
                      l->opt.static_pie;
     if (l->has_dynamic) dyn_prepare(l);
@@ -810,6 +811,7 @@ int main(int argc, char **argv) {
     layout_sections(l);
     prof_mark("layout");
     sym_finalize_addrs(l);
+    tls_prepare(l);
     symtab_finalize(l);
     dyn_finalize(l);
     prof_mark("finalize");

@@ -237,6 +237,25 @@ grep -q gc_unused_func "$OUT/check.out"
 check entry_symbol_root 0 $?
 # 20. mold-compatible linker swap: -run, -B wrapper dir, LD=, CMake
 bash tests/driver.sh
+# 21. TLS: local-exec, initial-exec, relocations and shared-library IE
+"$GCC" -c -fPIE -O2 tests/progs/tls_data.c -o "$OUT/tls_data.o"
+"$GCC" -c -fPIE -O2 -ftls-model=initial-exec tests/progs/tls_main.c -o "$OUT/tls_ie.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/tls_ie" "${CRT_PIE[@]}" "$OUT/tls_data.o" "$OUT/tls_ie.o" -lc "${CRT_PIE_END[@]}"
+check tls_initial_exec "$("$OUT/tls_ie")" "$(printf '11 22 0 33 34\n5 7 9 11 12')"
+readelf -lW "$OUT/tls_ie" > "$OUT/check.out"; grep -q '^  TLS' "$OUT/check.out"
+check tls_phdr 0 $?
+"$GCC" -c -fPIE -O2 -ftls-model=local-exec tests/progs/tls_main.c -o "$OUT/tls_le.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/tls_le" "${CRT_PIE[@]}" "$OUT/tls_data.o" "$OUT/tls_le.o" -lc "${CRT_PIE_END[@]}"
+check tls_local_exec "$("$OUT/tls_le")" "$(printf '11 22 0 33 34\n5 7 9 11 12')"
+"$GCC" -c tests/progs/tls_relocs.s -o "$OUT/tls_relocs.o"
+"$GCC" -c -fPIE -O2 -ftls-model=initial-exec tests/progs/tls_relocs_main.c -o "$OUT/tls_relocs_main.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/tls_rel" "${CRT_PIE[@]}" "$OUT/tls_relocs.o" "$OUT/tls_relocs_main.o" -lc "${CRT_PIE_END[@]}"
+check tls_relocations "$("$OUT/tls_rel")" "tls relocs ok"
+"$GCC" -c -fPIC -O2 -ftls-model=initial-exec tests/progs/tls_shared.c -o "$OUT/tls_shared.o"
+"$TLD" -shared -soname libtls_test.so -o "$OUT/libtls_test.so" "$OUT/tls_shared.o"
+"$GCC" -c -fPIE -O2 tests/progs/tls_shared_main.c -o "$OUT/tls_shared_main.o"
+"$TLD" -pie --dynamic-linker "$DL" -L "$OUT" -o "$OUT/tls_shared" "${CRT_PIE[@]}" "$OUT/tls_shared_main.o" -ltls_test -lc "${CRT_PIE_END[@]}"
+check tls_shared "$(LD_LIBRARY_PATH="$OUT" "$OUT/tls_shared")" "100 10"
 
 # 20. LTO through the LLVM gold plugin: raw bitcode and modern .llvm.lto object
 if command -v clang >/dev/null 2>&1; then

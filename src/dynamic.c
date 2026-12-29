@@ -241,7 +241,7 @@ void dyn_finalize(Link *l) {
             } else if (s->is_copy || s->state == 4) {
                 es.st_info = ELF64_ST_INFO(STB_GLOBAL, s->type ? s->type : STT_OBJECT);
                 es.st_shndx = (uint16_t)os[OS_BSS].shndx;
-                es.st_value = s->final_addr;
+                es.st_value = tls_sym_st_value(l, s);
                 es.st_size = s->dso_size ? s->dso_size : s->sym_size;
             } else {
                 es.st_info = ELF64_ST_INFO(s->binding ? s->binding : STB_GLOBAL,
@@ -249,7 +249,7 @@ void dyn_finalize(Link *l) {
                 es.st_shndx = (s->final_sec >= 0 && os[s->final_sec].shndx > 0)
                                 ? (uint16_t)os[s->final_sec].shndx
                                 : SHN_ABS;
-                es.st_value = s->final_addr;
+                es.st_value = tls_sym_st_value(l, s);
                 es.st_size = s->sym_size;
             }
             es.st_other = s->visibility;
@@ -330,11 +330,13 @@ fill_tables:
             if (s->got_idx < 0) continue;
             if (s->state == 2) continue; /* loader fills GLOB_DAT */
             uint64_t v = s->final_addr;
+            tls_got_value_symbol(l, s, &v);
             buf_put(&os[OS_GOT].gen, (size_t)s->got_idx * 8, &v, 8);
         }
         for (size_t i = 0; i < l->nlocal_got_refs; i++) {
             LocalGotRef *r = &l->local_got_refs[i];
             uint64_t v = local_sym_addr(r->f, r->symidx);
+            tls_got_value_local(l, r->f, r->symidx, &v);
             buf_put(&os[OS_GOT].gen, (size_t)r->slot * 8, &v, 8);
         }
     }

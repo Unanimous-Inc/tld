@@ -53,7 +53,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `.hash` (SysV) | `--hash-style=sysv` | [x] | |
 | `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [x] | gnu default, sysv, both, none |
 | Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [ ] | mold version-script test fails |
-| TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [ ] | sections mapped; mold tls-ie fails on reloc type 22 |
+| TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [x] | `.tdata`/`.tbss` mapped into `PT_TLS`; `TPOFF32/64`, `GOTTPOFF`, `DTPMOD64`, `DTPOFF32/64`; static IE and LE models |
 | IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [ ] | |
 | Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | fast digest note emitted; md5/sha1/sha256/uuid select digest width (not byte-identical to those algorithms) |
 | Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [ ] | |
