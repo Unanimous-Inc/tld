@@ -166,7 +166,10 @@ void dyn_prepare(Link *l) {
     os[OS_DYNAMIC].size = count_dynamic_entries(l) * 16;
     os[OS_GOT].size = l->ngot * 8;
     os[OS_GOT_PLT].size = l->nplt ? (3 + l->nplt) * 8 : 0;
-    os[OS_PLT].size = l->nplt ? (1 + l->nplt) * 16 : 0;
+    if (l->machine == EM_AARCH64)
+        aarch64_dyn_prepare(l);
+    else
+        os[OS_PLT].size = l->nplt ? (1 + l->nplt) * 16 : 0;
 }
 
 static void dyn_emit(Buf *b, uint64_t tag, uint64_t val) {
@@ -199,10 +202,11 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n) {
     for (size_t i = 0; i < n; i++) {
         DynReloc *d = &arr[i];
         uint64_t target = dynrel_target(l, d);
-        uint32_t symidx = (d->type == R_X86_64_RELATIVE) ? 0
+        uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
+        uint32_t symidx = (d->type == rel_type) ? 0
                           : (d->sym && d->sym->dynsym_idx > 0 ? (uint32_t)d->sym->dynsym_idx : 0);
         uint64_t addend = d->addend;
-        if (d->type == R_X86_64_RELATIVE) {
+        if (d->type == rel_type) {
             uint64_t S = 0;
             if (d->sym) S = d->sym->final_addr;
             if (d->is_local) {
@@ -347,7 +351,9 @@ fill_tables:
             buf_put(&os[OS_GOT].gen, (size_t)r->slot * 8, &v, 8);
         }
     }
-    if (os[OS_GOT_PLT].size) {
+    if (l->machine == EM_AARCH64) {
+        aarch64_finalize_plt(l);
+    } else if (os[OS_GOT_PLT].size) {
         Buf b = {0};
         buf_zero(&b, os[OS_GOT_PLT].size);
         uint64_t dyn_addr = os[OS_DYNAMIC].vaddr;
@@ -359,7 +365,7 @@ fill_tables:
         }
         os[OS_GOT_PLT].gen = b;
     }
-    if (os[OS_PLT].size) {
+    if (l->machine != EM_AARCH64 && os[OS_PLT].size) {
         Buf b = {0};
         buf_zero(&b, os[OS_PLT].size);
         uint64_t plt = os[OS_PLT].vaddr;

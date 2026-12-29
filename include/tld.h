@@ -103,6 +103,7 @@ typedef struct {
     const char *lto_plugin;
     const char *version_script;
     int undefined_version;
+    int machine;      /* ELF e_machine target (0 = detect from inputs) */
     char **libdirs;
     size_t nlibdirs;
 } Options;
@@ -418,6 +419,7 @@ typedef struct Link {
     size_t cap_dep_files;
 
     int exited;
+    int machine;      /* ELF e_machine of this link */
 } Link;
 
 extern Link *L;
@@ -518,6 +520,13 @@ void layout_binary(Link *l);
 /* depfile.c */
 void dep_add_file(Link *l, const char *path);
 void write_dependency_file(Link *l);
+
+/* aarch64.c */
+void aarch64_prescan(Link *l);
+void aarch64_apply(Link *l);
+void aarch64_dyn_prepare(Link *l);
+void aarch64_finalize_plt(Link *l);
+uint64_t aarch64_plt_entry_addr(Link *l, int plt_idx);
 
 /* main.c */
 void link_enable_dynamic(Link *l, int shared, int pie);

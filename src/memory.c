@@ -126,7 +126,7 @@ void link_build_image(Link *l) {
     eh.e_ident[EI_VERSION] = EV_CURRENT;
     eh.e_ident[EI_OSABI] = ELFOSABI_GNU;
     eh.e_type = (uint16_t)l->output_type;
-    eh.e_machine = EM_X86_64;
+    eh.e_machine = (uint16_t)l->machine;
     eh.e_version = EV_CURRENT;
     eh.e_entry = l->entry_addr;
     eh.e_phoff = sizeof(Elf64_Ehdr);
@@ -198,6 +198,11 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
         parse_elf_file(f);
         if (!f->is_obj)
             die("%s: tld_link_memory accepts relocatable ET_REL objects only", f->path);
+        if (!l->machine) l->machine = f->ehdr->e_machine;
+        else if (f->ehdr->e_machine != (uint16_t)l->machine)
+            die("%s: ELF machine %u does not match %d", f->path, f->ehdr->e_machine, l->machine);
+        if (l->machine != EM_X86_64 && l->machine != EM_AARCH64)
+            die("unsupported ELF machine %d", l->machine);
         files[i] = f;
         total_syms += f->nsyms;
     }

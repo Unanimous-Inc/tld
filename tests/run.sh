@@ -5,6 +5,7 @@ TLD="$PWD/tld"
 OUT="tests/out"
 rm -rf "$OUT"; mkdir -p "$OUT"
 GCC=$(command -v gcc)
+CLANG=$(command -v clang || true)
 GCCDIR=$("$GCC" -print-file-name=crtbeginS.o | xargs dirname)
 GCCDIR_NP=$("$GCC" -print-file-name=crtbegin.o | xargs dirname)
 crt_path() {
@@ -27,6 +28,12 @@ check() {
     local name="$1" want="$2" got="$3"
     if [[ "$got" == "$want" ]]; then echo "ok   $name"; pass=$((pass+1));
     else echo "FAIL $name: want [$want] got [$got]"; fail=$((fail+1)); fi
+}
+runcheck() {
+    local name="$1"; shift
+    local out
+    if out=$("$@" 2>&1); then echo "ok   $name"; pass=$((pass+1));
+    else echo "FAIL $name: $out"; fail=$((fail+1)); fi
 }
 
 # 1. freestanding static executable
@@ -623,6 +630,72 @@ check icf_data_folded 0 $?
 "$TLD" -pie --icf=all --no-icf --dynamic-linker "$DL" -o "$OUT/icf_data_no" "${CRT_PIE[@]}" "$OUT/icf_data.o" -lc "${CRT_PIE_END[@]}"
 [[ "$(symval "$OUT/icf_data_no" arr1)" != "$(symval "$OUT/icf_data_no" arr2)" ]]
 check icf_no_icf 0 $?
+
+
+
+
+
+
+# 30. AArch64 static executable: machine, adrp/add, adr, bl/b, GOT, ABS64
+if [[ -z "$CLANG" ]]; then
+    echo "FAIL aarch64_static: clang is required to assemble the aarch64 fixtures"
+    fail=$((fail+1))
+else
+    "$CLANG" --target=aarch64-linux-gnu -c tests/progs/a64_static.s -o "$OUT/a64_static.o"
+    "$TLD" -m aarch64elf -no-pie -o "$OUT/a64_static" "$OUT/a64_static.o"
+    runcheck aarch64_static python3 tests/check_aarch64.py static "$OUT/a64_static"
+
+    # 31. AArch64 PIE against a shared library: PLT0/stubs, .got/.got.plt, dynamic relocations
+    "$CLANG" --target=aarch64-linux-gnu -c tests/progs/a64_lib.s -o "$OUT/a64_lib.o"
+    "$CLANG" --target=aarch64-linux-gnu -c tests/progs/a64_pie.s -o "$OUT/a64_pie.o"
+    "$TLD" -m aarch64linux -shared -soname liba64ext.so -o "$OUT/liba64ext.so" "$OUT/a64_lib.o"
+    "$TLD" -m aarch64linux -pie --dynamic-linker /lib/ld-linux-aarch64.so.1 -o "$OUT/a64_pie" "$OUT/a64_pie.o" "$OUT/liba64ext.so"
+    runcheck aarch64_pie python3 tests/check_aarch64.py pie "$OUT/a64_pie"
+
+    # 32. AArch64 out-of-range relocation checks
+    cat > "$OUT/a64_bad_adrp.s" <<'AEOF'
+.text
+.globl _start
+_start:
+    adrp x0, far
+    ret
+.bss
+.space 0x100000000
+.globl far
+far:
+    .skip 8
+AEOF
+    "$CLANG" --target=aarch64-linux-gnu -c "$OUT/a64_bad_adrp.s" -o "$OUT/a64_bad_adrp.o"
+    if "$TLD" -m aarch64linux -no-pie -o "$OUT/a64_bad_adrp" "$OUT/a64_bad_adrp.o" 2>"$OUT/a64_bad_adrp.err"; then
+        check aarch64_range_adrp 1 0
+    else
+        if grep -q "out of range" "$OUT/a64_bad_adrp.err"; then check aarch64_range_adrp 1 1; else check aarch64_range_adrp 1 0; fi
+    fi
+    cat > "$OUT/a64_bad_call.s" <<'AEOF'
+.text
+.globl _start
+_start:
+    bl far2
+    ret
+.bss
+.space 0x8000000
+.globl far2
+far2:
+    .skip 8
+AEOF
+    "$CLANG" --target=aarch64-linux-gnu -c "$OUT/a64_bad_call.s" -o "$OUT/a64_bad_call.o"
+    if "$TLD" -m aarch64linux -no-pie -o "$OUT/a64_bad_call" "$OUT/a64_bad_call.o" 2>"$OUT/a64_bad_call.err"; then
+        check aarch64_range_call 1 0
+    else
+        if grep -q "out of range" "$OUT/a64_bad_call.err"; then check aarch64_range_call 1 1; else check aarch64_range_call 1 0; fi
+    fi
+fi
+
+# 33. Target machine mismatch is rejected
+if "$TLD" -m aarch64linux -no-pie -o "$OUT/mismatch" "$OUT/start.o" 2>"$OUT/mismatch.err"; then
+    check aarch64_machine_mismatch 1 0
+else
+    check aarch64_machine_mismatch 1 1
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

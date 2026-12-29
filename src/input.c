@@ -71,8 +71,8 @@ int parse_elf_file(InputFile *f) {
         die("%s: only 64-bit ELF is supported", f->path);
     if (eh->e_ident[EI_DATA] != ELFDATA2LSB)
         die("%s: only little-endian ELF is supported", f->path);
-    if (eh->e_machine != EM_X86_64)
-        die("%s: only x86-64 is supported", f->path);
+    if (eh->e_machine != EM_X86_64 && eh->e_machine != EM_AARCH64)
+        die("%s: unsupported ELF machine %u", f->path, eh->e_machine);
     f->ehdr = (Elf64_Ehdr *)eh;
 
     if (eh->e_type == ET_REL) f->is_obj = 1;
