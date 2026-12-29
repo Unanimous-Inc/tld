@@ -1,0 +1,255 @@
+#include "tld.h"
+
+static void add_insec(OutSection *os, InputSection *is) {
+    if (os->nins == os->capins) {
+        os->capins = os->capins ? os->capins * 2 : 16;
+        os->ins = xrealloc(os->ins, os->capins * sizeof(InputSection *));
+    }
+    os->ins[os->nins++] = is;
+}
+
+void outsec_init(Link *l) {
+    OutSection *os = l->os;
+    memset(os, 0, sizeof(l->os));
+    struct { int id; const char *name; uint32_t type; uint64_t flags; uint64_t align; uint64_t entsize; } defs[] = {
+        { OS_INTERP,          ".interp",             SHT_PROGBITS,    SHF_ALLOC,                       1,  0 },
+        { OS_NOTE_BUILDID,    ".note.gnu.build-id",  SHT_NOTE,        SHF_ALLOC,                       4,  0 },
+        { OS_NOTE_PROPERTY,   ".note.gnu.property",  SHT_NOTE,        SHF_ALLOC,                       8,  0 },
+        { OS_HASH,            ".hash",               SHT_HASH,        SHF_ALLOC,                       4,  4 },
+        { OS_DYNSYM,          ".dynsym",             SHT_DYNSYM,      SHF_ALLOC,                       8,  24 },
+        { OS_DYNSTR,          ".dynstr",             SHT_STRTAB,      SHF_ALLOC,                       1,  0 },
+        { OS_RELA_DYN,        ".rela.dyn",           SHT_RELA,        SHF_ALLOC,                       8,  24 },
+        { OS_RELA_PLT,        ".rela.plt",           SHT_RELA,        SHF_ALLOC,                       8,  24 },
+        { OS_INIT,            ".init",               SHT_PROGBITS,    SHF_ALLOC | SHF_EXECINSTR,       4,  0 },
+        { OS_PLT,             ".plt",                SHT_PROGBITS,    SHF_ALLOC | SHF_EXECINSTR,       16, 16 },
+        { OS_TEXT,            ".text",               SHT_PROGBITS,    SHF_ALLOC | SHF_EXECINSTR,       16, 0 },
+        { OS_FINI,            ".fini",               SHT_PROGBITS,    SHF_ALLOC | SHF_EXECINSTR,       4,  0 },
+        { OS_RODATA,          ".rodata",             SHT_PROGBITS,    SHF_ALLOC,                       16, 0 },
+        { OS_EH_FRAME_HDR,    ".eh_frame_hdr",       SHT_PROGBITS,    SHF_ALLOC,                       4,  0 },
+        { OS_EH_FRAME,        ".eh_frame",           SHT_PROGBITS,    SHF_ALLOC,                       8,  0 },
+        { OS_DATA_REL_RO,     ".data.rel.ro",        SHT_PROGBITS,    SHF_ALLOC | SHF_WRITE,           8,  0 },
+        { OS_PREINIT_ARRAY,   ".preinit_array",      SHT_PREINIT_ARRAY, SHF_ALLOC | SHF_WRITE,         8,  8 },
+        { OS_INIT_ARRAY,      ".init_array",         SHT_INIT_ARRAY,  SHF_ALLOC | SHF_WRITE,           8,  8 },
+        { OS_FINI_ARRAY,      ".fini_array",         SHT_FINI_ARRAY,  SHF_ALLOC | SHF_WRITE,           8,  8 },
+        { OS_TDATA,           ".tdata",              SHT_PROGBITS,    SHF_ALLOC | SHF_WRITE | SHF_TLS, 8,  0 },
+        { OS_TBSS,            ".tbss",               SHT_NOBITS,      SHF_ALLOC | SHF_WRITE | SHF_TLS, 8,  0 },
+        { OS_DYNAMIC,         ".dynamic",            SHT_DYNAMIC,     SHF_ALLOC | SHF_WRITE,           8,  16 },
+        { OS_GOT,             ".got",                SHT_PROGBITS,    SHF_ALLOC | SHF_WRITE,           8,  8 },
+        { OS_GOT_PLT,         ".got.plt",            SHT_PROGBITS,    SHF_ALLOC | SHF_WRITE,           8,  8 },
+        { OS_DATA,            ".data",               SHT_PROGBITS,    SHF_ALLOC | SHF_WRITE,           16, 0 },
+        { OS_BSS,             ".bss",                SHT_NOBITS,      SHF_ALLOC | SHF_WRITE,           16, 0 },
+        { OS_COMMENT,         ".comment",            SHT_PROGBITS,    0,                               1,  0 },
+        { OS_SYMTAB,          ".symtab",             SHT_SYMTAB,      0,                               8,  24 },
+        { OS_STRTAB,          ".strtab",             SHT_STRTAB,      0,                               1,  0 },
+        { OS_SHSTRTAB,        ".shstrtab",           SHT_STRTAB,      0,                               1,  0 },
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(defs); i++) {
+        OutSection *o = &os[defs[i].id];
+        o->name = defs[i].name;
+        o->type = defs[i].type;
+        o->flags = defs[i].flags;
+        o->align = defs[i].align;
+        o->entsize = defs[i].entsize;
+        o->shndx = -1;
+        o->is_input = 1;
+    }
+    int generated[] = { OS_INTERP, OS_HASH, OS_DYNSYM, OS_DYNSTR, OS_RELA_DYN,
+                        OS_RELA_PLT, OS_PLT, OS_EH_FRAME_HDR, OS_DYNAMIC,
+                        OS_GOT, OS_GOT_PLT, OS_SYMTAB, OS_STRTAB, OS_SHSTRTAB };
+    for (size_t i = 0; i < ARRAY_SIZE(generated); i++) os[generated[i]].is_input = 0;
+}
+
+static void size_inputs(Link *l) {
+    OutSection *os = l->os;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs) continue;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (is->discarded || is->outsec < 0) continue;
+            if (is->outsec == OS_COMMENT || is->outsec == OS_SYMTAB) continue;
+            add_insec(&os[is->outsec], is);
+        }
+    }
+    for (int id = 0; id < OS_COUNT; id++) {
+        OutSection *o = &os[id];
+        if (!o->is_input) continue;
+        uint64_t off = 0;
+        if (id == OS_BSS) off = l->bss_used;
+        for (size_t i = 0; i < o->nins; i++) {
+            InputSection *is = o->ins[i];
+            uint64_t align = is->align ? is->align : 1;
+            if (align > PAGE_SIZE) align = PAGE_SIZE;
+            uint64_t n = is->size;
+            if (id == OS_EH_FRAME && n >= 4 && is->data &&
+                is->data[n - 4] == 0 && is->data[n - 3] == 0 &&
+                is->data[n - 2] == 0 && is->data[n - 1] == 0) {
+                n -= 4;
+            }
+            is->copy_size = n;
+            off = ALIGN_UP(off, align);
+            is->out_off = off;
+            off += n;
+        }
+        o->size = off;
+        o->present = o->nins > 0;
+        if (o->nins > 0) {
+            for (size_t i = 0; i < o->nins; i++)
+                if (o->ins[i]->align > o->align) o->align = o->ins[i]->align;
+        }
+    }
+    /* .eh_frame gets a trailing zero terminator */
+    if (os[OS_EH_FRAME].present) os[OS_EH_FRAME].size = os[OS_EH_FRAME].size + 4;
+}
+
+static void finalize_present(Link *l) {
+    OutSection *os = l->os;
+    for (int id = 0; id < OS_COUNT; id++) {
+        if (os[id].size > 0 || os[id].nins > 0 || os[id].gen.len > 0) os[id].present = 1;
+    }
+    if (l->has_dynamic && l->opt.dynamic_linker && !l->opt.shared) {
+        Buf b = {0};
+        buf_append_str(&b, l->opt.dynamic_linker);
+        buf_append_u8(&b, 0);
+        os[OS_INTERP].gen = b;
+        os[OS_INTERP].size = b.len;
+        os[OS_INTERP].present = 1;
+    }
+}
+
+static int is_nobits(int id) {
+    return id == OS_BSS || id == OS_TBSS;
+}
+
+void layout_sections(Link *l) {
+    OutSection *os = l->os;
+    if (l->ngot) { os[OS_GOT].size = l->ngot * 8; os[OS_GOT].present = 1; }
+    finalize_present(l);
+
+    if (l->opt.shared || l->opt.pie) l->output_type = ET_DYN;
+    else l->output_type = ET_EXEC;
+    l->base_addr = (l->output_type == ET_EXEC) ? 0x400000 : 0;
+
+    /* how many program headers */
+    int nph = 4;                              /* PHDR + LOAD R, RX, RW */
+    int has_interp = os[OS_INTERP].present;
+    int has_dyn = l->has_dynamic;
+    int has_eh_hdr = os[OS_EH_FRAME_HDR].present;
+    int has_tls = os[OS_TDATA].present || os[OS_TBSS].present;
+    if (has_interp) nph++;
+    if (has_dyn) nph++;
+    if (has_eh_hdr) nph++;
+    if (has_tls) nph++;
+    nph++;                                    /* PT_GNU_STACK */
+    l->nphdr = nph;
+    l->phdr_size = (uint64_t)sizeof(Elf64_Phdr);
+    l->ehdr_size = sizeof(Elf64_Ehdr);
+
+    static const int seg_order[3][32] = {
+        { OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PROPERTY, OS_HASH, OS_DYNSYM,
+          OS_DYNSTR, OS_RELA_DYN, OS_RELA_PLT, OS_RODATA, OS_EH_FRAME_HDR, OS_EH_FRAME, -1 },
+        { OS_INIT, OS_PLT, OS_TEXT, OS_FINI, -1 },
+        { OS_DATA_REL_RO, OS_PREINIT_ARRAY, OS_INIT_ARRAY, OS_FINI_ARRAY,
+          OS_DYNAMIC, OS_GOT, OS_GOT_PLT, OS_DATA, OS_BSS, OS_TDATA, OS_TBSS, -1 }
+    };
+    static const uint64_t seg_flags[3] = { PF_R, PF_R | PF_X, PF_R | PF_W };
+
+    uint64_t hdr_end = ALIGN_UP(l->ehdr_size + (uint64_t)l->nphdr * l->phdr_size, 8);
+
+    uint64_t off = 0;
+    for (int s = 0; s < 3; s++) {
+        if (s > 0) off = ALIGN_UP(off, PAGE_SIZE);
+        l->seg_off[s] = off;
+        l->seg_vaddr[s] = l->base_addr + off;
+        l->seg_flags[s] = seg_flags[s];
+        if (s == 0) off = hdr_end;
+        uint64_t file_end = off;
+        uint64_t mem_end = off;
+        for (int k = 0; seg_order[s][k] >= 0; k++) {
+            int id = seg_order[s][k];
+            OutSection *o = &os[id];
+            if (!o->present) continue;
+            uint64_t align = o->align ? o->align : 1;
+            if (align > PAGE_SIZE) align = PAGE_SIZE;
+            off = ALIGN_UP(off, align);
+            o->offset = off;
+            o->vaddr = l->base_addr + off;
+            if (is_nobits(id)) {
+                off += o->size;
+                mem_end = off;
+            } else {
+                off += o->size;
+                file_end = off;
+                mem_end = off;
+            }
+        }
+        l->seg_filesz[s] = file_end - l->seg_off[s];
+        l->seg_memsz[s] = mem_end - l->seg_off[s];
+        off = mem_end;
+    }
+    l->nsegs = 3;
+    /* page-aligned end of RW memsz for convenience */
+    uint64_t file_end = ALIGN_UP(l->seg_off[2] + l->seg_filesz[2], 8);
+
+    /* Build shstrtab and assign shndx for present sections. */
+    os[OS_SHSTRTAB].present = 1;
+    Buf shstr = {0};
+    buf_append_u8(&shstr, 0);
+    int shndx = 1;
+    for (int id = 0; id < OS_COUNT; id++) {
+        OutSection *o = &os[id];
+        if (!o->present) continue;
+        if (id == OS_COMMENT) continue;
+        o->name_off = (uint32_t)shstr.len;
+        buf_append_str(&shstr, o->name);
+        buf_append_u8(&shstr, 0);
+        o->shndx = shndx++;
+    }
+    os[OS_SHSTRTAB].gen = shstr;
+    os[OS_SHSTRTAB].size = shstr.len;
+    /* non-alloc sections placed after segments */
+    uint64_t noff = file_end;
+    int nonalloc_ids[] = { OS_SYMTAB, OS_STRTAB, OS_SHSTRTAB };
+    for (size_t i = 0; i < ARRAY_SIZE(nonalloc_ids); i++) {
+        int id = nonalloc_ids[i];
+        OutSection *o = &os[id];
+        if (!o->present) continue;
+        noff = ALIGN_UP(noff, o->align ? o->align : 1);
+        o->offset = noff;
+        o->vaddr = 0;
+        noff += o->size;
+    }
+    l->shoff = ALIGN_UP(noff, 8);
+    l->shnum = (uint64_t)shndx; /* includes null section */
+    l->file_size = l->shoff + l->shnum * sizeof(Elf64_Shdr);
+}
+
+void layout_size_inputs(Link *l) { size_inputs(l); }
+
+void build_outbuf(Link *l) {
+    l->outbuf = mmap(NULL, l->file_size ? l->file_size : 1, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (l->outbuf == MAP_FAILED) die("cannot allocate output buffer: %s", strerror(errno));
+    l->outbuf_size = l->file_size;
+
+    OutSection *os = l->os;
+    /* copy input-backed sections */
+    for (int id = 0; id < OS_COUNT; id++) {
+        OutSection *o = &os[id];
+        if (!o->present || !o->nins) continue;
+        if (is_nobits(id)) continue;
+        uint8_t *dst = l->outbuf + o->offset;
+        for (size_t i = 0; i < o->nins; i++) {
+            InputSection *is = o->ins[i];
+            if (is->type == SHT_NOBITS || !is->data) continue;
+            memcpy(dst + is->out_off, is->data, is->copy_size);
+        }
+    }
+    /* copy generated buffers */
+    for (int id = 0; id < OS_COUNT; id++) {
+        OutSection *o = &os[id];
+        if (!o->present || !o->gen.len) continue;
+        if (o->gen.len > o->size) die("internal: generated section %s larger than size", o->name);
+        memcpy(l->outbuf + o->offset, o->gen.p, o->gen.len);
+    }
+}

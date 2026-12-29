@@ -1,0 +1,7 @@
+*.o
+tld
+build/
+bench/out/
+bench/corpus/gen/
+tests/out/
+.capy-managed.json

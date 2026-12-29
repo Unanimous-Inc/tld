@@ -1,0 +1,300 @@
+#include "tld.h"
+
+static uint32_t elf_hash(const char *s) {
+    uint32_t h = 0, g;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h = (h << 4) + *p;
+        g = h & 0xf0000000;
+        if (g) h ^= g >> 24;
+        h &= ~g;
+    }
+    return h;
+}
+
+static size_t count_dynamic_entries(Link *l) {
+    size_t n = 0;
+    n += l->nneeded;
+    n += 4; /* HASH, STRTAB, SYMTAB, STRSZ */
+    n += 1; /* SYMENT */
+    if (l->ndynrels) n += 3; /* RELA, RELASZ, RELAENT */
+    if (l->npltrels) n += 4; /* PLTGOT, PLTRELSZ, PLTREL, JMPREL */
+    if (l->os[OS_INIT].present) n += 1;
+    if (l->os[OS_FINI].present) n += 1;
+    if (l->os[OS_INIT_ARRAY].present) n += 2;
+    if (l->os[OS_FINI_ARRAY].present) n += 2;
+    if (l->os[OS_PREINIT_ARRAY].present) n += 2;
+    if (l->opt.pie || l->opt.shared) n += 1; /* FLAGS_1 */
+    if (l->opt.now) n += 1; /* FLAGS */
+    n += 1; /* NULL */
+    return n;
+}
+
+void dyn_prepare(Link *l) {
+    OutSection *os = l->os;
+    size_t n = l->ndynsyms;
+    l->needed_off = xcalloc(l->nneeded ? l->nneeded : 1, sizeof(uint64_t));
+
+    Buf str = {0};
+    buf_append_u8(&str, 0);
+    for (size_t i = 0; i < l->nneeded; i++) {
+        l->needed_off[i] = str.len;
+        buf_append_str(&str, l->needed[i]);
+        buf_append_u8(&str, 0);
+    }
+    for (size_t i = 0; i < l->ndynsyms; i++) {
+        Symbol *s = l->dynsyms[i];
+        s->dynsym_idx = (int)(i + 1);
+        s->dynstr_off = (uint32_t)str.len;
+        buf_append_str(&str, s->name);
+        buf_append_u8(&str, 0);
+    }
+    os[OS_DYNSTR].gen = str;
+    os[OS_DYNSTR].size = str.len;
+
+    /* SysV .hash */
+    size_t nbuckets = 2;
+    while (nbuckets < n + 1) nbuckets <<= 1;
+    l->hash_nbucket = nbuckets;
+    size_t nchain = n + 1;
+    Buf hb = {0};
+    buf_zero(&hb, (2 + nbuckets + nchain) * 4);
+    buf_set_u32(&hb, 0, (uint32_t)nbuckets);
+    buf_set_u32(&hb, 4, (uint32_t)nchain);
+    uint32_t *buckets = (uint32_t *)(hb.p + 8);
+    uint32_t *chains = buckets + nbuckets;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t h = elf_hash(l->dynsyms[i]->name) % (uint32_t)nbuckets;
+        chains[i + 1] = buckets[h];
+        buckets[h] = (uint32_t)(i + 1);
+    }
+    os[OS_HASH].gen = hb;
+    os[OS_HASH].size = hb.len;
+
+    os[OS_DYNSYM].size = (n + 1) * 24;
+    os[OS_RELA_DYN].size = l->ndynrels * 24;
+    os[OS_RELA_PLT].size = l->npltrels * 24;
+    os[OS_DYNAMIC].size = count_dynamic_entries(l) * 16;
+    os[OS_GOT].size = l->ngot * 8;
+    os[OS_GOT_PLT].size = l->nplt ? (3 + l->nplt) * 8 : 0;
+    os[OS_PLT].size = l->nplt ? (1 + l->nplt) * 16 : 0;
+}
+
+static void dyn_emit(Buf *b, uint64_t tag, uint64_t val) {
+    buf_append_u64(b, tag);
+    buf_append_u64(b, val);
+}
+
+static uint64_t dynrel_target(Link *l, DynReloc *d) {
+    switch (d->got_kind) {
+    case 1: return l->os[OS_GOT].vaddr + d->got_off;
+    case 2: return l->os[OS_GOT_PLT].vaddr + d->got_off;
+    case 3: return l->os[OS_BSS].vaddr + d->got_off;
+    default:
+        if (!d->isec) return 0;
+        return l->os[d->isec->outsec].vaddr + d->isec->out_off + d->off;
+    }
+}
+
+static uint64_t local_sym_addr(InputFile *f, uint32_t idx) {
+    Elf64_Sym *es = &f->syms[idx];
+    if (es->st_shndx == SHN_ABS) return es->st_value;
+    if (es->st_shndx >= (uint32_t)f->nisec) return 0;
+    InputSection *is = &f->isecs[es->st_shndx];
+    OutSection *o = &L->os[is->outsec];
+    return o->vaddr + is->out_off + es->st_value;
+}
+
+static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n) {
+    buf_zero(b, n * 24);
+    for (size_t i = 0; i < n; i++) {
+        DynReloc *d = &arr[i];
+        uint64_t target = dynrel_target(l, d);
+        uint32_t symidx = (d->type == R_X86_64_RELATIVE) ? 0
+                          : (d->sym && d->sym->dynsym_idx > 0 ? (uint32_t)d->sym->dynsym_idx : 0);
+        uint64_t addend = d->addend;
+        if (d->type == R_X86_64_RELATIVE) {
+            uint64_t S = 0;
+            if (d->sym) S = d->sym->final_addr;
+            if (d->is_local) {
+                if (d->local_isec) {
+                    OutSection *o = &l->os[d->local_isec->outsec];
+                    S = o->vaddr + d->local_isec->out_off + d->local_value;
+                } else if (d->local_isec == NULL && d->local_value == 0 && d->sym == NULL) {
+                    /* GOTPLT[0] special */
+                }
+            }
+            if (!d->sym && !d->is_local && d->got_kind == 2 && d->got_off == 0)
+                S = l->os[OS_DYNAMIC].vaddr;
+            addend = S + d->addend;
+        }
+        Elf64_Rela r;
+        r.r_offset = target;
+        r.r_info = ((uint64_t)symidx << 32) | d->type;
+        r.r_addend = (int64_t)addend;
+        buf_put(b, i * 24, &r, 24);
+    }
+}
+
+void dyn_finalize(Link *l) {
+    OutSection *os = l->os;
+
+    /* .dynsym */
+    if (os[OS_DYNSYM].size) {
+        Buf b = {0};
+        buf_zero(&b, (l->ndynsyms + 1) * 24);
+        for (size_t i = 0; i < l->ndynsyms; i++) {
+            Symbol *s = l->dynsyms[i];
+            Elf64_Sym es;
+            memset(&es, 0, sizeof(es));
+            es.st_name = s->dynstr_off;
+            if (s->state == 2 && !s->is_copy) {
+                es.st_info = ELF64_ST_INFO(STB_GLOBAL, s->type ? s->type : STT_NOTYPE);
+                es.st_shndx = SHN_UNDEF;
+            } else if (s->is_copy || s->state == 4) {
+                es.st_info = ELF64_ST_INFO(STB_GLOBAL, s->type ? s->type : STT_OBJECT);
+                es.st_shndx = (uint16_t)os[OS_BSS].shndx;
+                es.st_value = s->final_addr;
+                es.st_size = s->dso_size ? s->dso_size : s->sym_size;
+            } else {
+                es.st_info = ELF64_ST_INFO(s->binding ? s->binding : STB_GLOBAL,
+                                           s->type ? s->type : STT_NOTYPE);
+                es.st_shndx = (s->final_sec >= 0 && os[s->final_sec].shndx > 0)
+                                ? (uint16_t)os[s->final_sec].shndx
+                                : SHN_ABS;
+                es.st_value = s->final_addr;
+                es.st_size = s->sym_size;
+            }
+            es.st_other = s->visibility;
+            buf_put(&b, (i + 1) * 24, &es, 24);
+        }
+        os[OS_DYNSYM].gen = b;
+    }
+
+    if (os[OS_RELA_DYN].size) {
+        Buf b = {0};
+        fill_rela_buf(l, &b, l->dynrels, l->ndynrels);
+        os[OS_RELA_DYN].gen = b;
+    }
+    if (os[OS_RELA_PLT].size) {
+        Buf b = {0};
+        fill_rela_buf(l, &b, l->pltrels, l->npltrels);
+        os[OS_RELA_PLT].gen = b;
+    }
+
+    /* .dynamic */
+    if (!l->has_dynamic) goto fill_tables;
+    Buf dyn = {0};
+    for (size_t i = 0; i < l->nneeded; i++)
+        dyn_emit(&dyn, DT_NEEDED, l->needed_off[i]);
+    dyn_emit(&dyn, DT_HASH, os[OS_HASH].vaddr);
+    dyn_emit(&dyn, DT_STRTAB, os[OS_DYNSTR].vaddr);
+    dyn_emit(&dyn, DT_SYMTAB, os[OS_DYNSYM].vaddr);
+    dyn_emit(&dyn, DT_STRSZ, os[OS_DYNSTR].size);
+    dyn_emit(&dyn, DT_SYMENT, 24);
+    if (l->ndynrels) {
+        dyn_emit(&dyn, DT_RELA, os[OS_RELA_DYN].vaddr);
+        dyn_emit(&dyn, DT_RELASZ, os[OS_RELA_DYN].size);
+        dyn_emit(&dyn, DT_RELAENT, 24);
+    }
+    if (l->npltrels) {
+        dyn_emit(&dyn, DT_PLTGOT, os[OS_GOT_PLT].vaddr);
+        dyn_emit(&dyn, DT_PLTRELSZ, os[OS_RELA_PLT].size);
+        dyn_emit(&dyn, DT_PLTREL, DT_RELA);
+        dyn_emit(&dyn, DT_JMPREL, os[OS_RELA_PLT].vaddr);
+    }
+    if (os[OS_INIT].present) dyn_emit(&dyn, DT_INIT, os[OS_INIT].vaddr);
+    if (os[OS_FINI].present) dyn_emit(&dyn, DT_FINI, os[OS_FINI].vaddr);
+    if (os[OS_INIT_ARRAY].present) {
+        dyn_emit(&dyn, DT_INIT_ARRAY, os[OS_INIT_ARRAY].vaddr);
+        dyn_emit(&dyn, DT_INIT_ARRAYSZ, os[OS_INIT_ARRAY].size);
+    }
+    if (os[OS_FINI_ARRAY].present) {
+        dyn_emit(&dyn, DT_FINI_ARRAY, os[OS_FINI_ARRAY].vaddr);
+        dyn_emit(&dyn, DT_FINI_ARRAYSZ, os[OS_FINI_ARRAY].size);
+    }
+    if (os[OS_PREINIT_ARRAY].present) {
+        dyn_emit(&dyn, DT_PREINIT_ARRAY, os[OS_PREINIT_ARRAY].vaddr);
+        dyn_emit(&dyn, DT_PREINIT_ARRAYSZ, os[OS_PREINIT_ARRAY].size);
+    }
+    if (l->opt.now)
+        dyn_emit(&dyn, DT_FLAGS, DF_BIND_NOW);
+    if (l->opt.pie || l->opt.shared) {
+        uint64_t f1 = 0;
+        if (l->opt.now) f1 |= DF_1_NOW;
+        if (l->output_type == ET_DYN && !l->opt.shared) f1 |= DF_1_PIE;
+        dyn_emit(&dyn, DT_FLAGS_1, f1);
+    }
+    dyn_emit(&dyn, DT_NULL, 0);
+    if (dyn.len != os[OS_DYNAMIC].size)
+        die("internal: dynamic size mismatch (%zu vs %llu)", dyn.len,
+            (unsigned long long)os[OS_DYNAMIC].size);
+    os[OS_DYNAMIC].gen = dyn;
+
+fill_tables:
+    /* .got and .got.plt */
+    if (os[OS_GOT].size) {
+        os[OS_GOT].gen.p = xcalloc(1, os[OS_GOT].size);
+        os[OS_GOT].gen.len = os[OS_GOT].size;
+        os[OS_GOT].gen.cap = os[OS_GOT].size;
+        for (size_t b = 0; b < l->sym_buckets_size; b++) {
+            for (Symbol *s = l->sym_buckets[b]; s; s = s->next) {
+                if (s->got_idx < 0) continue;
+                if (s->state == 2) continue; /* loader fills GLOB_DAT */
+                uint64_t v = s->final_addr;
+                buf_put(&os[OS_GOT].gen, (size_t)s->got_idx * 8, &v, 8);
+            }
+        }
+        for (size_t i = 0; i < l->nlocal_got_refs; i++) {
+            LocalGotRef *r = &l->local_got_refs[i];
+            uint64_t v = local_sym_addr(r->f, r->symidx);
+            buf_put(&os[OS_GOT].gen, (size_t)r->slot * 8, &v, 8);
+        }
+    }
+    if (os[OS_GOT_PLT].size) {
+        Buf b = {0};
+        buf_zero(&b, os[OS_GOT_PLT].size);
+        uint64_t dyn_addr = os[OS_DYNAMIC].vaddr;
+        buf_put(&b, 0, &dyn_addr, 8);
+        uint64_t plt_base = os[OS_PLT].vaddr;
+        for (size_t i = 0; i < l->nplt; i++) {
+            uint64_t init = plt_base + 16 * (i + 1) + 6;
+            buf_put(&b, 24 + 8 * i, &init, 8);
+        }
+        os[OS_GOT_PLT].gen = b;
+    }
+    if (os[OS_PLT].size) {
+        Buf b = {0};
+        buf_zero(&b, os[OS_PLT].size);
+        uint64_t plt = os[OS_PLT].vaddr;
+        uint64_t gotplt = os[OS_GOT_PLT].vaddr;
+        /* PLT0 */
+        {
+            int32_t disp1 = (int32_t)((gotplt + 8) - (plt + 6));
+            int32_t disp2 = (int32_t)((gotplt + 16) - (plt + 12));
+            uint8_t code[16] = { 0xff, 0x35, 0, 0, 0, 0,
+                                 0xff, 0x25, 0, 0, 0, 0,
+                                 0x0f, 0x1f, 0x40, 0x00 };
+            memcpy(code + 2, &disp1, 4);
+            memcpy(code + 8, &disp2, 4);
+            buf_put(&b, 0, code, 16);
+        }
+        for (size_t i = 0; i < l->nplt; i++) {
+            uint64_t stub = plt + 16 * (i + 1);
+            uint8_t code[16];
+            code[0] = 0xff; code[1] = 0x25;
+            int32_t disp = (int32_t)((gotplt + 24 + 8 * i) - (stub + 6));
+            memcpy(code + 2, &disp, 4);
+            code[6] = 0x68;
+            uint32_t idx = (uint32_t)i;
+            memcpy(code + 7, &idx, 4);
+            code[11] = 0xe9;
+            int32_t jmp = (int32_t)(plt - (stub + 16));
+            memcpy(code + 12, &jmp, 4);
+            buf_put(&b, 16 * (i + 1), code, 16);
+        }
+        os[OS_PLT].gen = b;
+    }
+
+    /* .interp */
+    if (!l->has_dynamic) return;
+}
