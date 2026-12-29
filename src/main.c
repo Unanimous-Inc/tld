@@ -555,6 +555,7 @@ static void parse_pending_task(void *arg, size_t idx) {
 int main(int argc, char **argv) {
     int drv_status = 0;
     if (tld_driver_try(argc, argv, &drv_status)) return drv_status;
+    if (i386_target_requested(argc, argv)) return i386_main(argc, argv);
     Link *l = xcalloc(1, sizeof(Link));
     int nw = getenv("TLD_WORKERS") ? atoi(getenv("TLD_WORKERS")) : 3;
     pool_init(nw);

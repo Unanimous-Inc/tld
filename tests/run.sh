@@ -777,5 +777,8 @@ check output_truncate "$("$OUT/hello_trunc")" "hello from tld"
 [[ "$(stat -c %s "$OUT/hello_trunc")" -lt 200000 ]]
 check output_truncate_size 0 $?
 
+# 37. i386 (ELFCLASS32) target suite
+if bash tests/i386.sh "$TLD" "$OUT"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

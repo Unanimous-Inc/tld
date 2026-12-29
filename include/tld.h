@@ -567,4 +567,8 @@ void script_prepare_symbols(Link *l, Script *s);
 int script_layout(Link *l, Script *s);
 void script_finalize(Link *l, Script *s);
 
+/* i386.c */
+int i386_target_requested(int argc, char **argv);
+int i386_main(int argc, char **argv);
+
 #endif
