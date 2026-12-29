@@ -19,6 +19,33 @@ void warn(const char *fmt, ...) {
     va_end(ap);
 }
 
+void *huge_alloc(size_t n) {
+    size_t len = ALIGN_UP(n ? n : 1, 2u * 1024 * 1024);
+    size_t total = len + 2u * 1024 * 1024;
+    uint8_t *raw = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) die("mmap: %s", strerror(errno));
+    uintptr_t base = (uintptr_t)raw;
+    uintptr_t aligned = ALIGN_UP(base, 2u * 1024 * 1024);
+    if (aligned > base) munmap(raw, aligned - base);
+    uintptr_t end = aligned + len;
+    if (base + total > end) munmap((void *)end, base + total - end);
+    madvise((void *)aligned, len, MADV_HUGEPAGE);
+    return (void *)aligned;
+}
+
+void *thread_alloc(size_t n) {
+    static __thread uint8_t *ptr, *end;
+    n = ALIGN_UP(n ? n : 1, 16);
+    if (!ptr || (size_t)(end - ptr) < n) {
+        size_t chunk = n > 2u * 1024 * 1024 - 64 ? n : 2u * 1024 * 1024 - 64;
+        ptr = huge_alloc(chunk);
+        end = ptr + chunk;
+    }
+    void *p = ptr;
+    ptr += n;
+    return p;
+}
+
 void *xmalloc(size_t n) {
     void *p = malloc(n ? n : 1);
     if (!p) die("out of memory allocating %zu bytes", n);

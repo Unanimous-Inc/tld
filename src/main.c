@@ -1,5 +1,6 @@
 #include "tld.h"
 #include <time.h>
+#include <sys/resource.h>
 
 typedef struct {
     int kind; /* 0=path, 1=lib */
@@ -28,17 +29,25 @@ static void pl_add(PendingList *pl, Pending p) {
 }
 
 static double prof_last;
+static long prof_flt_last;
 static int prof_on;
 static double now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
 }
+static long minflt_now(void) {
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    return ru.ru_minflt;
+}
 static void prof_mark(const char *name) {
     if (!prof_on) return;
     double t = now_ms();
-    fprintf(stderr, "tld-phase %-10s %8.3f ms\n", name, t - prof_last);
+    long f = minflt_now();
+    fprintf(stderr, "tld-phase %-10s %8.3f ms  flt %ld\n", name, t - prof_last, f - prof_flt_last);
     prof_last = t;
+    prof_flt_last = f;
 }
 
 
@@ -135,12 +144,31 @@ typedef struct {
     uint8_t *data;
     size_t size;
     int ok;
+    int err;
+    int fd;
     int whole;
 } MapItem;
 
 static void map_item_task(void *arg, size_t idx) {
     MapItem *it = &((MapItem *)arg)[idx];
-    it->ok = map_raw(it->path, &it->data, &it->size) == 0;
+    int fd = open(it->path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { it->ok = 0; it->err = errno; return; }
+    struct stat st;
+    if (fstat(fd, &st) < 0) { it->err = errno; close(fd); it->ok = 0; return; }
+    size_t sz = (size_t)st.st_size;
+    uint8_t *buf = thread_alloc(sz ? sz : 1);
+    size_t done = 0;
+    while (done < sz) {
+        ssize_t r = read(fd, buf + done, sz - done);
+        if (r < 0) { if (errno == EINTR) continue; it->err = errno; close(fd); it->ok = 0; return; }
+        if (r == 0) break;
+        done += (size_t)r;
+    }
+    close(fd);
+    if (done != sz) { it->ok = 0; it->err = EIO; return; }
+    it->data = buf;
+    it->size = sz;
+    it->ok = 1;
 }
 
 static void add_mapped_pending(Link *l, PendingList *pl, const char *path,
@@ -541,6 +569,17 @@ int link_write(Link *l) {
         else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = 1; }
     }
 
+    int fd = open(l->opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
+    if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
+    uint8_t *p = l->outbuf;
+    size_t left = l->outbuf_size;
+    while (left) {
+        ssize_t w = write(fd, p, left);
+        if (w < 0) { if (errno == EINTR) continue; die("write %s: %s", l->opt.output, strerror(errno)); }
+        p += w;
+        left -= (size_t)w;
+    }
+    close(fd);
     return 0;
 }
 
@@ -791,6 +830,7 @@ int main(int argc, char **argv) {
 
     prof_on = getenv("TLD_PROFILE") != NULL;
     prof_last = now_ms();
+    prof_flt_last = minflt_now();
     double prof_start = prof_last;
     PendingList pl = {0};
     MapItem *mapitems = xcalloc(nspecs ? nspecs : 1, sizeof(MapItem));
@@ -805,7 +845,7 @@ int main(int argc, char **argv) {
     pool_parallel(map_item_task, mapitems, nspecs);
     for (size_t i = 0; i < nspecs; i++) {
         if (!mapitems[i].ok)
-            die("cannot open %s: %s", mapitems[i].path, strerror(errno));
+            die("cannot open %s: %s", mapitems[i].path, strerror(mapitems[i].err));
         add_mapped_pending(l, &pl, mapitems[i].path, mapitems[i].data, mapitems[i].size, mapitems[i].whole);
     }
 

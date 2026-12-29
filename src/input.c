@@ -91,7 +91,7 @@ int parse_elf_file(InputFile *f) {
         f->shstr = "";
 
     if (f->is_obj) {
-        f->isecs = xcalloc(f->nisec, sizeof(InputSection));
+        f->isecs = thread_alloc((size_t)f->nisec * sizeof(InputSection));
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             Elf64_Shdr *sh = &f->shdrs[i];
@@ -129,9 +129,9 @@ int parse_elf_file(InputFile *f) {
         }
         if (f->nsyms && !f->strtab) die("%s: symbol table without string table", f->path);
         if (f->nsyms) {
-            f->symmap = xcalloc(f->nsyms, sizeof(Symbol *));
-            f->local_got = xmalloc(f->nsyms * sizeof(int));
-            f->local_plt = xmalloc(f->nsyms * sizeof(int));
+            f->symmap = thread_alloc(f->nsyms * sizeof(Symbol *));
+            f->local_got = thread_alloc(f->nsyms * sizeof(int));
+            f->local_plt = thread_alloc(f->nsyms * sizeof(int));
             for (size_t i = 0; i < f->nsyms; i++) {
                 f->local_got[i] = -1;
                 f->local_plt[i] = -1;
@@ -141,6 +141,13 @@ int parse_elf_file(InputFile *f) {
         /* shared library: dynsym + dynstr */
         for (int i = 0; i < f->nisec; i++) {
             Elf64_Shdr *sh = &f->shdrs[i];
+            if (sh->sh_type == SHT_GNU_HASH) {
+                f->gnu_hash = f->data + sh->sh_offset;
+                f->gnu_hash_size = sh->sh_size;
+            } else if (sh->sh_type == SHT_HASH) {
+                f->sysv_hash = (const uint32_t *)(f->data + sh->sh_offset);
+                f->sysv_hash_size = sh->sh_size;
+            }
             if (sh->sh_type == SHT_DYNSYM) {
                 f->dynsyms = (Elf64_Sym *)(f->data + sh->sh_offset);
                 f->ndynsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;

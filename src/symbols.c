@@ -28,7 +28,7 @@ static __thread SymChunk *tls_chunk;
 
 static Symbol *sym_alloc(void) {
     if (!tls_chunk || tls_chunk->used == SYM_CHUNK) {
-        SymChunk *c = xcalloc(1, sizeof(SymChunk));
+        SymChunk *c = huge_alloc(sizeof(SymChunk));
         pthread_mutex_lock(&chunk_mu);
         c->prev = sym_chunks;
         sym_chunks = c;
@@ -54,8 +54,7 @@ static inline void sym_unlock(Symbol *s) {
 }
 
 static void sym_table_alloc(size_t cap) {
-    free(sym_slots);
-    sym_slots = xcalloc(cap, sizeof(SymSlot));
+    sym_slots = huge_alloc(cap * sizeof(SymSlot));
     sym_cap = cap;
     table_ready = 1;
 }
@@ -67,7 +66,7 @@ static inline uint64_t sym_meta(uint32_t h, uint32_t len) {
 static void sym_rehash_to(size_t cap) {
     SymSlot *old = sym_slots;
     size_t oldcap = sym_cap;
-    sym_slots = xcalloc(cap, sizeof(SymSlot));
+    sym_slots = huge_alloc(cap * sizeof(SymSlot));
     sym_cap = cap;
     for (size_t j = 0; j < oldcap; j++) {
         uint64_t m = old[j].meta;
@@ -80,7 +79,7 @@ static void sym_rehash_to(size_t cap) {
         sym_slots[i].meta = m;
         sym_slots[i].ptr = s;
     }
-    free(old);
+    (void)old;
     table_ready = 1;
 }
 
@@ -282,65 +281,95 @@ int sym_archive_member_needed(InputFile *mf) {
 }
 
 /* ---------- DSO symbol index ---------- */
-typedef struct DsoEntry {
-    const char *name;
-    uint32_t hash;
-    uint32_t dso_idx;
+typedef struct {
+    InputFile *dso;
     uint32_t sym_idx;
-} DsoEntry;
+} DsoHit;
 
-static DsoEntry *dso_table;
-static size_t dso_table_size;
-static int dso_table_built;
-
-static void dso_index_build(Link *l) {
-    if (dso_table_built) return;
-    dso_table_built = 1;
-    size_t total = 0;
-    for (size_t di = 0; di < l->ndsos; di++) total += l->dsos[di]->ndynsyms;
-    if (!total) return;
-    size_t size = 16;
-    while (size < total * 2) size <<= 1;
-    dso_table = xcalloc(size, sizeof(DsoEntry));
-    dso_table_size = size;
-    for (size_t di = 0; di < l->ndsos; di++) {
-        InputFile *dso = l->dsos[di];
-        if (!dso->dynstr) continue;
-        for (size_t i = 1; i < dso->ndynsyms; i++) {
-            Elf64_Sym *ds = &dso->dynsyms[i];
-            if (ds->st_shndx == SHN_UNDEF) continue;
-            uint8_t bind = ELF64_ST_BIND(ds->st_info);
-            if (bind != STB_GLOBAL && bind != STB_WEAK) continue;
-            const char *name = dso->dynstr + ds->st_name;
-            if (!name[0]) continue;
-            uint32_t h = hash_bytes(name, strlen(name));
-            size_t b = h & (size - 1);
-            while (dso_table[b].name) {
-                if (dso_table[b].hash == h && strcmp(dso_table[b].name, name) == 0) break;
-                b = (b + 1) & (size - 1);
-            }
-            if (!dso_table[b].name) {
-                dso_table[b].name = name;
-                dso_table[b].hash = h;
-                dso_table[b].dso_idx = (uint32_t)di;
-                dso_table[b].sym_idx = (uint32_t)i;
-            }
-        }
-    }
+static uint32_t gnu_hash_bytes(const char *name, size_t len) {
+    uint32_t h = 5381;
+    for (size_t i = 0; i < len; i++)
+        h = (h << 5) + h + (uint8_t)name[i];
+    return h;
 }
 
-static DsoEntry *dso_lookup(Link *l, const char *name, size_t len) {
-    if (!dso_table_built) dso_index_build(l);
-    if (!dso_table) return NULL;
-    uint32_t h = hash_bytes(name, len);
-    size_t b = h & (dso_table_size - 1);
-    while (dso_table[b].name) {
-        if (dso_table[b].hash == h && dso_table[b].name[len] == 0 &&
-            memcmp(dso_table[b].name, name, len) == 0)
-            return &dso_table[b];
-        b = (b + 1) & (dso_table_size - 1);
+static uint32_t elf_hash_bytes(const char *name, size_t len) {
+    uint32_t h = 0;
+    for (size_t i = 0; i < len; i++) {
+        h = (h << 4) + (uint8_t)name[i];
+        uint32_t g = h & 0xf0000000u;
+        if (g) h ^= g >> 24;
+        h &= ~g;
     }
-    return NULL;
+    return h;
+}
+
+static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_t *out) {
+    if (!dso->dynsyms || !dso->dynstr) return 0;
+    if (dso->gnu_hash && dso->gnu_hash_size >= 16) {
+        const uint32_t *hdr = (const uint32_t *)dso->gnu_hash;
+        uint32_t nbuckets = hdr[0], symoff = hdr[1], bloom_size = hdr[2], bloom_shift = hdr[3];
+        if (bloom_size && nbuckets) {
+            const uint64_t *bloom = (const uint64_t *)(hdr + 4);
+            const uint32_t *buckets = (const uint32_t *)(bloom + bloom_size);
+            const uint32_t *chains = buckets + nbuckets;
+            uint32_t h = gnu_hash_bytes(name, len);
+            uint64_t word = bloom[(h / 64) % bloom_size];
+            uint64_t mask = (1ULL << (h % 64)) | (1ULL << ((h >> bloom_shift) % 64));
+            if ((word & mask) != mask) return 0;
+            uint32_t idx = buckets[h % nbuckets];
+            if (idx < symoff) return 0;
+            for (; idx < dso->ndynsyms; idx++) {
+                uint32_t cv = chains[idx - symoff];
+                if ((cv | 1) == (h | 1)) {
+                    const char *dn = dso->dynstr + dso->dynsyms[idx].st_name;
+                    if (strcmp(dn, name) == 0 && dso->dynsyms[idx].st_shndx != SHN_UNDEF) {
+                        *out = idx;
+                        return 1;
+                    }
+                }
+                if (cv & 1) break;
+            }
+        }
+        return 0;
+    }
+    if (dso->sysv_hash && dso->sysv_hash_size >= 8) {
+        const uint32_t *tab = dso->sysv_hash;
+        uint32_t nbucket = tab[0], nchain = tab[1];
+        uint32_t h = elf_hash_bytes(name, len);
+        for (uint32_t i = tab[2 + h % nbucket]; i && i < nchain && i < dso->ndynsyms;
+             i = tab[2 + nbucket + i]) {
+            Elf64_Sym *ds = &dso->dynsyms[i];
+            if (ds->st_name && ds->st_shndx != SHN_UNDEF &&
+                strcmp(dso->dynstr + ds->st_name, name) == 0) {
+                *out = i;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    for (uint32_t i = 1; i < dso->ndynsyms; i++) {
+        Elf64_Sym *ds = &dso->dynsyms[i];
+        if (ds->st_shndx == SHN_UNDEF || !ds->st_name) continue;
+        if (strcmp(dso->dynstr + ds->st_name, name) == 0) {
+            *out = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int dso_lookup(Link *l, const char *name, size_t len, DsoHit *out) {
+    for (size_t di = 0; di < l->ndsos; di++) {
+        InputFile *dso = l->dsos[di];
+        uint32_t idx;
+        if (dso_hash_lookup(dso, name, len, &idx)) {
+            out->dso = dso;
+            out->sym_idx = idx;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int is_linker_defined(const char *name) {
@@ -386,10 +415,10 @@ void sym_finalize(Link *l) {
             s->state = 5;
             continue;
         }
-        DsoEntry *e = dso_lookup(l, s->name, strlen(s->name));
-        if (e) {
-            InputFile *dso = l->dsos[e->dso_idx];
-            Elf64_Sym *dsym = &dso->dynsyms[e->sym_idx];
+        DsoHit hit;
+        if (dso_lookup(l, s->name, strlen(s->name), &hit)) {
+            InputFile *dso = hit.dso;
+            Elf64_Sym *dsym = &dso->dynsyms[hit.sym_idx];
             s->state = 2;
             s->dso = dso;
             s->dso_size = dsym->st_size;

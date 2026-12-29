@@ -29,6 +29,8 @@
 void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 void warn(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void *xmalloc(size_t n);
+void *huge_alloc(size_t n);
+void *thread_alloc(size_t n);
 void *xcalloc(size_t n, size_t sz);
 void *xrealloc(void *p, size_t n);
 char *xstrdup(const char *s);
@@ -168,6 +170,10 @@ struct InputFile {
     /* dynamic (DSO) symbols */
     Elf64_Sym *dynsyms;
     size_t ndynsyms;
+    const uint8_t *gnu_hash;
+    size_t gnu_hash_size;
+    const uint32_t *sysv_hash;
+    size_t sysv_hash_size;
     const char *dynstr;
     const char *soname;
     int needed;
