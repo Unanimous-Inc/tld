@@ -984,6 +984,7 @@ int main(int argc, char **argv) {
     reloc_apply(l);
     prof_mark("relocate");
     link_write(l);
+    flush_outbuf(l);
     lto_cleanup();
     if (l->opt.dependency_file) write_dependency_file(l);
     if (l->opt.print_map) print_link_map(l, stdout);

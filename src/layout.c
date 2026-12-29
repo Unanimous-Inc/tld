@@ -1,4 +1,7 @@
 #include "tld.h"
+#include <sys/vfs.h>
+
+#define BTRFS_SUPER_MAGIC 0x9123683E
 
 static void add_insec(OutSection *os, InputSection *is) {
     if (os->nins == os->capins) {
@@ -322,19 +325,33 @@ static void copy_task(void *arg, size_t idx) {
 
 void build_outbuf(Link *l) {
     size_t mapsize = l->file_size ? l->file_size : 1;
-    uint8_t *buf;
-    if (l->opt.output) {
+    if (!l->opt.output) {
+        l->out_fd = -1;
+        l->outbuf = huge_alloc(mapsize);
+    } else {
         int fd = open(l->opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
         if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
-        if (ftruncate(fd, (off_t)mapsize) < 0)
-            die("cannot size %s: %s", l->opt.output, strerror(errno));
-        buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (buf == MAP_FAILED) die("cannot map output %s: %s", l->opt.output, strerror(errno));
-        close(fd);
-    } else {
-        buf = huge_alloc(mapsize);
+        int writing = 0;
+        const char *mode = getenv("TLD_OUTBUF");
+        struct statfs sfs;
+        if (mode && strcmp(mode, "write") == 0) writing = 1;
+        else if (mode && strcmp(mode, "mmap") == 0) writing = 0;
+        else if (fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BTRFS_SUPER_MAGIC) writing = 1;
+        if (writing) {
+            /* btrfs with compression pays more when the output is dirtied
+               through a shared mapping than for one buffered write. */
+            l->out_fd = fd;
+            l->outbuf = huge_alloc(mapsize);
+        } else {
+            if (ftruncate(fd, (off_t)mapsize) < 0)
+                die("cannot size %s: %s", l->opt.output, strerror(errno));
+            uint8_t *buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (buf == MAP_FAILED) die("cannot map output %s: %s", l->opt.output, strerror(errno));
+            close(fd);
+            l->outbuf = buf;
+            l->out_fd = -1;
+        }
     }
-    l->outbuf = buf;
     l->outbuf_size = l->file_size;
 
     /* Claim whole output sections (or contiguous chunks of a big one) per
@@ -378,3 +395,17 @@ void build_outbuf(Link *l) {
     free(tasks);
 }
 
+void flush_outbuf(Link *l) {
+    if (l->out_fd < 0) return;
+    int fd = l->out_fd;
+    l->out_fd = -1;
+    uint8_t *p = l->outbuf;
+    size_t left = l->outbuf_size;
+    while (left) {
+        ssize_t w = write(fd, p, left);
+        if (w < 0) { if (errno == EINTR) continue; die("cannot write %s: %s", l->opt.output, strerror(errno)); }
+        p += w;
+        left -= (size_t)w;
+    }
+    close(fd);
+}

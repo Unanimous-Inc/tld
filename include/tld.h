@@ -379,6 +379,7 @@ typedef struct Link {
     uint64_t shnum;
     uint8_t *outbuf;
     size_t outbuf_size;
+    int out_fd;
 
     /* dynamic */
     uint64_t dynsym_count;
@@ -473,6 +474,7 @@ void layout_size_inputs(Link *l);
 void layout_sections(Link *l);
 void copy_input_sections(Link *l);
 void build_outbuf(Link *l);
+void flush_outbuf(Link *l);
 
 /* version.c */
 void version_parse_script(Link *l, const char *path);
