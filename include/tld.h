@@ -95,6 +95,8 @@ typedef struct {
     int gc_keep_exported;
     int print_gc_sections;
     const char *gc_file;
+    int icf;          /* 0=none, 1=safe, 2=all */
+    int ignore_data_address_equality;
     int now;          /* DT_FLAGS_1 NOW */
     int allow_multiple_defs;
     int verbose;
@@ -157,6 +159,10 @@ typedef struct InputSection {
     int index;
     int discarded;
     int gc_live;
+    int address_taken;    /* ICF safe-mode address significance */
+    int folded;           /* removed by ICF, address aliases folded_into */
+    struct InputSection *folded_into;
+    int icf_idx;          /* index in ICF worklist, -1 if not eligible */
     int outsec;           /* OutSecId or -1 */
     uint64_t out_off;     /* offset within output section */
     uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
@@ -437,6 +443,9 @@ void sym_mark_undef(InputFile *f, uint32_t idx);
 Symbol *sym_lookup_dso(const char *name, size_t len);
 int sym_archive_member_needed(InputFile *mf);
 void comdat_dedup(Link *l);
+
+/* icf.c */
+void icf_fold(Link *l);
 
 /* layout.c */
 void outsec_init(Link *l);
