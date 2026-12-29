@@ -1,19 +1,9 @@
-# tld benchmark (on beasted, loadavg 8.67 11.33 11.20 9/2286 675674)
+# tld benchmark (on beasted, loadavg 9.62 7.07 6.56 7/2524 868292)
 
 | corpus | linker | median ms | min ms | reps | vs mold |
 |---|---|---:|---:|---:|---:|
-| small | tld | 3.47 | 2.74 | 5 | - |
-| small | lld | - | - | - | output mismatch |
-| small | mold | - | - | - | output mismatch |
-| small | gold | - | - | - | output mismatch |
-| small | bfd | - | - | - | output mismatch |
-| medium | tld | 23.95 | 10.08 | 5 | 0.75x |
-| medium | lld | 57.69 | 47.88 | 5 | 1.80x |
-| medium | mold | 32.09 | 26.68 | 5 | 1.00x |
-| medium | gold | 42.96 | 34.50 | 5 | 1.34x |
-| medium | bfd | 69.14 | 48.68 | 5 | 2.15x |
-| large | tld | 44.27 | 24.53 | 5 | 1.84x |
-| large | lld | 55.01 | 47.55 | 5 | 2.29x |
-| large | mold | 24.00 | 21.29 | 5 | 1.00x |
-| large | gold | 33.18 | 32.31 | 5 | 1.38x |
-| large | bfd | 77.33 | 74.87 | 5 | 3.22x |
+| small | tld | 12.28 | 4.03 | 11 | 0.28x |
+| small | lld | 51.46 | 24.04 | 11 | 1.15x |
+| small | mold | 44.61 | 25.41 | 11 | 1.00x |
+| small | gold | 19.74 | 16.12 | 11 | 0.44x |
+| small | bfd | 30.98 | 22.71 | 11 | 0.69x |

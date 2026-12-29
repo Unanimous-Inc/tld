@@ -49,6 +49,23 @@ Results land in `bench/results/last.md` and `bench/results/last.json`, with the
 machine's load average recorded beside them. `bench/gen_corpus.py` writes the
 corpus under `bench/corpus/gen`; `bench/bench.py` runs the linkers.
 
+## Benchmark snapshot
+
+Development snapshot on `beasted` (first working linker, not the final bake-off):
+
+- measured at loadavg ~8.7 (medium/large) and ~9.6 (small), medians over repeated runs
+- same CRT objects, libc, PIE flags and output check for every linker
+
+| corpus | tld | mold | lld | gold | bfd |
+|---|---:|---:|---:|---:|---:|
+| small (hello + libc) | 12.28 ms | 44.61 ms | 51.46 ms | 19.74 ms | 30.98 ms |
+| medium (32 units, ~2k functions) | 23.95 ms | 32.09 ms | 57.69 ms | 42.96 ms | 69.15 ms |
+| large (144 units, ~9k functions) | 44.27 ms | 24.00 ms | 55.01 ms | 33.18 ms | 77.33 ms |
+
+tld already wins small and medium and trails mold on the large corpus; that large
+gap is the tuning work before the finish line.
+
+## Decision rule
 ## Decision rule
 
 Shahzain's rule: if tld does not beat mold in under three days after tld's
