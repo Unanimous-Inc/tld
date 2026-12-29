@@ -236,13 +236,11 @@ fill_tables:
         os[OS_GOT].gen.p = xcalloc(1, os[OS_GOT].size);
         os[OS_GOT].gen.len = os[OS_GOT].size;
         os[OS_GOT].gen.cap = os[OS_GOT].size;
-        for (size_t b = 0; b < l->sym_buckets_size; b++) {
-            for (Symbol *s = l->sym_buckets[b]; s; s = s->next) {
-                if (s->got_idx < 0) continue;
-                if (s->state == 2) continue; /* loader fills GLOB_DAT */
-                uint64_t v = s->final_addr;
-                buf_put(&os[OS_GOT].gen, (size_t)s->got_idx * 8, &v, 8);
-            }
+        for (Symbol *s = l->sym_list; s; s = s->next) {
+            if (s->got_idx < 0) continue;
+            if (s->state == 2) continue; /* loader fills GLOB_DAT */
+            uint64_t v = s->final_addr;
+            buf_put(&os[OS_GOT].gen, (size_t)s->got_idx * 8, &v, 8);
         }
         for (size_t i = 0; i < l->nlocal_got_refs; i++) {
             LocalGotRef *r = &l->local_got_refs[i];

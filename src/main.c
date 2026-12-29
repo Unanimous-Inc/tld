@@ -1,4 +1,5 @@
 #include "tld.h"
+#include <time.h>
 
 typedef struct {
     int kind; /* 0=path, 1=lib */
@@ -25,14 +26,20 @@ static void pl_add(PendingList *pl, Pending p) {
     pl->items[pl->n++] = p;
 }
 
-static int file_kind(const char *path, uint8_t head[8]) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t n = read(fd, head, 8);
-    close(fd);
-    if (n < 0) return -1;
-    return (int)n;
+static double prof_last;
+static int prof_on;
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
 }
+static void prof_mark(const char *name) {
+    if (!prof_on) return;
+    double t = now_ms();
+    fprintf(stderr, "tld-phase %-10s %8.3f ms\n", name, t - prof_last);
+    prof_last = t;
+}
+
 
 static char *path_join(const char *dir, const char *file) {
     if (file[0] == '/') return xstrdup(file);
@@ -106,50 +113,79 @@ static void add_path_pending(Link *l, PendingList *pl, const char *path, int as_
 static void parse_script_text(Link *l, PendingList *pl, const char *text, size_t len,
                               const char *basedir, int as_needed);
 
-static void add_script_file(Link *l, PendingList *pl, const char *path, int as_needed) {
+
+static int map_raw(const char *path, uint8_t **data, size_t *size) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        if (as_needed) return;
-        die("cannot open %s: %s", path, strerror(errno));
-    }
+    if (fd < 0) return -1;
     struct stat st;
-    fstat(fd, &st);
+    if (fstat(fd, &st) < 0) { close(fd); return -1; }
     size_t sz = (size_t)st.st_size;
-    char *buf = xmalloc(sz + 1);
-    ssize_t rd = read(fd, buf, sz);
+    uint8_t *p = mmap(NULL, sz ? sz : 1, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
-    if (rd < 0) rd = 0;
-    buf[rd] = 0;
-    const char *slash = strrchr(path, '/');
-    char *dir = slash ? xstrndup(path, (size_t)(slash - path)) : xstrdup(".");
-    parse_script_text(l, pl, buf, (size_t)rd, dir, as_needed);
-    free(dir);
-    free(buf);
+    if (p == MAP_FAILED) return -1;
+    madvise(p, sz, MADV_WILLNEED);
+    *data = p;
+    *size = sz;
+    return 0;
+}
+
+typedef struct {
+    char *path;
+    uint8_t *data;
+    size_t size;
+    int ok;
+} MapItem;
+
+static void map_item_task(void *arg, size_t idx) {
+    MapItem *it = &((MapItem *)arg)[idx];
+    it->ok = map_raw(it->path, &it->data, &it->size) == 0;
+}
+
+static void add_mapped_pending(Link *l, PendingList *pl, const char *path,
+                               uint8_t *data, size_t size) {
+    if (size >= 8 && memcmp(data, "!<arch>\n", 8) == 0) {
+        Archive *ar = archive_load(path);
+        Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path) };
+        pl_add(pl, p);
+    } else if (size >= 4 && memcmp(data, ELFMAG, 4) == 0) {
+        InputFile *f = xcalloc(1, sizeof(InputFile));
+        f->path = xstrdup(path);
+        f->data = data;
+        f->size = size;
+        Pending p = { .kind = 0, .f = f, .path = xstrdup(path) };
+        pl_add(pl, p);
+    } else {
+        parse_script_text(l, pl, (const char *)data, size, ".", 0);
+    }
 }
 
 static void add_path_pending(Link *l, PendingList *pl, const char *path, int as_needed, const char *basedir) {
     char *full = NULL;
-    if (access(path, R_OK) != 0 && path[0] != '/' && basedir) {
+    if (path[0] != '/' && basedir) {
         full = path_join(basedir, path);
         if (access(full, R_OK) == 0) path = full;
         else { free(full); full = NULL; }
     }
-    uint8_t head[8] = {0};
-    int n = file_kind(path, head);
-    if (n < 0) {
+    uint8_t *data = NULL;
+    size_t size = 0;
+    if (map_raw(path, &data, &size) < 0) {
         if (as_needed) { free(full); return; }
         die("cannot open %s: %s", path, strerror(errno));
     }
-    if (n >= 8 && memcmp(head, "!<arch>\n", 8) == 0) {
+    if (size >= 8 && memcmp(data, "!<arch>\n", 8) == 0) {
         Archive *ar = archive_load(path);
         Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path) };
         pl_add(pl, p);
-    } else if (n >= 4 && memcmp(head, ELFMAG, 4) == 0) {
-        InputFile *f = input_load_file(path);
-        Pending p = { .kind = f->is_obj ? 0 : 2, .f = f, .path = xstrdup(path) };
+    } else if (size >= 4 && memcmp(data, ELFMAG, 4) == 0) {
+        InputFile *f = xcalloc(1, sizeof(InputFile));
+        f->path = xstrdup(path);
+        f->data = data;
+        f->size = size;
+        Pending p = { .kind = 0, .f = f, .path = xstrdup(path) };
         pl_add(pl, p);
     } else {
-        add_script_file(l, pl, path, as_needed);
+        parse_script_text(l, pl, (const char *)data, size,
+                          basedir ? basedir : ".", as_needed);
     }
     free(full);
 }
@@ -307,6 +343,7 @@ static void process_archive(Link *l, Archive *ar) {
             InputFile *mf = input_load_member(m->data, m->size, m->name);
             if (!mf->is_obj) { continue; }
             if (sym_archive_member_needed(mf)) {
+                if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
                 m->pulled = 1;
                 process_object(l, mf);
                 changed = 1;
@@ -325,15 +362,6 @@ static uint64_t parse_entry(Link *l, const char *entry) {
     return 0;
 }
 
-static void write_all(int fd, const void *buf, size_t n) {
-    const uint8_t *p = buf;
-    while (n) {
-        ssize_t w = write(fd, p, n);
-        if (w < 0) die("write failed: %s", strerror(errno));
-        p += w;
-        n -= (size_t)w;
-    }
-}
 
 int link_write(Link *l) {
     OutSection *os = l->os;
@@ -481,16 +509,25 @@ int link_write(Link *l) {
         else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = 1; }
     }
 
-    int fd = open(l->opt.output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
-    if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
-    write_all(fd, l->outbuf, l->file_size);
-    fchmod(fd, 0755);
-    close(fd);
     return 0;
+}
+
+static void register_sym_task(void *arg, size_t idx) {
+    sym_register_object(((InputFile **)arg)[idx]);
+}
+
+static void parse_pending_task(void *arg, size_t idx) {
+    PendingList *pl = arg;
+    Pending *p = &pl->items[idx];
+    if (!p->f || p->f->ehdr) return;
+    parse_elf_file(p->f);
+    p->kind = p->f->is_obj ? 0 : 2;
 }
 
 int main(int argc, char **argv) {
     Link *l = xcalloc(1, sizeof(Link));
+    int nw = getenv("TLD_WORKERS") ? atoi(getenv("TLD_WORKERS")) : 3;
+    pool_init(nw);
     sym_init(l);
     outsec_init(l);
     l->opt.output = "a.out";
@@ -568,43 +605,87 @@ int main(int argc, char **argv) {
         }
     }
 
+    prof_on = getenv("TLD_PROFILE") != NULL;
+    prof_last = now_ms();
+    double prof_start = prof_last;
     PendingList pl = {0};
+    MapItem *mapitems = xcalloc(nspecs ? nspecs : 1, sizeof(MapItem));
     for (size_t i = 0; i < nspecs; i++) {
         if (specs[i].kind == 0) {
-            add_path_pending(l, &pl, specs[i].s, 0, NULL);
+            mapitems[i].path = specs[i].s;
         } else {
-            char *p = resolve_lib(l, specs[i].s);
-            add_path_pending(l, &pl, p, 0, NULL);
-            free(p);
+            mapitems[i].path = resolve_lib(l, specs[i].s);
         }
     }
+    pool_parallel(map_item_task, mapitems, nspecs);
+    for (size_t i = 0; i < nspecs; i++) {
+        if (!mapitems[i].ok)
+            die("cannot open %s: %s", mapitems[i].path, strerror(errno));
+        add_mapped_pending(l, &pl, mapitems[i].path, mapitems[i].data, mapitems[i].size);
+    }
 
+    prof_mark("map");
+    pool_parallel(parse_pending_task, &pl, pl.n);
+    prof_mark("parse");
+    size_t total_syms = 0;
+    for (size_t i = 0; i < pl.n; i++) {
+        if (pl.items[i].f && pl.items[i].f->is_obj) total_syms += pl.items[i].f->nsyms;
+    }
+    sym_reserve(l, total_syms);
+
+    InputFile **batch = NULL;
+    size_t nbatch = 0, capbatch = 0;
     for (size_t i = 0; i < pl.n; i++) {
         Pending *p = &pl.items[i];
         if (p->kind == 0) {
-            process_object(l, p->f);
-        } else if (p->kind == 1) {
-            process_archive(l, p->ar);
+            ordered_add(l, p->f);
+            comdat_dedup(l);
+            if (nbatch == capbatch) {
+                capbatch = capbatch ? capbatch * 2 : 64;
+                batch = xrealloc(batch, capbatch * sizeof(InputFile *));
+            }
+            batch[nbatch++] = p->f;
         } else {
-            add_dso(l, p->f);
+            if (nbatch) {
+                pool_parallel(register_sym_task, batch, nbatch);
+                nbatch = 0;
+            }
+            if (p->kind == 1) process_archive(l, p->ar);
+            else add_dso(l, p->f);
         }
     }
+    if (nbatch) {
+        pool_parallel(register_sym_task, batch, nbatch);
+        nbatch = 0;
+    }
+    free(batch);
 
+    prof_mark("register");
     sym_finalize(l);
+    prof_mark("resolve");
     reloc_prescan(l);
+    prof_mark("prescan");
 
     layout_size_inputs(l);
     l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0);
     if (l->has_dynamic) dyn_prepare(l);
     symtab_prepare(l);
+    prof_mark("prepare");
 
     layout_sections(l);
+    prof_mark("layout");
     sym_finalize_addrs(l);
     symtab_finalize(l);
     dyn_finalize(l);
+    prof_mark("finalize");
     build_outbuf(l);
+    prof_mark("copy");
     reloc_apply(l);
+    prof_mark("relocate");
     link_write(l);
+    prof_mark("write");
+    if (prof_on) fprintf(stderr, "tld-phase total      %8.3f ms\n", now_ms() - prof_start);
+    pool_shutdown();
 
     if (l->opt.verbose) {
         fprintf(stderr, "tld: wrote %s (%llu bytes)\n", l->opt.output,

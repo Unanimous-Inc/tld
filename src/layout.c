@@ -226,30 +226,56 @@ void layout_sections(Link *l) {
 
 void layout_size_inputs(Link *l) { size_inputs(l); }
 
+typedef struct {
+    Link *l;
+    InputSection **tasks;
+} CopyCtx;
+
+static void copy_one_object(void *arg, size_t idx) {
+    CopyCtx *ctx = arg;
+    Link *l = ctx->l;
+    InputFile *f = l->ordered[idx];
+    if (!f->is_obj || !f->isecs) return;
+    for (int i = 0; i < f->nisec; i++) {
+        InputSection *is = &f->isecs[i];
+        if (is->discarded || is->outsec < 0) continue;
+        if (is->type == SHT_NOBITS || !is->data) continue;
+        OutSection *o = &l->os[is->outsec];
+        if (!o->present) continue;
+        memcpy(l->outbuf + o->offset + is->out_off, is->data, is->copy_size);
+    }
+}
+
+static void copy_one_gen(void *arg, size_t idx) {
+    Link *l = arg;
+    OutSection *o = &l->os[idx];
+    if (!o->present || !o->gen.len) return;
+    if (o->gen.len > o->size) die("internal: generated section %s larger than size", o->name);
+    memcpy(l->outbuf + o->offset, o->gen.p, o->gen.len);
+}
+
+static void prefault_page(void *arg, size_t idx) {
+    Link *l = arg;
+    volatile uint8_t *p = l->outbuf + idx * PAGE_SIZE;
+    *p = 0;
+}
+
 void build_outbuf(Link *l) {
-    l->outbuf = mmap(NULL, l->file_size ? l->file_size : 1, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (l->outbuf == MAP_FAILED) die("cannot allocate output buffer: %s", strerror(errno));
+    size_t mapsize = l->file_size ? l->file_size : 1;
+    int fd = open(l->opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
+    if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
+    if (ftruncate(fd, (off_t)mapsize) < 0)
+        die("cannot size %s: %s", l->opt.output, strerror(errno));
+    uint8_t *buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (buf == MAP_FAILED) die("cannot map output %s: %s", l->opt.output, strerror(errno));
+    close(fd);
+    madvise(buf, mapsize, MADV_HUGEPAGE);
+    l->outbuf = buf;
     l->outbuf_size = l->file_size;
 
-    OutSection *os = l->os;
-    /* copy input-backed sections */
-    for (int id = 0; id < OS_COUNT; id++) {
-        OutSection *o = &os[id];
-        if (!o->present || !o->nins) continue;
-        if (is_nobits(id)) continue;
-        uint8_t *dst = l->outbuf + o->offset;
-        for (size_t i = 0; i < o->nins; i++) {
-            InputSection *is = o->ins[i];
-            if (is->type == SHT_NOBITS || !is->data) continue;
-            memcpy(dst + is->out_off, is->data, is->copy_size);
-        }
-    }
-    /* copy generated buffers */
-    for (int id = 0; id < OS_COUNT; id++) {
-        OutSection *o = &os[id];
-        if (!o->present || !o->gen.len) continue;
-        if (o->gen.len > o->size) die("internal: generated section %s larger than size", o->name);
-        memcpy(l->outbuf + o->offset, o->gen.p, o->gen.len);
-    }
+    size_t npages = (mapsize + PAGE_SIZE - 1) / PAGE_SIZE;
+    pool_parallel(prefault_page, l, npages);
+    CopyCtx ctx = { .l = l };
+    pool_parallel(copy_one_object, &ctx, l->nordered);
+    pool_parallel(copy_one_gen, l, OS_COUNT);
 }

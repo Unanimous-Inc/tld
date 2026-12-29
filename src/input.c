@@ -9,6 +9,7 @@ static int read_file(const char *path, uint8_t **data, size_t *size) {
     uint8_t *p = mmap(NULL, sz ? sz : 1, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (p == MAP_FAILED) return -1;
+    madvise(p, sz, MADV_WILLNEED);
     *data = p;
     *size = sz;
     return 0;
@@ -163,7 +164,7 @@ int parse_elf_file(InputFile *f) {
     return 0;
 }
 
-InputFile *input_load_file(const char *path) {
+InputFile *input_map_file(const char *path) {
     uint8_t *data;
     size_t size;
     if (read_file(path, &data, &size) < 0)
@@ -172,6 +173,11 @@ InputFile *input_load_file(const char *path) {
     f->path = xstrdup(path);
     f->data = data;
     f->size = size;
+    return f;
+}
+
+InputFile *input_load_file(const char *path) {
+    InputFile *f = input_map_file(path);
     parse_elf_file(f);
     return f;
 }

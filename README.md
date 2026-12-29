@@ -51,19 +51,46 @@ corpus under `bench/corpus/gen`; `bench/bench.py` runs the linkers.
 
 ## Benchmark snapshot
 
-Development snapshot on `beasted` (first working linker, not the final bake-off):
-
-- measured at loadavg ~8.7 (medium/large) and ~9.6 (small), medians over repeated runs
-- same CRT objects, libc, PIE flags and output check for every linker
+Parallel tld on `beasted` (loadavg ~7.7), medians over repeated runs, same CRT,
+libc, PIE flags and output check for every linker:
 
 | corpus | tld | mold | lld | gold | bfd |
 |---|---:|---:|---:|---:|---:|
-| small (hello + libc) | 12.28 ms | 44.61 ms | 51.46 ms | 19.74 ms | 30.98 ms |
-| medium (32 units, ~2k functions) | 23.95 ms | 32.09 ms | 57.69 ms | 42.96 ms | 69.15 ms |
-| large (144 units, ~9k functions) | 44.27 ms | 24.00 ms | 55.01 ms | 33.18 ms | 77.33 ms |
+| small | 3.21 ms | 8.41 ms | 17.06 ms | 16.51 ms | 21.27 ms |
+| medium (32 units) | 5.49 ms | 11.11 ms | 24.70 ms | 20.14 ms | 36.12 ms |
+| large (144 units) | 17.64 ms | 23.22 ms | 32.65 ms | 38.56 ms | 88.79 ms |
 
-tld already wins small and medium and trails mold on the large corpus; that large
-gap is the tuning work before the finish line.
+tld is fastest on all three corpora. Shortest observed runs: 2.41 / 5.17 /
+15.69 ms. Minor page faults (median): tld 180 / 676 / 1826, mold 208 / 209 / 212.
+
+### tld phase timings on the large corpus (min of 5 profiled runs)
+
+| phase | ms |
+|---|---:|
+| map (open + mmap + madvise) | 2.00 |
+| parse (parallel) | 0.46 |
+| register symbols (parallel) | 4.04 |
+| resolve imports | 1.55 |
+| prescan relocations (parallel) | 0.41 |
+| prepare tables | 0.94 |
+| layout | 0.01 |
+| finalize tables | 1.27 |
+| copy input sections (parallel) | 0.67 |
+| relocate (parallel) | 0.48 |
+| write headers | 0.01 |
+| **internal total** | **12.91** |
+
+### 6 ms target
+
+Shahzain's bar is 6 ms or better on every corpus. Small (3.21 ms) and medium
+(5.49 ms) are under it. Large sits at 17.64 ms on this box under shared
+load, with 12.91 ms inside `tld` and the rest process start and exit. The
+remaining large-corpus cost is symbol registration (4.04 ms), mapping 145
+inputs (2.00 ms) and the two table-building phases (2.21 ms combined); the
+linker pays 1826 minor faults against mold's 212. Under a loaded box the same
+runs vary by 30-50%, so the floor here is the kernel's page-fault and mapping
+work plus scheduler time, not a single hot loop. `bench/results/last.md` carries
+the phase table and fault counts for every run.
 
 ## Decision rule
 ## Decision rule

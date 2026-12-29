@@ -183,10 +183,12 @@ typedef struct Archive {
 struct Symbol {
     const char *name;
     uint32_t hash;
+    uint32_t name_len;
     uint8_t binding;
     uint8_t type;
     uint8_t visibility;
     uint8_t is_weak_def;
+    int sym_lock;
     /* definition state: 0 unresolved, 1 local def, 2 DSO import, 3 common, 4 copy */
     int state;
     InputFile *file;
@@ -277,6 +279,7 @@ typedef struct Link {
     Symbol **sym_buckets;
     size_t sym_buckets_size;
     size_t nglobal_syms;
+    Symbol *sym_list;
 
     DynReloc *dynrels;
     size_t ndynrels;
@@ -350,8 +353,15 @@ typedef struct Link {
 extern Link *L;
 extern OutSection *OS;
 
+/* pool.c */
+void pool_init(int nworkers);
+void pool_shutdown(void);
+void pool_parallel(void (*fn)(void *arg, size_t idx), void *arg, size_t n);
+int pool_workers(void);
+
 /* input.c */
 InputFile *input_load_file(const char *path);
+InputFile *input_map_file(const char *path);
 InputFile *input_load_member(const uint8_t *data, size_t size, const char *name);
 Archive *archive_load(const char *path);
 void input_add_ordered(InputFile *f);
@@ -362,6 +372,7 @@ int outsec_for_input(const char *name, uint64_t flags, uint32_t type);
 
 /* symbols.c */
 void sym_init(Link *l);
+void sym_reserve(Link *l, size_t total_syms);
 Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);
