@@ -18,6 +18,8 @@ void outsec_init(Link *l) {
     l->nos = OS_COUNT;
     OutSection *os = l->os;
     memset(os, 0, (size_t)l->os_cap * sizeof(OutSection));
+    memset(os, 0, sizeof(l->os));
+    l->nos = OS_COUNT;
     struct { int id; const char *name; uint32_t type; uint64_t flags; uint64_t align; uint64_t entsize; } defs[] = {
         { OS_INTERP,          ".interp",             SHT_PROGBITS,    SHF_ALLOC,                       1,  0 },
         { OS_NOTE_BUILDID,    ".note.gnu.build-id",  SHT_NOTE,        SHF_ALLOC,                       4,  0 },
@@ -123,6 +125,23 @@ static void sort_init_fini(OutSection *o) {
     }
 }
 
+static int text_prefix_section(Link *l, const char *name) {
+    for (int id = OS_COUNT; id < l->nos; id++) {
+        if (strcmp(l->os[id].name, name) == 0) return id;
+    }
+    if (l->nos >= OS_MAX_OUTSEC) die("too many text sections");
+    int id = l->nos++;
+    OutSection *o = &l->os[id];
+    memset(o, 0, sizeof(*o));
+    o->name = xstrdup(name);
+    o->type = SHT_PROGBITS;
+    o->flags = SHF_ALLOC | SHF_EXECINSTR;
+    o->align = 1;
+    o->shndx = -1;
+    o->is_input = 1;
+    return id;
+}
+
 static void size_inputs(Link *l) {
     OutSection *os = l->os;
     for (size_t oi = 0; oi < l->nordered; oi++) {
@@ -135,6 +154,10 @@ static void size_inputs(Link *l) {
             if (is->merge_carrier && is->merge_carrier != is) continue;
             if (l->nunique_patterns && unique_matches(l, is->name))
                 is->outsec = add_unique_outsec(l, is);
+            if (l->opt.keep_text_section_prefix && is->outsec == OS_TEXT &&
+                strncmp(is->name, ".text.", 6) == 0) {
+                is->outsec = text_prefix_section(l, is->name);
+            }
             add_insec(&os[is->outsec], is);
         }
     }
@@ -257,15 +280,28 @@ void layout_sections(Link *l) {
     l->phdr_size = (uint64_t)sizeof(Elf64_Phdr);
     l->ehdr_size = sizeof(Elf64_Ehdr);
 
-    static const int seg_order[4][32] = {
-        { OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PACKAGE, OS_NOTE_PROPERTY, OS_HASH, OS_GNU_HASH, OS_DYNSYM,
-          OS_DYNSTR, OS_GNU_VERSION, OS_GNU_VERSION_D, OS_RELA_DYN, OS_RELA_PLT,
-          OS_RELR, OS_RODATA, OS_EH_FRAME_HDR, OS_EH_FRAME, -1 },
-        { OS_INIT, OS_PLT, OS_TEXT, OS_FINI, -1 },
-        { OS_DATA_REL_RO, OS_PREINIT_ARRAY, OS_INIT_ARRAY, OS_FINI_ARRAY,
-          OS_DYNAMIC, OS_GOT, OS_GOT_PLT, OS_DATA, OS_BSS, OS_TDATA, OS_TBSS, -1 },
-        { OS_RWX, -1 }
-    };
+    int seg_order[4][OS_MAX_OUTSEC];
+    int seg_n[4] = { 0, 0, 0, 0 };
+    {
+        static const int s0[] = {
+            OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PACKAGE, OS_NOTE_PROPERTY, OS_HASH, OS_GNU_HASH, OS_DYNSYM,
+            OS_DYNSTR, OS_GNU_VERSION, OS_GNU_VERSION_D, OS_RELA_DYN, OS_RELA_PLT,
+            OS_RELR, OS_RODATA, OS_EH_FRAME_HDR, OS_EH_FRAME, -1 };
+        static const int s2[] = {
+            OS_DATA_REL_RO, OS_PREINIT_ARRAY, OS_INIT_ARRAY, OS_FINI_ARRAY,
+            OS_DYNAMIC, OS_GOT, OS_GOT_PLT, OS_DATA, OS_BSS, OS_TDATA, OS_TBSS, -1 };
+        for (int k = 0; s0[k] >= 0; k++) seg_order[0][seg_n[0]++] = s0[k];
+        seg_order[0][seg_n[0]++] = -1;
+        seg_order[1][seg_n[1]++] = OS_INIT;
+        seg_order[1][seg_n[1]++] = OS_PLT;
+        seg_order[1][seg_n[1]++] = OS_TEXT;
+        seg_order[1][seg_n[1]++] = OS_FINI;
+        seg_order[1][seg_n[1]++] = -1;
+        for (int k = 0; s2[k] >= 0; k++) seg_order[2][seg_n[2]++] = s2[k];
+        seg_order[2][seg_n[2]++] = -1;
+        seg_order[3][seg_n[3]++] = OS_RWX;
+        seg_order[3][seg_n[3]++] = -1;
+    }
     uint64_t seg_flags[4] = { PF_R, l->opt.execute_only ? PF_X : (PF_R | PF_X),
                               PF_R | PF_W, PF_R | PF_W | PF_X };
     if (single) seg_flags[0] = PF_R | PF_W | PF_X;
@@ -369,6 +405,17 @@ void layout_sections(Link *l) {
         if (e > file_end) file_end = e;
     }
     file_end = ALIGN_UP(file_end, 8);
+
+    if (!l->opt.sectionheader) {
+        os[OS_COMMENT].present = 0;
+        os[OS_SYMTAB].present = 0;
+        os[OS_STRTAB].present = 0;
+        os[OS_SHSTRTAB].present = 0;
+        l->shoff = 0;
+        l->shnum = 0;
+        l->file_size = file_end;
+        return;
+    }
 
     /* Build shstrtab and assign shndx for present sections. */
     os[OS_SHSTRTAB].present = 1;

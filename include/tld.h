@@ -168,6 +168,8 @@ typedef struct {
     const char *debug_file;
     int gdb_index;
     int detach;
+    int sectionheader;          /* emit a section header table */
+    int keep_text_section_prefix;
     char **libdirs;
     size_t nlibdirs;
     int nmagic;
