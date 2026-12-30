@@ -13,7 +13,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | ELF64 x86-64 input and output | `-m elf_x86_64` | [x] | object, archive, shared lib, PIE, EXEC, ET_DYN |
 | ELF32 x86 (i386) | `-m elf_i386` | [x] | ELFCLASS32 objects, archives and DSOs; EXEC, PIE and shared output; R_386_32/PC32/GOT32/GOT32X/PLT32/GOTOFF/GOTPC/RELATIVE/GLOB_DAT/JMP_SLOT/COPY |
 | arm64 / AArch64 (LE and BE) | `-m aarch64linux` / `aarch64elf` / `aarch64elfb` | [x] | LE supported: EM_AARCH64 output, adrp/add/ldst relocations with range checks, ADR_GOT_PAGE / LD64_GOT_LO12_NC / LD64_GOTPAGE_LO15, CALL26 / JUMP26, AArch64 PLT layout, .got and RELATIVE / GLOB_DAT / JUMP_SLOT / COPY dynamic relocations; big-endian `aarch64elfb` rejected with a clear error |
-| arm32 EABI | `-m armelf_linux_eabi` | [ ] | |
+| arm32 EABI | `-m armelf_linux_eabi` | [x] | ELFCLASS32 EM_ARM output with EABI5 e_flags; R_ARM_ABS32/TARGET1, REL32, PC24/CALL/JUMP24 (BLX for Thumb targets), MOVW/MOVT ABS+PREL, ABS8/16/12, PREL31 (.ARM.exidx), V4BX, GOT_PREL/GOT32/GOTOFF/GOTPC; ARM PLT0 + 16-byte stubs and GOT.PLT entries, JUMP_SLOT/GLOB_DAT/RELATIVE/COPY in .rel.plt/.rel.dyn; .ARM.attributes parsed, merged and emitted with hard/soft-float conflicts rejected; big-endian rejected |
 | RISC-V 32/64 (LE and BE) | `-m elf64lriscv` / `elf32lriscv` etc. | [x] | little-endian RV64 and RV32 (`elf64lriscv`/`elf32lriscv`, aliases `riscv64`/`riscv32`): EM_RISCV output, `R_RISCV_HI20`/`LO12_I`/`LO12_S`, `PCREL_HI20`/`PCREL_LO12_I`/`PCREL_LO12_S`, `GOT_HI20`, `CALL`/`CALL_PLT`, `BRANCH`/`JAL`/RVC branches, dynamic `JUMP_SLOT`/`RELATIVE`/32/64 relocations, RISC-V PLT0/stub and GOT layout in both ELF classes; big-endian `elf64briscv`/`elf32briscv` rejected with a clear error |
 | PowerPC 32/64 (BE and LE) | `-m elf64ppc` / `elf64lppc` / `elf32ppc` | [ ] | |
 | s390x | `-m elf64_s390` | [x] | EM_S390 big-endian output; R_390 PC32/PC32DBL/PLT32/PLT32DBL/PLT64, 8/12/16/20/32/64, GOT12/16/20/32/64/GOTENT/GOTOFF/GOTPC/PLTOFF, PLT layout (48-byte header, 16-byte entries) with .got/.got.plt, RELATIVE/GLOB_DAT/JUMP_SLOT/COPY dynamic relocations; clang-assembled static/PIE and explicit-relocation tests |
@@ -88,7 +88,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `@FILE` response files | [x] | |
 | `-l LIBNAME`, `--library LIBNAME` | [x] | `.so`, `.a`, linker-script `GROUP` |
 | `-o FILE`, `--output FILE` | [x] | |
-| `-m TARGET` | [x] | x86-64, AArch64 LE and i386 (`elf_i386`) targets |
+| `-m TARGET` | [x] | x86-64, AArch64 LE, i386 (`elf_i386`) and ARM EABI (`armelf_linux_eabi`) targets |
 | `--Bdynamic`, `--dy`, `--Bstatic`, `--dn`, `--static` | [x]/[x] | flags accepted; `-static` selects `.a` archives |
 | `--start-lib`, `--end-lib` | [ ] | |
 | `--whole-archive`, `--no-whole-archive` | [x] | |

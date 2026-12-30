@@ -23,7 +23,8 @@ tld -pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 -o hello \
 ```
 
 Supported today: relocatable ELF64 x86-64 objects (and ELFCLASS32 i386 objects
-with `-m elf_i386`), archives (`.a`, including
+with `-m elf_i386`, plus ELFCLASS32 ARM EABI objects with
+`-m armelf_linux_eabi`), archives (`.a`, including
 `--whole-archive`), shared libraries (`.so`, DT_NEEDED, PLT/GOT and dynamic
 relocations), PIE and non-PIE executables, shared-library output with `-soname`,
 static PIE output with `-static-pie` (self-relocating ET_DYN, no interpreter),

@@ -1201,5 +1201,8 @@ assert d.count(b'merged-string-alpha') == 1, d.count(b'merged-string-alpha')
 PYEOF2
 check shf_merge_dedup 0 $?
 
+# 39. arm32 EABI (ELFCLASS32) target suite
+if bash tests/arm32.sh "$TLD" "$OUT"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
