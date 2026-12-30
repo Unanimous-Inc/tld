@@ -1203,6 +1203,21 @@ else
     check elf32_targets 0 1
 fi
 
+# 38b. SPARC64 target: big-endian ELF64 I/O, core relocations, GOT and PLT
+if python3 tests/check_sparc64.py "$TLD" "$OUT/sparc64" > "$OUT/sparc64.out" 2>&1; then
+    for t in sparc_static sparc_exe sparc_shared; do
+        check "sparc64_$t" 0 0
+    done
+else
+    cat "$OUT/sparc64.out"
+    check sparc64_targets 0 1
+fi
+if "$TLD" -m elf32_sparc -no-pie -o "$OUT/sparc32" "$OUT/start.o" 2>"$OUT/sparc32.err"; then
+    check sparc32_unsupported 1 0
+else
+    if grep -q "not supported" "$OUT/sparc32.err"; then check sparc32_unsupported 1 1; else check sparc32_unsupported 1 0; fi
+fi
+
 
 
 # 39. dynamic linking option family (mold parity group 4)

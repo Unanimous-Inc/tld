@@ -755,9 +755,12 @@ void sym_finalize_addrs(Link *l) {
                     if (s->type == STT_GNU_IFUNC) {
                         s->resolver_addr = addr;
                         if (s->plt_idx >= 0) {
-                            s->final_addr = (l->machine == EM_AARCH64)
-                                ? aarch64_plt_entry_addr(l, s->plt_idx)
-                                : l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
+                            if (l->machine == EM_AARCH64)
+                                s->final_addr = aarch64_plt_entry_addr(l, s->plt_idx);
+                            else if (l->machine == EM_SPARCV9)
+                                s->final_addr = sparc64_plt_entry_addr(l, s->plt_idx);
+                            else
+                                s->final_addr = l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
                             s->final_sec = OS_PLT;
                         } else {
                             s->final_addr = addr;
@@ -792,6 +795,8 @@ void sym_finalize_addrs(Link *l) {
                         s->final_addr = ppc64_plt_entry_addr(l, s->plt_idx);
                     else if (l->machine == EM_LOONGARCH)
                         s->final_addr = loongarch_plt_entry_addr(l, s->plt_idx);
+                    else if (l->machine == EM_SPARCV9)
+                        s->final_addr = sparc64_plt_entry_addr(l, s->plt_idx);
                     else
                         s->final_addr = l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
                     s->final_sec = OS_PLT;
@@ -842,7 +847,8 @@ void sym_finalize_addrs(Link *l) {
                                                                : l->os[OS_GOT].vaddr;
                 if ((l->machine == EM_AARCH64 || l->machine == EM_LOONGARCH ||
                      l->machine == EM_S390 || l->machine == EM_RISCV ||
-                     l->machine == EM_PPC64) && l->os[OS_GOT].present)
+                     l->machine == EM_PPC64 || l->machine == EM_SPARCV9) &&
+                    l->os[OS_GOT].present)
                     gotbase = l->os[OS_GOT].vaddr;
                 if (strcmp(s->name, "_GLOBAL_OFFSET_TABLE_") == 0) s->final_addr = gotbase;
                 else if (strcmp(s->name, ".TOC.") == 0) s->final_addr = l->os[OS_GOT].vaddr;

@@ -212,6 +212,7 @@ void link_build_image(Link *l) {
     build_id_finalize(l);
     if (l->machine == EM_S390) s390x_bswap_image(l);
     if (l->machine == EM_PPC64) ppc64_endian_fixup(l);
+    if (l->machine == EM_SPARCV9) elf64_be_endian_fixup(l);
 }
 
 static void mem_add_ordered(Link *l, InputFile *f) {
@@ -242,14 +243,15 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
         if (!l->machine) l->machine = f->ehdr->e_machine;
         else if (f->ehdr->e_machine != (uint16_t)l->machine)
             die("%s: ELF machine %u does not match %d", f->path, f->ehdr->e_machine, l->machine);
-        if (f->ehdr->e_machine == EM_PPC64) {
+        if (f->ehdr->e_machine == EM_PPC64 || f->ehdr->e_machine == EM_SPARCV9) {
             if (l->be_set && f->be != l->be)
                 die("%s: ELF endianness does not match target", f->path);
             if (!l->be_set) { l->be = f->be; l->be_set = 1; }
         }
         if (l->machine != EM_X86_64 && l->machine != EM_AARCH64 &&
             l->machine != EM_LOONGARCH && l->machine != EM_S390 &&
-            l->machine != EM_RISCV && l->machine != EM_PPC64)
+            l->machine != EM_RISCV && l->machine != EM_PPC64 &&
+            l->machine != EM_SPARCV9)
             die("unsupported ELF machine %d", l->machine);
         files[i] = f;
         total_syms += f->nsyms;

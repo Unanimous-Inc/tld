@@ -229,6 +229,8 @@ void dyn_prepare(Link *l) {
         ppc64_dyn_prepare(l);
     else if (l->machine == EM_LOONGARCH)
         loongarch_dyn_prepare(l);
+    else if (l->machine == EM_SPARCV9)
+        sparc64_dyn_prepare(l);
     else
         os[OS_PLT].size = l->nplt ? (1 + l->nplt) * 16 : 0;
 }
@@ -241,7 +243,9 @@ static void dyn_emit(Buf *b, uint64_t tag, uint64_t val) {
 static uint64_t dynrel_target(Link *l, DynReloc *d) {
     switch (d->got_kind) {
     case 1: return l->os[OS_GOT].vaddr + d->got_off;
-    case 2: return l->os[OS_GOT_PLT].vaddr + d->got_off;
+    case 2:
+        if (l->machine == EM_SPARCV9) return l->os[OS_PLT].vaddr + d->got_off;
+        return l->os[OS_GOT_PLT].vaddr + d->got_off;
     case 3: return l->os[OS_BSS].vaddr + d->got_off;
     default:
         if (!d->isec) return 0;
@@ -262,7 +266,8 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n, int skip_rel
                         (l->machine == EM_S390) ? R_390_RELATIVE :
                         (l->machine == EM_RISCV) ? R_RISCV_RELATIVE :
                         (l->machine == EM_LOONGARCH) ? loongarch_relative_type() :
-                        (l->machine == EM_PPC64) ? R_PPC64_RELATIVE : R_X86_64_RELATIVE;
+                        (l->machine == EM_PPC64) ? R_PPC64_RELATIVE :
+                        (l->machine == EM_SPARCV9) ? R_SPARC_RELATIVE : R_X86_64_RELATIVE;
     uint32_t irel_type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
     size_t cnt = 0;
     for (size_t i = 0; i < n; i++)
@@ -389,7 +394,8 @@ void dyn_finalize(Link *l) {
         dyn_emit(&dyn, DT_RELRENT, 8);
     }
     if (l->npltrels) {
-        dyn_emit(&dyn, DT_PLTGOT, os[OS_GOT_PLT].vaddr);
+        dyn_emit(&dyn, DT_PLTGOT,
+                 l->machine == EM_SPARCV9 ? os[OS_PLT].vaddr : os[OS_GOT_PLT].vaddr);
         dyn_emit(&dyn, DT_PLTRELSZ, os[OS_RELA_PLT].size);
         dyn_emit(&dyn, DT_PLTREL, DT_RELA);
         dyn_emit(&dyn, DT_JMPREL, os[OS_RELA_PLT].vaddr);
@@ -483,6 +489,8 @@ fill_tables:
         riscv_finalize_plt(l);
     } else if (l->machine == EM_LOONGARCH) {
         loongarch_finalize_plt(l);
+    } else if (l->machine == EM_SPARCV9) {
+        sparc64_finalize_plt(l);
     } else if (os[OS_GOT_PLT].size) {
         Buf b = {0};
         buf_zero(&b, os[OS_GOT_PLT].size);
@@ -497,7 +505,7 @@ fill_tables:
     }
     if (l->machine != EM_AARCH64 && l->machine != EM_S390 &&
         l->machine != EM_RISCV && l->machine != EM_PPC64 &&
-        l->machine != EM_LOONGARCH && os[OS_PLT].size) {
+        l->machine != EM_LOONGARCH && l->machine != EM_SPARCV9 && os[OS_PLT].size) {
         Buf b = {0};
         buf_zero(&b, os[OS_PLT].size);
         uint64_t plt = os[OS_PLT].vaddr;
@@ -550,7 +558,8 @@ void dyn_apply_relocs(Link *l) {
             memcpy(l->outbuf + off, &zero, 8);
             continue;
         }
-        uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
+        uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE :
+                            (l->machine == EM_SPARCV9) ? R_SPARC_RELATIVE : R_X86_64_RELATIVE;
         uint64_t val = 0;
         if (d->type == rel_type) {
             uint64_t S = 0;
@@ -563,7 +572,8 @@ void dyn_apply_relocs(Link *l) {
                 S = l->os[OS_DYNAMIC].vaddr;
             val = S + d->addend;
         } else if (d->type == R_X86_64_64 ||
-                   (l->machine == EM_AARCH64 && d->type == R_AARCH64_ABS64)) {
+                   (l->machine == EM_AARCH64 && d->type == R_AARCH64_ABS64) ||
+                   (l->machine == EM_SPARCV9 && d->type == R_SPARC_64)) {
             val = (d->sym ? d->sym->final_addr : 0) + d->addend;
         } else {
             val = d->addend;

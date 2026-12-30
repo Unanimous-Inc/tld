@@ -450,6 +450,7 @@ void reloc_prescan(Link *l) {
     if (l->machine == EM_S390) { s390x_prescan(l); return; }
     if (l->machine == EM_RISCV) { riscv_prescan(l); return; }
     if (l->machine == EM_PPC64) { ppc64_prescan(l); return; }
+    if (l->machine == EM_SPARCV9) { sparc64_prescan(l); return; }
     if (l->machine == EM_LOONGARCH) { loongarch_prescan(l); return; }
     size_t ntasks = 0, cap = 0;
     PrescanTask *tasks = NULL;
@@ -667,6 +668,7 @@ void reloc_apply(Link *l) {
     if (l->machine == EM_S390) { s390x_apply(l); return; }
     if (l->machine == EM_RISCV) { riscv_apply(l); return; }
     if (l->machine == EM_PPC64) { ppc64_apply(l); return; }
+    if (l->machine == EM_SPARCV9) { sparc64_apply(l); return; }
     if (l->machine == EM_LOONGARCH) { loongarch_apply(l); return; }
     if (!l->outbuf) die("internal: outbuf not built");
     size_t ntasks = 0, cap = 0;

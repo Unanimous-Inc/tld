@@ -235,6 +235,8 @@ int parse_elf_file(InputFile *f) {
             be_normalize(f);
         } else if (raw_mach == EM_PPC64) {
             ppc64_normalize_be(f);
+        } else if (raw_mach == EM_SPARCV9) {
+            elf64_be_normalize(f);
         } else {
             die("%s: unsupported big-endian ELF machine %u", f->path, raw_mach);
         }
@@ -242,8 +244,11 @@ int parse_elf_file(InputFile *f) {
     }
     if (eh->e_machine != EM_X86_64 && eh->e_machine != EM_AARCH64 &&
         eh->e_machine != EM_LOONGARCH && eh->e_machine != EM_S390 &&
-        eh->e_machine != EM_RISCV && eh->e_machine != EM_PPC64)
+        eh->e_machine != EM_RISCV && eh->e_machine != EM_PPC64 &&
+        eh->e_machine != EM_SPARCV9)
         die("%s: unsupported ELF machine %u", f->path, eh->e_machine);
+    if (eh->e_machine == EM_SPARCV9 && !in_be)
+        die("%s: SPARC64 objects must be big-endian", f->path);
     if (eh->e_machine == EM_PPC64 && (eh->e_flags & 3) != 2)
         die("%s: PowerPC64 ELFv1 ABI is not supported (build objects with -mabi=elfv2)",
             f->path);
