@@ -687,7 +687,7 @@ static void add_exclude_libs(Link *l, const char *arg) {
 
 static void print_link_map(Link *l, FILE *out) {
     fprintf(out, "Sections:\n");
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &l->os[id];
         if (!o->present) continue;
         fprintf(out, " %-18s 0x%016llx 0x%08llx 0x%08llx\n", o->name,
@@ -715,6 +715,8 @@ static void print_usage(FILE *out) {
         "  -z now, -z relro, -z norelro  Dynamic linking flags\n"
         "  -z execstack, -z noexecstack, -z execstack-if-needed\n"
         "                                Stack executability (also -z execstack-noerror)\n"
+        "  -z sectionheader / -z nosectionheader\n"
+        "  -z keep-text-section-prefix   Keep .text.* output sections separate\n"
         "  -t, --trace                   Trace input files\n"
         "  -M, --print-map, --Map FILE   Print section map\n"
         "  -u SYMBOL, --undefined SYMBOL Add an undefined symbol root\n"
@@ -989,6 +991,8 @@ int main(int argc, char **argv) {
     if (getenv("TLD_REPRO") && *getenv("TLD_REPRO")) l->opt.repro = 1;
     l->opt.warn_textrel = 1;
 
+    l->opt.sectionheader = 1;
+
     InputSpec *specs = NULL;
     size_t nspecs = 0, capspecs = 0;
     int whole_archive = 0;
@@ -1169,6 +1173,14 @@ int main(int argc, char **argv) {
             else if (strcmp(v, "safe") == 0) l->opt.icf = 1;
             else if (strcmp(v, "none") == 0) l->opt.icf = 0;
             else die("unknown --icf argument: %s", v);
+        } else if (strcmp(a, "--strip-sections") == 0) {
+            l->opt.sectionheader = 0;
+        } else if (strcmp(a, "--sectionheader") == 0) {
+            l->opt.sectionheader = 1;
+        } else if (strcmp(a, "--keep-text-section-prefix") == 0) {
+            l->opt.keep_text_section_prefix = 1;
+        } else if (strcmp(a, "--no-keep-text-section-prefix") == 0) {
+            l->opt.keep_text_section_prefix = 0;
         } else if (strcmp(a, "--no-icf") == 0) {
             l->opt.icf = 0;
         } else if (strcmp(a, "--ignore-data-address-equality") == 0) {
@@ -1572,6 +1584,10 @@ int main(int argc, char **argv) {
                 l->opt.stack_size = parse_addr_value(z + 11, "-z stack-size");
             } else if (strcmp(z, "text") == 0) l->opt.text_mode = 1;
             else if (strcmp(z, "notext") == 0 || strcmp(z, "textoff") == 0) l->opt.text_mode = 0;
+            else if (strcmp(z, "sectionheader") == 0) l->opt.sectionheader = 1;
+            else if (strcmp(z, "nosectionheader") == 0) l->opt.sectionheader = 0;
+            else if (strcmp(z, "keep-text-section-prefix") == 0) l->opt.keep_text_section_prefix = 1;
+            else if (strcmp(z, "nokeep-text-section-prefix") == 0) l->opt.keep_text_section_prefix = 0;
         } else if (strcmp(a, "-m") == 0 && i + 1 < argc) {
             const char *m = argv[++i];
             if (strcmp(m, "aarch64linux") == 0 || strcmp(m, "aarch64elf") == 0 ||

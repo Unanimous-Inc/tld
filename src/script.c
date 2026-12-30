@@ -421,7 +421,7 @@ static void item_add(ScriptSection *sec, SecItem it) {
 
 static int outsec_id_by_name(Link *l, const char *name) {
     if (strcmp(name, "/DISCARD/") == 0) return -2;
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         if (l->os[id].name && strcmp(l->os[id].name, name) == 0) return id;
     }
     return -1;
@@ -1159,7 +1159,7 @@ int script_layout(Link *l, Script *s) {
     OutSection *os = l->os;
 
     if (l->ngot) { os[OS_GOT].size = l->ngot * 8; os[OS_GOT].present = 1; }
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         if (os[id].size > 0 || os[id].nins > 0 || os[id].gen.len > 0) os[id].present = 1;
     }
     if (l->has_dynamic && l->opt.dynamic_linker && !l->opt.shared) {
@@ -1343,7 +1343,7 @@ int script_layout(Link *l, Script *s) {
     uint64_t max_file[3] = { 0, 0, 0 };
     uint64_t max_mem[3] = { 0, 0, 0 };
     int count[3] = { 0, 0, 0 };
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
         if (!o->present || !(o->flags & SHF_ALLOC)) continue;
         int c = section_class(o);
@@ -1356,7 +1356,7 @@ int script_layout(Link *l, Script *s) {
 
     uint64_t hdr_vend = l->base_addr + hdr_end;
     int has_exec = 0;
-    for (int id = 0; id < OS_COUNT; id++)
+    for (int id = 0; id < l->nos; id++)
         if (os[id].present && (os[id].flags & SHF_ALLOC) && (os[id].flags & SHF_EXECINSTR))
             has_exec = 1;
     {
@@ -1387,7 +1387,7 @@ int script_layout(Link *l, Script *s) {
     l->nsegs = 3;
 
     uint64_t file_end = 0;
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
         if (!o->present || !(o->flags & SHF_ALLOC)) continue;
         o->offset = o->vaddr - l->base_addr;
@@ -1402,7 +1402,7 @@ int script_layout(Link *l, Script *s) {
     Buf shstr = {0};
     buf_append_u8(&shstr, 0);
     int shndx = 1;
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
         if (!o->present) continue;
         if (id == OS_COMMENT) continue;

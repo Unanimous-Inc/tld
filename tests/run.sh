@@ -2222,5 +2222,49 @@ readelf -SW "$OUT/er_hello_q" > "$OUT/check.out"
 grep -qE '\.rela\.text[[:space:]]+RELA' "$OUT/check.out"
 check emit_relocs_short_q 0 $?
 
+
+# 37. section header control: -z nosectionheader strips the table, still runnable
+"$TLD" -pie -z nosectionheader --dynamic-linker "$DL" -o "$OUT/hello_nosec" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check nosectionheader_run "$("$OUT/hello_nosec")" "hello from tld"
+python3 - "$OUT/hello_nosec" <<'PYEOF'
+import struct, sys
+d = open(sys.argv[1], 'rb').read(64)
+shoff = struct.unpack_from('<Q', d, 0x28)[0]
+shentsize, shnum, shstrndx = struct.unpack_from('<HHH', d, 0x3a)
+assert shoff == 0, shoff
+assert shnum == 0, shnum
+assert shstrndx == 0, shstrndx
+assert shentsize == 64, shentsize
+PYEOF
+check nosectionheader_header 0 $?
+[[ "$(stat -c %s "$OUT/hello_nosec")" -lt "$(stat -c %s "$OUT/hello")" ]]
+check nosectionheader_smaller 0 $?
+"$TLD" -pie -z sectionheader --dynamic-linker "$DL" -o "$OUT/hello_sec" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check sectionheader_run "$("$OUT/hello_sec")" "hello from tld"
+readelf -SW "$OUT/hello_sec" > "$OUT/check.out"; grep -q '\.text' "$OUT/check.out"
+check sectionheader_present 0 $?
+
+# 38. -z keep-text-section-prefix keeps .text.* output sections separate
+cat > "$OUT/ktsp.c" <<'CEOF'
+int helper_a(void) { return 3; }
+int helper_b(void) { return 4; }
+int main(void) { return (helper_a() + helper_b() == 7) ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections "$OUT/ktsp.c" -o "$OUT/ktsp.o"
+"$TLD" -pie -z keep-text-section-prefix --dynamic-linker "$DL" -o "$OUT/ktsp" "${CRT_PIE[@]}" "$OUT/ktsp.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/ktsp"; check keep_text_prefix_run 0 $?
+readelf -SW "$OUT/ktsp" > "$OUT/check.out"
+grep -qE '\.text\.helper_a[[:space:]]+PROGBITS' "$OUT/check.out"
+check keep_text_prefix_helper_a 0 $?
+grep -qE '\.text\.main[[:space:]]+PROGBITS' "$OUT/check.out"
+check keep_text_prefix_main 0 $?
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/ktsp_merged" "${CRT_PIE[@]}" "$OUT/ktsp.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/ktsp_merged"; check keep_text_merged_run 0 $?
+readelf -SW "$OUT/ktsp_merged" > "$OUT/check.out"
+if grep -qE '\.text\.helper_a[[:space:]]+PROGBITS' "$OUT/check.out"; then check keep_text_merged_no_split 0 1; else check keep_text_merged_no_split 0 0; fi
+"$TLD" -pie -z keep-text-section-prefix -z nokeep-text-section-prefix --dynamic-linker "$DL" -o "$OUT/ktsp_off" "${CRT_PIE[@]}" "$OUT/ktsp.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/ktsp_off" > "$OUT/check.out"
+if grep -qE '\.text\.helper_a[[:space:]]+PROGBITS' "$OUT/check.out"; then check keep_text_prefix_off 0 1; else check keep_text_prefix_off 0 0; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -48,7 +48,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Dynamic relocations | `.rela.dyn`, `.rela.plt` | [x] | RELATIVE, GLOB_DAT, JUMP_SLOT, 64, COPY |
 | Copy relocations | `R_X86_64_COPY`, `-z nocopyreloc` | [x] | aliases in one DSO share a copy in `.bss`; non-PIE absolute references promote to copy/canonical PLT (mold copyrel, abs-reloc-promotion) |
 | Symbol tables in output | `.symtab`, `.strtab` | [x] | default on, `-s` strips |
-| Section header control | `-z sectionheader` / `-z nosectionheader` | [x] / [ ] | section headers emitted |
+| Section header control | `-z sectionheader` / `-z nosectionheader`, `-z keep-text-section-prefix` | [x] | table emitted by default; `-z nosectionheader`/`--strip-sections` writes no table (e_shoff=e_shnum=e_shstrndx=0); `-z keep-text-section-prefix` emits each `.text.*` as its own output section |
 | `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [x] | concatenated; `.eh_frame_hdr` binary-search table emitted by default (CIE/FDE parse, pcrel sdata4 entries, PT_GNU_EH_FRAME), `--no-eh-frame-hdr` drops section and phdr |
 | `.hash` (SysV) | `--hash-style=sysv` | [x] | |
 | `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [x] | gnu default, sysv, both, none |
@@ -153,11 +153,11 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `-z now`, `-z lazy` | [x] | |
 | `-z relro`, `-z norelro`, `-z rodynamic` | [x]/[x] | relro/norelro and read-only `.dynamic` (`-z rodynamic`) |
 | `-z global`, `-z initfirst`, `-z interpose`, `-z nodelete`, `-z nodlopen`, `-z nodump`, `-z origin` | [x] | DF_1_{GLOBAL,INITFIRST,INTERPOSE,NODELETE,NOOPEN,NODUMP,ORIGIN} and DF_ORIGIN |
-| `-z keep-text-section-prefix`, `-z nokeep-text-section-prefix` | [ ] | |
+| `-z keep-text-section-prefix`, `-z nokeep-text-section-prefix` | [x] | keeps each `.text.*` input section as its own output section |
 | `-z start-stop-visibility=[hidden,protected]` | [x] | `__start_SECNAME`/`__stop_SECNAME` markers created, hidden by default, exported as protected with `=protected` |
 | `-z nocopyreloc` | [x] | refuses copy relocation with an error asking for -fPIC |
 | `-z rewrite-endbr`, `-z norewrite-endbr` | [x] | x86-64 landing pads replaced with NOPs unless the function address is taken or exported; `-z norewrite-endbr` keeps them |
-| `-z sectionheader`, `-z nosectionheader` | [x]/[ ] | |
+| `-z sectionheader`, `-z nosectionheader` | [x] | `--strip-sections` alias; drops the section header table |
 | `-z execstack`, `-z noexecstack`, `-z execstack-noerror`, `-z execstack-if-needed` | [x] | PT_GNU_STACK PF_X control |
 | `-z text`, `-z notext`, `-z textoff` | [x] | text relocation policy (TEXTREL emitted, `-z text` errors) |
 | `--Bsymbolic`, `--Bsymbolic-functions`, `--Bsymbolic-non-weak`, `--Bsymbolic-non-weak-functions`, `--Bno-symbolic` | [x] | shared-library definitions bind locally (no PLT/dynamic preemption) per selected symbol class; `--Bno-symbolic` restores preemptible exports |

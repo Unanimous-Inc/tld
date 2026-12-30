@@ -175,13 +175,14 @@ void link_build_image(Link *l) {
     eh.e_phnum = (uint16_t)l->nphdr;
     eh.e_shentsize = sizeof(Elf64_Shdr);
     eh.e_shnum = (uint16_t)l->shnum;
-    eh.e_shstrndx = (uint16_t)os[OS_SHSTRTAB].shndx;
+    eh.e_shstrndx = os[OS_SHSTRTAB].shndx > 0 ? (uint16_t)os[OS_SHSTRTAB].shndx : 0;
 
     memcpy(l->outbuf, &eh, sizeof(eh));
     memcpy(l->outbuf + sizeof(eh), ph, (size_t)np * sizeof(Elf64_Phdr));
     free(ph);
 
     /* section headers */
+    if (l->shnum == 0) { build_id_finalize(l); return; }
     Elf64_Shdr *sh = (Elf64_Shdr *)(l->outbuf + l->shoff);
     memset(sh, 0, l->shnum * sizeof(Elf64_Shdr));
     for (int id = 0; id < l->nos; id++) {
