@@ -49,8 +49,10 @@ and an IR input without a usable plugin fails with a diagnostic. Build systems
 can swap tld in as the linker the mold way: `tld -run make` runs a command with
 `ld`/`ld.bfd`/`ld.gold`/`ld.lld` redirected to tld, `tld -B DIR` populates such
 a wrapper directory for `CC="gcc -B DIR"` or `-DCMAKE_LINKER=DIR/ld`, and
-`LD=DIR/ld` works directly. The full mold parity checklist and the remaining
-gaps are in `docs/mold-parity.md`.
+`LD=DIR/ld` works directly. Linking is deterministic, and `--repro` (or
+`TLD_REPRO=1`) writes `<output>.tar` with the exported command line (`command`,
+replayable as `tld @command`) and every input file for a bit-identical rebuild.
+The full mold parity checklist and the remaining gaps are in `docs/mold-parity.md`.
 
 ## Test
 

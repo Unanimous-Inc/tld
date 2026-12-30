@@ -30,7 +30,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Relocatable output | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, copies and retargets relocations without applying them |
 | Linker scripts | `-T FILE`, `--script FILE`, `--default-script` | [x] | SECTIONS/MEMORY placement, dot/PROVIDE assignments, GROUP/INPUT/OUTPUT expansion |
 | Binary output | `--oformat=binary` | [x] | raw allocated sections, no ELF/section headers |
-| Reproducible output / repro | `--repro` | [ ] | |
+| Reproducible output / repro | `--repro` | [x] | output is deterministic (same inputs and options give bit-identical output, digest build-ids included); `--repro` (or `TLD_REPRO=1`) writes `<output>.tar` holding `command` and every input file; extract the tar and replay with `tld @command` for a bit-identical rebuild (tests: repro_tar_exists, repro_tar_command, repro_tar_input, repro_rebuild_identical, repro_deterministic, repro_env_tar) |
 | Map file | `-M`, `--print-map`, `--Map FILE` | [x] | basic section table |
 | Dependency file (Make) | `--dependency-file=FILE` | [x] | one Make rule with all input files |
 | CMake / autotools drop-in | `mold -run`, `-B` wrapper, `LD=mold` | [x] | `tld -run CMD...` builds with a temp `ld` wrapper dir on `PATH` and `LD`; `tld -B DIR` / `--wrapper-dir DIR` creates persistent `ld`/`ld.bfd`/`ld.gold`/`ld.lld` symlinks for `gcc -B`, `CC=`, CMake, autotools; `LD=DIR/ld` works directly |
@@ -139,7 +139,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--chroot DIR`, `--sysroot DIR` | [x] | `--chroot` chroots before opening inputs; `--sysroot` prefixes absolute input and library search paths (tests: chroot_link, chroot_runs, sysroot_input, sysroot_eq_form) |
 | `--run COMMAND ARG...` | [ ] | |
 | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, preserves relocations |
-| `--repro` | [ ] | |
+| `--repro` | [x] | tarball reproducer as `<output>.tar` with `command` replay file and input files; `TLD_REPRO=1` enables it too (tests: repro_tar_*, repro_rebuild_identical, repro_deterministic) |
 | `-T FILE`, `--script FILE` | [x] | library `GROUP`/`INPUT`/`AS_NEEDED` plus SECTIONS/MEMORY placement and assignments |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | [ ] | accepted, section not generated |
 | `--hash-style [sysv,gnu,both,none]` | [x] | |

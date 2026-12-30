@@ -172,6 +172,7 @@ typedef struct {
     uint64_t common_page_size;
     uint64_t stack_size;
     const char *package_metadata;
+    int repro;
 } Options;
 
 /* ---------- input model ---------- */
@@ -477,6 +478,11 @@ typedef struct Link {
     uint64_t *needed_off;
     uint64_t bss_used;
 
+    char **repro_inputs;
+    size_t nrepro_inputs;
+    char **repro_argv;
+    int repro_argc;
+
     int has_dynamic;
     int output_type;      /* ET_EXEC or ET_DYN */
     uint64_t base_addr;
@@ -604,6 +610,7 @@ void icf_fold(Link *l);
 /* layout.c */
 void outsec_init(Link *l);
 void layout_size_inputs(Link *l);
+void repro_write(Link *l);
 void layout_sections(Link *l);
 void rwx_segment_check(Link *l);
 void copy_input_sections(Link *l);

@@ -112,6 +112,20 @@ echo "-pie --dynamic-linker $DL -o $OUT/hello_resp ${CRT_PIE[*]} $OUT/hello.o -l
 "$TLD" @"$OUT/args.rsp"
 check response_file "$("$OUT/hello_resp")" "hello from tld"
 
+# 11b. --repro tarball archives inputs + command line; rebuild is bit-identical
+"$TLD" --repro --build-id=sha1 -o "$OUT/repro_a" "$OUT/start.o"
+check repro_tar_exists 1 "$(test -f "$OUT/repro_a.tar" && echo 1 || echo 0)"
+check repro_tar_command 1 "$(tar -tf "$OUT/repro_a.tar" | grep -qx command && echo 1 || echo 0)"
+check repro_tar_input 1 "$(tar -tf "$OUT/repro_a.tar" | grep -q 'start\.o$' && echo 1 || echo 0)"
+rm -rf "$OUT/repro_extract"; mkdir -p "$OUT/repro_extract"
+tar -xf "$OUT/repro_a.tar" -C "$OUT/repro_extract"
+( cd "$OUT/repro_extract" && "$TLD" @command )
+if cmp -s "$OUT/repro_a" "$OUT/repro_extract/$OUT/repro_a"; then check repro_rebuild_identical 0 0; else check repro_rebuild_identical 0 1; fi
+"$TLD" --build-id=sha1 -o "$OUT/repro_b" "$OUT/start.o"
+if cmp -s "$OUT/repro_a" "$OUT/repro_b"; then check repro_deterministic 0 0; else check repro_deterministic 0 1; fi
+TLD_REPRO=1 "$TLD" -o "$OUT/repro_env" "$OUT/start.o"
+check repro_env_tar 1 "$(test -f "$OUT/repro_env.tar" && echo 1 || echo 0)"
+
 # 12. in-process link API (tld_link_memory): two in-memory objects, run output
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_a.c -o "$OUT/mem_a.o"
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_b.c -o "$OUT/mem_b.o"
