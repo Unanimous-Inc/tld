@@ -135,12 +135,8 @@ static void prof_mark(const char *name) {
 }
 static void prof_committed(void) {
     if (!prof_on) return;
-    double t = now_ms();
-    long f = minflt_now();
-    fprintf(stderr, "tld-phase %-10s %8.3f ms  flt %ld\n", "committed", t - prof_start,
-            f - prof_flt_start);
-    prof_last = t;
-    prof_flt_last = f;
+    fprintf(stderr, "tld-phase %-10s %8.3f ms  flt %ld\n", "committed",
+            prof_last - prof_start, prof_flt_last - prof_flt_start);
 }
 
 
@@ -2170,8 +2166,11 @@ int main(int argc, char **argv) {
                 die("required symbol '%s' is not defined", l->require_defined[i]);
         }
         prof_mark("resolve");
+        prof_mark("gc");
+        prof_mark("merge");
         relocout_run(l);
         prof_mark("reloc");
+        prof_mark("write");
         if (l->opt.repro) repro_write(l);
         prof_mark("close");
         prof_committed();

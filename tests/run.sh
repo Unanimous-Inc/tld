@@ -2561,7 +2561,7 @@ f2=$(symval "$OUT/common_unsorted" common_first); b2=$(symval "$OUT/common_unsor
 if [[ -n "$f2" && -n "$b2" ]]; then check no_sort_common_symbols 0 0; else check no_sort_common_symbols 0 1; fi
 
 # 42. TLD_PROFILE=1 reports the canonical phase timers
-"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/prof_off" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/prof_off.err"
+env -u TLD_PROFILE "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/prof_off" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/prof_off.err"
 if grep -q '^tld-phase ' "$OUT/prof_off.err"; then check profile_off_silent 0 1; else check profile_off_silent 0 0; fi
 TLD_PROFILE=1 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/prof_on" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/prof_on.err"
 prof_phases=$(awk '/^tld-phase /{printf "%s ", $2}' "$OUT/prof_on.err")
@@ -2572,6 +2572,9 @@ else
     check profile_committed_line 0 1
 fi
 check profile_on_runs "$("$OUT/prof_on")" "hello from tld"
+TLD_PROFILE=1 "$TLD" -r -o "$OUT/prof_r.o" "$OUT/reloc_a.o" "$OUT/reloc_b.o" 2> "$OUT/prof_r.err"
+prof_r_phases=$(awk '/^tld-phase /{printf "%s ", $2}' "$OUT/prof_r.err")
+check profile_relocatable_phases "$prof_r_phases" "map parse resolve gc merge reloc write close committed "
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -56,3 +56,7 @@ Use the suite's own `@rsp` unchanged and do not add `--no-fork` (that is the
 mold-only flag). Quote the machine load average and the run count with any
 timing; phase times move with load and with filesystem page cache, so compare
 only runs taken under the same conditions.
+
+Relocatable (`-r`) links emit the same nine phases in the same order; `gc` and
+`merge` do no work there, and the whole relocatable image build is counted in
+`reloc`.
