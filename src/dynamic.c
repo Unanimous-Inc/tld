@@ -263,7 +263,8 @@ static uint64_t local_sym_addr(InputFile *f, uint32_t idx) {
     return isec_addr(L, is, es->st_value);
 }
 
-static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n, int skip_relative) {
+static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n, int skip_relative,
+                          size_t cnt) {
     uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE :
                         (l->machine == EM_S390) ? R_390_RELATIVE :
                         (l->machine == EM_RISCV) ? R_RISCV_RELATIVE :
@@ -271,10 +272,10 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n, int skip_rel
                         (l->machine == EM_PPC64) ? R_PPC64_RELATIVE :
                         (l->machine == EM_SPARCV9) ? R_SPARC_RELATIVE : R_X86_64_RELATIVE;
     uint32_t irel_type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
-    size_t cnt = 0;
-    for (size_t i = 0; i < n; i++)
-        if (!(skip_relative && arr[i].type == rel_type)) cnt++;
-    buf_zero(b, cnt * 24);
+    Elf64_Rela *out = xmalloc((cnt ? cnt : 1) * sizeof(Elf64_Rela));
+    b->p = (uint8_t *)out;
+    b->len = cnt * sizeof(Elf64_Rela);
+    b->cap = b->len;
     size_t j = 0;
     for (size_t i = 0; i < n; i++) {
         DynReloc *d = &arr[i];
@@ -307,15 +308,13 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n, int skip_rel
             uint64_t S = d->sym ? d->sym->resolver_addr : 0;
             addend = S + d->addend;
         }
-        Elf64_Rela r;
-        r.r_offset = target;
-        r.r_info = ((uint64_t)symidx << 32) | d->type;
-        r.r_addend = (int64_t)addend;
-        buf_put(b, j * 24, &r, 24);
+        out[j].r_offset = target;
+        out[j].r_info = ((uint64_t)symidx << 32) | d->type;
+        out[j].r_addend = (int64_t)addend;
         j++;
     }
-    if (b->len != j * 24)
-        die("internal: dynamic relocation table size mismatch");
+    if (j != cnt)
+        die("internal: dynamic relocation count mismatch (%zu vs %zu)", j, cnt);
 }
 
 void dyn_finalize(Link *l) {
@@ -356,12 +355,13 @@ void dyn_finalize(Link *l) {
 
     if (os[OS_RELA_DYN].size) {
         Buf b = {0};
-        fill_rela_buf(l, &b, l->dynrels, l->ndynrels, l->opt.pack_dyn_relocs);
+        fill_rela_buf(l, &b, l->dynrels, l->ndynrels, l->opt.pack_dyn_relocs,
+                      l->n_dynrels_emitted);
         os[OS_RELA_DYN].gen = b;
     }
     if (os[OS_RELA_PLT].size) {
         Buf b = {0};
-        fill_rela_buf(l, &b, l->pltrels, l->npltrels, 0);
+        fill_rela_buf(l, &b, l->pltrels, l->npltrels, 0, l->npltrels);
         os[OS_RELA_PLT].gen = b;
     }
 
@@ -593,9 +593,7 @@ static int cmp_u64(const void *a, const void *b) {
 
 void relr_build(Link *l) {
     uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
-    size_t n = 0;
-    for (size_t i = 0; i < l->ndynrels; i++)
-        if (l->dynrels[i].type == rel_type) n++;
+    size_t n = l->ndynrels - l->n_dynrels_emitted;
     uint64_t *offs = xmalloc((n ? n : 1) * sizeof(uint64_t));
     size_t k = 0;
     for (size_t i = 0; i < l->ndynrels; i++) {
