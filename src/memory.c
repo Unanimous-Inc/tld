@@ -281,6 +281,7 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
     tls_prepare(l);
     symtab_finalize(l);
     dyn_finalize(l);
+    debug_finalize(l);
     build_outbuf(l);
     reloc_apply(l);
     eh_frame_finalize(l);

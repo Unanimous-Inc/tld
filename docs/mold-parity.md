@@ -68,7 +68,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | LTO (LLVM plugin, modern LTO) | plugin interface | [x] | LLVM gold plugin (`LLVMgold.so` / `liblto_plugin.so`) loaded via `-plugin`, `TLD_LTO_PLUGIN`, or search; full LTO from raw LLVM bitcode and ELF `.llvm.lto` (`SHT_LLVM_LTO`) sections; GCC LTO bytecode and ThinLTO index not supported |
 | Relocation relaxation | `--relax` / `--no-relax` | [x] | x86-64 GOTPCRELX/REX_GOTPCRELX: mov from GOT becomes `lea`, indirect call becomes direct call, for local definitions; on by default, `--no-relax` keeps the GOT path |
 | Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
-| Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [ ] | |
+| Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [x] | `.debug_*` sections passed through with relocations applied; `--compress-debug-sections=none,zlib,zlib:N,zstd,zstd:N` (and `-z compress-debug-sections=...`) emits gABI `SHF_COMPRESSED` zlib/zstd sections; `--compact-debug` DWARF compaction not implemented |
 | Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | |
 | RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [x] | writable+executable input sections land in a `.rwx` section and its own RWE LOAD segment; warns by default, `--error-rwx-segments` refuses, `--no-warn-rwx-segments` / `--no-error-rwx-segments` turn each off |
 | SHF_MERGE string merging | `.rodata.str*` | [x] | SHF_STRINGS `.rodata.str*` and fixed-size SHF_MERGE sections are deduplicated and shared; symbols and relocations into merged sections are remapped (`tests/run.sh` shf_merge) |
@@ -168,7 +168,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |
 | `--relax`, `--no-relax` | [x] | x86-64 GOTPCRELX relaxation |
 | `--fat-lto-objects`, `--no-fat-lto-objects` | [x] | fat LTO objects link their native code with `--fat-lto-objects`, LTO IR by default (tests: fat_lto_native_*, fat_lto_ir_*) |
-| `--compact-debug`, `--compress-debug-sections=...` | [ ] | |
+| `--compact-debug`, `--compress-debug-sections=...` | [ ] | `--compress-debug-sections=none,zlib,zlib-gabi,zlib:N,zstd,zstd:N` and `-z compress-debug-sections=...` supported; `--compact-debug` (DWARF compaction) still missing |
 | `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | |
 | `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [x] | RWX LOAD segment diagnostics |
 | `--warn-textrel`, `--warn-shared-textrel`, `--no-warn-textrel` | [x] | text relocation diagnostics |
