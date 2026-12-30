@@ -759,7 +759,7 @@ check script_data_addr 0 $?
 readelf -sW "$OUT/script_place" > "$OUT/check.out"
 grep -qE '0000000000000042 .* ABS script_const' "$OUT/check.out"
 check script_const 0 $?
-grep -qE '0000000000410000 .* 4 script_var' "$OUT/check.out"
+grep -qE '0000000000410000 +[0-9]+ +NOTYPE +GLOBAL +DEFAULT +[0-9]+ +script_var' "$OUT/check.out"
 check script_provide_no_override 0 $?
 grep -qE '0000000000401014 .* ABS script_text_end' "$OUT/check.out"
 check script_provide_referenced 0 $?
@@ -776,6 +776,9 @@ TLD_OUTBUF=write "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/hello_trunc" "${CRT
 check output_truncate "$("$OUT/hello_trunc")" "hello from tld"
 [[ "$(stat -c %s "$OUT/hello_trunc")" -lt 200000 ]]
 check output_truncate_size 0 $?
+
+# 37. i386 (ELFCLASS32) target suite
+if bash tests/i386.sh "$TLD" "$OUT"; then pass=$((pass+1)); else fail=$((fail+1)); fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

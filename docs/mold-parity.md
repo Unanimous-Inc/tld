@@ -11,7 +11,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Feature | Option / file format | Status | Notes |
 |---|---|---|---|
 | ELF64 x86-64 input and output | `-m elf_x86_64` | [x] | object, archive, shared lib, PIE, EXEC, ET_DYN |
-| ELF32 x86 (i386) | `-m elf_i386` | [ ] | |
+| ELF32 x86 (i386) | `-m elf_i386` | [x] | ELFCLASS32 objects, archives and DSOs; EXEC, PIE and shared output; R_386_32/PC32/GOT32/GOT32X/PLT32/GOTOFF/GOTPC/RELATIVE/GLOB_DAT/JMP_SLOT/COPY |
 | arm64 / AArch64 (LE and BE) | `-m aarch64linux` / `aarch64elf` / `aarch64elfb` | [x] | LE supported: EM_AARCH64 output, adrp/add/ldst relocations with range checks, ADR_GOT_PAGE / LD64_GOT_LO12_NC / LD64_GOTPAGE_LO15, CALL26 / JUMP26, AArch64 PLT layout, .got and RELATIVE / GLOB_DAT / JUMP_SLOT / COPY dynamic relocations; big-endian `aarch64elfb` rejected with a clear error |
 | arm32 EABI | `-m armelf_linux_eabi` | [ ] | |
 | RISC-V 32/64 (LE and BE) | `-m elf64lriscv` / `elf32lriscv` etc. | [ ] | |
@@ -88,7 +88,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `@FILE` response files | [x] | |
 | `-l LIBNAME`, `--library LIBNAME` | [x] | `.so`, `.a`, linker-script `GROUP` |
 | `-o FILE`, `--output FILE` | [x] | |
-| `-m TARGET` | [x] | x86-64 and AArch64 LE targets |
+| `-m TARGET` | [x] | x86-64, AArch64 LE and i386 (`elf_i386`) targets |
 | `--Bdynamic`, `--dy`, `--Bstatic`, `--dn`, `--static` | [x]/[x] | flags accepted; `-static` selects `.a` archives |
 | `--start-lib`, `--end-lib` | [ ] | |
 | `--whole-archive`, `--no-whole-archive` | [x] | |
