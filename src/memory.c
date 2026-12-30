@@ -207,7 +207,26 @@ void link_build_image(Link *l) {
         }
         else if (id == OS_RELA_DYN || id == OS_RELA_PLT) { s->sh_link = (uint32_t)os[OS_DYNSYM].shndx; }
         else if (id == OS_DYNAMIC) { s->sh_link = (uint32_t)os[OS_DYNSTR].shndx; }
-        else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = (uint32_t)(1 + l->nlocal_out_syms); }
+        else if (id == OS_SYMTAB) {
+            s->sh_link = (uint32_t)os[OS_STRTAB].shndx;
+            s->sh_info = l->symtab_first_global ? (uint32_t)l->symtab_first_global
+                                                : (uint32_t)(1 + l->nlocal_out_syms);
+        }
+    }
+    for (size_t i = 0; i < l->nerels; i++) {
+        EmitRelSec *e = &l->erels[i];
+        if (e->shndx <= 0) continue;
+        Elf64_Shdr *s = &sh[e->shndx];
+        s->sh_name = e->name_off;
+        s->sh_type = SHT_RELA;
+        s->sh_flags = SHF_INFO_LINK;
+        s->sh_addr = 0;
+        s->sh_offset = e->offset;
+        s->sh_size = e->size;
+        s->sh_link = (uint32_t)os[OS_SYMTAB].shndx;
+        s->sh_info = (uint32_t)os[e->outsec].shndx;
+        s->sh_addralign = 8;
+        s->sh_entsize = sizeof(Elf64_Rela);
     }
     build_id_finalize(l);
     if (l->machine == EM_S390) s390x_bswap_image(l);

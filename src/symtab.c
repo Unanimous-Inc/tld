@@ -22,8 +22,27 @@ static int local_sym_eligible(Link *l, const char *name, size_t len, uint8_t typ
     return 1;
 }
 
+static int outsec_present_for_symtab(Link *l, int id) {
+    if (id == OS_COMMENT) return 0;
+    if (id == OS_SHSTRTAB) return 1;
+    OutSection *o = &l->os[id];
+    if (o->size > 0 || o->nins > 0 || o->gen.len > 0) return 1;
+    if (id == OS_INTERP && l->has_dynamic && l->opt.dynamic_linker &&
+        !l->opt.shared && !l->opt.no_dynamic_linker)
+        return 1;
+    return 0;
+}
+
 void symtab_prepare(Link *l) {
     if (!l->opt.emit_symtab) return;
+    int nsyms_sec = 0;
+    if (l->opt.emit_relocs) {
+        for (int id = 0; id < OS_COUNT; id++) {
+            if (!outsec_present_for_symtab(l, id)) continue;
+            l->os_secsym[id] = ++nsyms_sec;
+        }
+    }
+    l->nsymtab_secsyms = nsyms_sec;
     size_t strsize = 1;
     size_t count = 0;
 
@@ -61,7 +80,6 @@ void symtab_prepare(Link *l) {
     uint8_t *strp = thread_alloc(strsize);
     strp[0] = 0;
     size_t pos = 1;
-
     for (size_t si = 0; si < l->nsym_all; si++) {
         Symbol *s = l->sym_all[si];
         if (!global_sym_eligible(l, s)) continue;
@@ -119,7 +137,8 @@ void symtab_prepare(Link *l) {
     Buf str = { .p = strp, .len = strsize, .cap = strsize };
     l->os[OS_STRTAB].gen = str;
     l->os[OS_STRTAB].size = strsize;
-    l->os[OS_SYMTAB].size = (count + 1) * 24;
+    l->os[OS_SYMTAB].size = (size_t)(nsyms_sec + 1 + count) * 24;
+    l->symtab_first_global = 1 + nsyms_sec + l->nlocal_out_syms;
 }
 
 void symtab_finalize(Link *l) {
@@ -127,7 +146,16 @@ void symtab_finalize(Link *l) {
     if (!l->os[OS_SYMTAB].size) return;
     size_t tabsize = l->os[OS_SYMTAB].size;
     uint8_t *tabp = thread_alloc(tabsize);
-    size_t idx = 1;
+    for (int id = 0; id < OS_COUNT; id++) {
+        int idx = l->os_secsym[id];
+        if (!idx) continue;
+        Elf64_Sym es;
+        memset(&es, 0, sizeof(es));
+        es.st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
+        es.st_shndx = (uint16_t)l->os[id].shndx;
+        memcpy(tabp + (size_t)idx * 24, &es, 24);
+    }
+    size_t idx = 1 + (size_t)l->nsymtab_secsyms;
     for (size_t i = 0; i < l->nlocal_out_syms; i++) {
         LocalSymOut *lo = &l->local_out_syms[i];
         Elf64_Sym es;
@@ -150,6 +178,7 @@ void symtab_finalize(Link *l) {
         memcpy(tabp + idx * 24, &es, 24);
         idx++;
     }
+    l->symtab_first_global = (int)idx;
     for (size_t i = 0; i < l->nout_syms; i++) {
         Symbol *s = l->out_syms[i];
         Elf64_Sym es;
@@ -179,6 +208,7 @@ void symtab_finalize(Link *l) {
             es.st_info = ELF64_ST_INFO(STB_WEAK, type);
         }
         es.st_other = s->visibility;
+        s->out_sym_idx = (int)idx;
         memcpy(tabp + idx * 24, &es, 24);
         idx++;
     }

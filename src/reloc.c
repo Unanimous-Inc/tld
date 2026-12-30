@@ -776,3 +776,119 @@ void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, si
         }
     }
 }
+
+/* ---------- --emit-relocs ---------- */
+
+void emit_relocs_prepare(Link *l) {
+    if (!l->opt.emit_relocs) return;
+    size_t counts[OS_COUNT] = {0};
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->shdrs) continue;
+        for (int si = 0; si < f->nisec; si++) {
+            Elf64_Shdr *rsh = &f->shdrs[si];
+            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
+            uint32_t ti = rsh->sh_info;
+            if (ti >= (uint32_t)f->nisec) continue;
+            InputSection *target = &f->isecs[ti];
+            if (target->discarded || target->folded || target->outsec < 0) continue;
+            counts[target->outsec] += rsh->sh_size / sizeof(Elf64_Rela);
+        }
+    }
+    size_t n = 0;
+    for (int id = 0; id < OS_COUNT; id++)
+        if (counts[id]) n++;
+    l->erels = xcalloc(n ? n : 1, sizeof(EmitRelSec));
+    l->nerels = n;
+    size_t k = 0;
+    for (int id = 0; id < OS_COUNT; id++) {
+        if (!counts[id]) continue;
+        EmitRelSec *e = &l->erels[k++];
+        e->outsec = id;
+        char *nm = xmalloc(strlen(l->os[id].name) + 8);
+        snprintf(nm, strlen(l->os[id].name) + 8, ".rela%s", l->os[id].name);
+        e->name = nm;
+        e->size = counts[id] * 24;
+        e->shndx = -1;
+    }
+}
+
+static EmitRelSec *find_erel(Link *l, int outsec) {
+    for (size_t i = 0; i < l->nerels; i++)
+        if (l->erels[i].outsec == outsec) return &l->erels[i];
+    return NULL;
+}
+
+void emit_relocs_finalize(Link *l) {
+    if (!l->opt.emit_relocs || !l->nerels) return;
+    for (size_t i = 0; i < l->nerels; i++) {
+        EmitRelSec *e = &l->erels[i];
+        buf_zero(&e->gen, e->size);
+        e->written = 0;
+    }
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->shdrs || !f->syms) continue;
+        for (int si = 0; si < f->nisec; si++) {
+            Elf64_Shdr *rsh = &f->shdrs[si];
+            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
+            uint32_t ti = rsh->sh_info;
+            if (ti >= (uint32_t)f->nisec) continue;
+            InputSection *target = &f->isecs[ti];
+            if (target->discarded || target->folded || target->outsec < 0) continue;
+            EmitRelSec *e = find_erel(l, target->outsec);
+            if (!e) continue;
+            const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
+            size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+            for (size_t ri = 0; ri < n; ri++) {
+                const Elf64_Rela *r = &rels[ri];
+                uint32_t type = ELF64_R_TYPE(r->r_info);
+                uint32_t symidx = ELF64_R_SYM(r->r_info);
+                uint64_t out_sym = 0;
+                int64_t addend = r->r_addend;
+                if (symidx != 0) {
+                    if (symidx >= f->nsyms)
+                        die("%s: relocation references bad symbol index %u", f->path, symidx);
+                    Elf64_Sym *es = &f->syms[symidx];
+                    uint8_t bind = ELF64_ST_BIND(es->st_info);
+                    uint8_t stype = ELF64_ST_TYPE(es->st_info);
+                    if (bind == STB_LOCAL) {
+                        if (es->st_shndx == SHN_ABS) {
+                            addend += (int64_t)es->st_value;
+                        } else if (es->st_shndx < (uint32_t)f->nisec) {
+                            InputSection *is = &f->isecs[es->st_shndx];
+                            if (is->outsec >= 0) {
+                                out_sym = (uint64_t)l->os_secsym[is->outsec];
+                                if (stype != STT_SECTION)
+                                    addend += (int64_t)(is->out_off + es->st_value);
+                                else
+                                    addend += (int64_t)is->out_off;
+                            }
+                        }
+                    } else {
+                        Symbol *gs = f->symmap ? f->symmap[symidx] : NULL;
+                        if (!gs && es->st_name && f->strtab)
+                            gs = sym_find(f->strtab + es->st_name);
+                        if (gs && gs->out_sym_idx > 0) {
+                            out_sym = (uint64_t)gs->out_sym_idx;
+                        } else if (gs && gs->abs_sec == SHN_ABS) {
+                            addend += (int64_t)gs->final_addr;
+                        } else if (gs && gs->final_sec >= 0) {
+                            out_sym = (uint64_t)l->os_secsym[gs->final_sec];
+                            if (gs->final_addr >= l->os[gs->final_sec].vaddr)
+                                addend += (int64_t)(gs->final_addr - l->os[gs->final_sec].vaddr);
+                        }
+                    }
+                }
+                Elf64_Rela nr;
+                nr.r_offset = l->os[target->outsec].vaddr + target->out_off + r->r_offset;
+                nr.r_info = (out_sym << 32) | (uint64_t)type;
+                nr.r_addend = addend;
+                if (e->written * 24 + 24 > e->size)
+                    die("internal: emitted relocation overflow in %s", e->name);
+                buf_put(&e->gen, e->written * 24, &nr, 24);
+                e->written++;
+            }
+        }
+    }
+}

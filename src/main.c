@@ -1524,6 +1524,8 @@ int main(int argc, char **argv) {
             else die("--pack-dyn-relocs=%s is not supported (only relr and none)", v);
         } else if (strcmp(a, "--pack-dyn-relocs") == 0) {
             l->opt.pack_dyn_relocs = 1;
+        } else if (strcmp(a, "--emit-relocs") == 0 || strcmp(a, "-q") == 0) {
+            l->opt.emit_relocs = 1;
         } else if ((strcmp(a, "-z") == 0 && i + 1 < argc) ||
                    (strncmp(a, "-z", 2) == 0 && a[2])) {
             const char *z = a[2] ? a + 2 : argv[++i];
@@ -1974,9 +1976,10 @@ int main(int argc, char **argv) {
                      l->opt.static_pie;
     textrel_check(l);
     if (l->has_dynamic) dyn_prepare(l);
-    symtab_prepare(l);
     build_id_prepare(l);
     package_metadata_prepare(l);
+    symtab_prepare(l);
+    emit_relocs_prepare(l);
     prof_mark("prepare");
 
     layout_sections(l);
@@ -1998,6 +2001,7 @@ int main(int argc, char **argv) {
     symtab_finalize(l);
     dyn_finalize(l);
     debug_finalize(l);
+    emit_relocs_finalize(l);
     prof_mark("finalize");
     build_outbuf(l);
     prof_mark("copy");
