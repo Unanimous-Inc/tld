@@ -491,6 +491,7 @@ static void ordered_add(Link *l, InputFile *f) {
         l->capordered = l->capordered ? l->capordered * 2 : 64;
         l->ordered = xrealloc(l->ordered, l->capordered * sizeof(InputFile *));
     }
+    f->sym_rank = (uint32_t)l->nordered;
     l->ordered[l->nordered++] = f;
     f->loaded = 1;
 }
