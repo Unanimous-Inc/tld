@@ -55,6 +55,7 @@ static size_t count_dynamic_entries(Link *l) {
     if (l->opt.now || l->opt.z_origin) n += 1; /* FLAGS */
     if (l->verdef_count) n += 3; /* VERSYM, VERDEF, VERDEFNUM */
     n += 1; /* NULL */
+    n += l->opt.spare_dynamic_tags;
     return n;
 }
 
@@ -439,6 +440,8 @@ void dyn_finalize(Link *l) {
         if (f1) dyn_emit(&dyn, DT_FLAGS_1, f1);
     }
     dyn_emit(&dyn, DT_NULL, 0);
+    for (size_t i = 0; i < l->opt.spare_dynamic_tags; i++)
+        dyn_emit(&dyn, DT_NULL, 0);
     if (dyn.len != os[OS_DYNAMIC].size)
         die("internal: dynamic size mismatch (%zu vs %llu)", dyn.len,
             (unsigned long long)os[OS_DYNAMIC].size);

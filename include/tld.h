@@ -160,6 +160,18 @@ typedef struct {
     int machine;      /* ELF e_machine target (0 = detect from inputs) */
     char **libdirs;
     size_t nlibdirs;
+    int nmagic;
+    int omagic;
+    int noseparate_code;
+    int mmap_output_mode; /* 0=auto, 1=force mmap, 2=force write */
+    int image_base_set;
+    uint64_t image_base;
+    size_t spare_dynamic_tags;
+    size_t spare_program_headers;
+    uint64_t max_page_size;
+    uint64_t common_page_size;
+    uint64_t stack_size;
+    const char *package_metadata;
 } Options;
 
 /* ---------- input model ---------- */
@@ -170,6 +182,7 @@ typedef struct VersionNode VersionNode;
 typedef enum {
     OS_INTERP = 0,
     OS_NOTE_BUILDID,
+    OS_NOTE_PACKAGE,
     OS_NOTE_PROPERTY,
     OS_HASH,
     OS_GNU_HASH,
@@ -409,6 +422,7 @@ typedef struct LocalGotRef {
 
 typedef struct Link {
     Options opt;
+    uint64_t sec_start[OS_COUNT];
     InputFile *files;
     InputFile **ordered;
     size_t nordered;
@@ -607,6 +621,7 @@ void relr_build(Link *l);
 void dyn_prepare(Link *l);
 void symtab_prepare(Link *l);
 void build_id_prepare(Link *l);
+void package_metadata_prepare(Link *l);
 void build_id_finalize(Link *l);
 void symtab_finalize(Link *l);
 void dyn_finalize(Link *l);

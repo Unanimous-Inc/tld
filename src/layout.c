@@ -18,6 +18,7 @@ void outsec_init(Link *l) {
     struct { int id; const char *name; uint32_t type; uint64_t flags; uint64_t align; uint64_t entsize; } defs[] = {
         { OS_INTERP,          ".interp",             SHT_PROGBITS,    SHF_ALLOC,                       1,  0 },
         { OS_NOTE_BUILDID,    ".note.gnu.build-id",  SHT_NOTE,        SHF_ALLOC,                       4,  0 },
+        { OS_NOTE_PACKAGE,    ".note.package",       SHT_NOTE,        SHF_ALLOC,                       4,  0 },
         { OS_NOTE_PROPERTY,   ".note.gnu.property",  SHT_NOTE,        SHF_ALLOC,                       8,  0 },
         { OS_HASH,            ".hash",               SHT_HASH,        SHF_ALLOC,                       4,  4 },
         { OS_GNU_HASH,        ".gnu.hash",           SHT_GNU_HASH,    SHF_ALLOC,                       8,  0 },
@@ -221,11 +222,23 @@ void layout_sections(Link *l) {
 
     if (l->opt.shared || l->opt.pie) l->output_type = ET_DYN;
     else l->output_type = ET_EXEC;
-    l->base_addr = (l->output_type == ET_EXEC) ? 0x400000 : 0;
+    l->base_addr = l->opt.image_base_set ? l->opt.image_base
+                    : ((l->output_type == ET_EXEC) ? 0x400000 : 0);
+
+    int single = (l->opt.nmagic || l->opt.omagic) != 0;
+    int merged = !single && l->opt.noseparate_code;
+    uint64_t pmax = single ? 1
+                    : (l->opt.max_page_size ? l->opt.max_page_size : PAGE_SIZE);
+    uint64_t pcommon = single ? 1
+                    : (l->opt.common_page_size ? l->opt.common_page_size : PAGE_SIZE);
+    if (pcommon > pmax) pcommon = pmax;
+    if (pcommon < 1) pcommon = 1;
 
     int has_rwx = os[OS_RWX].present;
     /* how many program headers */
-    int nph = 4 + (has_rwx ? 1 : 0);          /* PHDR + LOAD R, RX, RW (+ RWX) */
+    int nbase = single ? 1 : (merged ? 2 : 3);
+    int nload = nbase + (has_rwx ? 1 : 0);
+    int nph = 1 + nload;                      /* PHDR + LOAD segments */
     int has_interp = os[OS_INTERP].present;
     int has_dyn = l->has_dynamic;
     int has_eh_hdr = os[OS_EH_FRAME_HDR].present;
@@ -236,12 +249,13 @@ void layout_sections(Link *l) {
     if (has_tls) nph++;
     if (l->opt.relro) nph++;                  /* PT_GNU_RELRO */
     nph++;                                    /* PT_GNU_STACK */
+    nph += (int)l->opt.spare_program_headers;
     l->nphdr = nph;
     l->phdr_size = (uint64_t)sizeof(Elf64_Phdr);
     l->ehdr_size = sizeof(Elf64_Ehdr);
 
     static const int seg_order[4][32] = {
-        { OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PROPERTY, OS_HASH, OS_GNU_HASH, OS_DYNSYM,
+        { OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PACKAGE, OS_NOTE_PROPERTY, OS_HASH, OS_GNU_HASH, OS_DYNSYM,
           OS_DYNSTR, OS_GNU_VERSION, OS_GNU_VERSION_D, OS_RELA_DYN, OS_RELA_PLT,
           OS_RELR, OS_RODATA, OS_EH_FRAME_HDR, OS_EH_FRAME, -1 },
         { OS_INIT, OS_PLT, OS_TEXT, OS_FINI, -1 },
@@ -251,13 +265,18 @@ void layout_sections(Link *l) {
     };
     uint64_t seg_flags[4] = { PF_R, l->opt.execute_only ? PF_X : (PF_R | PF_X),
                               PF_R | PF_W, PF_R | PF_W | PF_X };
-    int nsegs = has_rwx ? 4 : 3;
+    if (single) seg_flags[0] = PF_R | PF_W | PF_X;
+    else if (merged) seg_flags[0] = l->opt.execute_only ? PF_X : (PF_R | PF_X);
 
     uint64_t hdr_end = ALIGN_UP(l->ehdr_size + (uint64_t)l->nphdr * l->phdr_size, 8);
 
     uint64_t off = 0;
-    for (int s = 0; s < nsegs; s++) {
-        if (s > 0) off = ALIGN_UP(off, PAGE_SIZE);
+    int nslots = nbase + (has_rwx ? 1 : 0);
+    for (int slot = 0; slot < nslots; slot++) {
+        int s;
+        if (has_rwx && slot == nbase) s = 3;
+        else s = (merged && slot == 1) ? 2 : slot;
+        if (s > 0) off = ALIGN_UP(off, pcommon);
         l->seg_off[s] = off;
         l->seg_vaddr[s] = l->base_addr + off;
         l->seg_flags[s] = seg_flags[s];
@@ -266,32 +285,35 @@ void layout_sections(Link *l) {
         uint64_t mem_end = off;
         int ids[OS_MAX_OUTSEC];
         int nids = 0;
-        int first_nobits = -1;
+        int orders[3];
+        int norders = 0;
+        if (s == 3) orders[norders++] = 3;
+        else if (single) { orders[norders++] = 0; orders[norders++] = 1; orders[norders++] = 2; }
+        else if (merged && s == 0) { orders[norders++] = 0; orders[norders++] = 1; }
+        else orders[norders++] = s;
+        for (int oi = 0; oi < norders; oi++) {
+            for (int k = 0; seg_order[orders[oi]][k] >= 0; k++) {
+                int id = seg_order[orders[oi]][k];
+                if (nids < OS_MAX_OUTSEC) ids[nids++] = id;
+            }
+        }
         int extra_at = -1;
-        for (int k = 0; seg_order[s][k] >= 0; k++) {
-            int id = seg_order[s][k];
-            if ((id == OS_BSS || id == OS_TBSS) && first_nobits < 0)
-                first_nobits = nids;
-            ids[nids++] = id;
-        }
-        if (first_nobits < 0) extra_at = nids; else extra_at = first_nobits;
-        int base_nids = nids;
-        for (int id = OS_COUNT; id < l->nos; id++) {
-            OutSection *o = &os[id];
-            if (!o->present) continue;
-            int seg = (o->flags & SHF_WRITE) ? 2 :
-                      ((o->flags & SHF_EXECINSTR) ? 1 : 0);
-            if (seg != s) continue;
-            if (extra_at > nids) extra_at = nids;
-            (void)base_nids;
-            ids[nids++] = id;
-        }
-        if (nids > 0 && extra_at < nids) {
-            int extras[OS_MAX_OUTSEC];
-            int nextra = 0;
-            for (int i = base_nids; i < nids; i++) extras[nextra++] = ids[i];
-            for (int i = base_nids - 1; i >= extra_at; i--) ids[i + nextra] = ids[i];
-            for (int i = 0; i < nextra; i++) ids[extra_at + i] = extras[i];
+        for (int i = 0; i < nids; i++)
+            if (is_nobits(ids[i])) { extra_at = i; break; }
+        if (extra_at < 0) extra_at = nids;
+        if (s != 3) {
+            for (int id = OS_COUNT; id < l->nos; id++) {
+                OutSection *o = &os[id];
+                if (!o->present) continue;
+                int logseg = (o->flags & SHF_WRITE) ? 2 :
+                             ((o->flags & SHF_EXECINSTR) ? 1 : 0);
+                int target = single ? 0 : (merged ? (logseg == 2 ? 2 : 0) : logseg);
+                if (target != s) continue;
+                if (nids >= OS_MAX_OUTSEC) break;
+                for (int i = nids; i > extra_at; i--) ids[i] = ids[i - 1];
+                ids[extra_at++] = id;
+                nids++;
+            }
         }
         for (int k = 0; k < nids; k++) {
             int id = ids[k];
@@ -299,7 +321,16 @@ void layout_sections(Link *l) {
             if (!o->present) continue;
             uint64_t align = o->align ? o->align : 1;
             if (align > PAGE_SIZE) align = PAGE_SIZE;
-            off = ALIGN_UP(off, align);
+            if (id < OS_COUNT && l->sec_start[id]) {
+                if (l->sec_start[id] < l->base_addr ||
+                    l->sec_start[id] - l->base_addr < l->seg_off[s])
+                    die("--section-start address for %s overlaps an earlier section", o->name);
+                uint64_t want = l->sec_start[id] - l->base_addr;
+                if (want < off) want = off;
+                off = want;
+            } else {
+                off = ALIGN_UP(off, align);
+            }
             o->offset = off;
             o->vaddr = l->base_addr + off;
             if (is_nobits(id)) {
@@ -315,10 +346,26 @@ void layout_sections(Link *l) {
         l->seg_memsz[s] = mem_end - l->seg_off[s];
         off = mem_end;
     }
-    l->nsegs = nsegs;
-    /* page-aligned end of the last segment for convenience */
-    uint64_t last_seg = nsegs - 1;
-    uint64_t file_end = ALIGN_UP(l->seg_off[last_seg] + l->seg_filesz[last_seg], 8);
+    if (merged || single) {
+        l->seg_off[1] = 0;
+        l->seg_vaddr[1] = l->base_addr;
+        l->seg_filesz[1] = l->seg_memsz[1] = 0;
+        l->seg_flags[1] = PF_R;
+    }
+    if (single) {
+        l->seg_off[2] = 0;
+        l->seg_vaddr[2] = l->base_addr;
+        l->seg_filesz[2] = l->seg_memsz[2] = 0;
+        l->seg_flags[2] = PF_R;
+    }
+    l->nsegs = has_rwx ? 4 : 3;
+    /* end of the last segment */
+    uint64_t file_end = 0;
+    for (int s = 0; s < l->nsegs; s++) {
+        uint64_t e = l->seg_off[s] + l->seg_filesz[s];
+        if (e > file_end) file_end = e;
+    }
+    file_end = ALIGN_UP(file_end, 8);
 
     /* Build shstrtab and assign shndx for present sections. */
     os[OS_SHSTRTAB].present = 1;
@@ -420,7 +467,9 @@ void build_outbuf(Link *l) {
         int writing = 0;
         const char *mode = getenv("TLD_OUTBUF");
         struct statfs sfs;
-        if (mode && strcmp(mode, "write") == 0) writing = 1;
+        if (l->opt.mmap_output_mode == 2) writing = 1;
+        else if (l->opt.mmap_output_mode == 1) writing = 0;
+        else if (mode && strcmp(mode, "write") == 0) writing = 1;
         else if (mode && strcmp(mode, "mmap") == 0) writing = 0;
         else if (fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BTRFS_SUPER_MAGIC) writing = 1;
         if (writing) {

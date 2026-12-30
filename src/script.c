@@ -1211,7 +1211,7 @@ int script_layout(Link *l, Script *s) {
 
     /* generated sections not named by the script come first */
     static const int prelude_ro[] = {
-        OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PROPERTY, OS_HASH, OS_GNU_HASH,
+        OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PACKAGE, OS_NOTE_PROPERTY, OS_HASH, OS_GNU_HASH,
         OS_DYNSYM, OS_DYNSTR, OS_RELA_DYN, OS_RELA_PLT, OS_PLT,
         OS_EH_FRAME_HDR, OS_INIT, OS_FINI
     };

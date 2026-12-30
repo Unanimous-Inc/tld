@@ -1086,6 +1086,98 @@ CEOF
 rc=0; "$OUT/defsym_out" || rc=$?; check defsym_runs 42 "$rc"
 readelf -sW "$OUT/defsym_out" > "$OUT/check.out"
 if grep -qE '000000000000002a .* ABS defsym_val' "$OUT/check.out"; then check defsym_abs 0 0; else check defsym_abs 0 1; fi
+# 38. -n/--nmagic and -N/--omagic layout
+"$TLD" -n -o "$OUT/nmagic" "$OUT/start.o"
+check nmagic_run "$("$OUT/nmagic"; echo $?)" 0
+readelf -lW "$OUT/nmagic" > "$OUT/check.out"
+if grep -qE 'LOAD.*0x1$' "$OUT/check.out"; then check nmagic_no_page_align 0 0; else check nmagic_no_page_align 0 1; fi
+"$TLD" -N -o "$OUT/omagic" "$OUT/start.o"
+check omagic_run "$("$OUT/omagic"; echo $?)" 0
+readelf -lW "$OUT/omagic" > "$OUT/check.out"
+if grep -qE 'LOAD.*RWE 0x1$' "$OUT/check.out"; then check omagic_writable 0 0; else check omagic_writable 0 1; fi
+
+# 39. --mmap-output-file and --no-mmap-output-file
+"$TLD" -pie --dynamic-linker "$DL" --mmap-output-file -o "$OUT/mmap_out" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check mmap_output_file "$("$OUT/mmap_out")" "hello from tld"
+TLD_OUTBUF=mmap "$TLD" -pie --dynamic-linker "$DL" --no-mmap-output-file -o "$OUT/write_out" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check no_mmap_output_file "$("$OUT/write_out")" "hello from tld"
+
+# 40. --image-base and --Ttext-segment move the executable base
+"$TLD" -no-pie --image-base=0x500000 -o "$OUT/imgbase" "$OUT/start.o"
+check image_base_run "$("$OUT/imgbase"; echo $?)" 0
+readelf -SW "$OUT/imgbase" > "$OUT/check.out"
+if grep -qE '\.text[[:space:]]+PROGBITS[[:space:]]+000000000050' "$OUT/check.out"; then check image_base_addr 0 0; else check image_base_addr 0 1; fi
+"$TLD" -no-pie --Ttext-segment=0x600000 -o "$OUT/tseg" "$OUT/start.o"
+check ttext_segment_run "$("$OUT/tseg"; echo $?)" 0
+readelf -SW "$OUT/tseg" > "$OUT/check.out"
+if grep -qE '\.text[[:space:]]+PROGBITS[[:space:]]+000000000060' "$OUT/check.out"; then check ttext_segment_addr 0 0; else check ttext_segment_addr 0 1; fi
+
+# 41. --section-start / --Ttext / --Tdata / --Tbss
+"$TLD" -no-pie --dynamic-linker "$DL" --Ttext=0x401234 --Tdata=0x410000 --Tbss=0x420000 -o "$OUT/sections_fixed" "${CRT_NOPIE[@]}" "$OUT/hello_np.o" -lc "${CRT_NOPIE_END[@]}"
+check section_start_run "$("$OUT/sections_fixed")" "hello from tld"
+readelf -SW "$OUT/sections_fixed" > "$OUT/check.out"
+if grep -qE '\.text[[:space:]]+PROGBITS[[:space:]]+0000000000401234' "$OUT/check.out"; then check ttext_addr 0 0; else check ttext_addr 0 1; fi
+if grep -qE '\.data[[:space:]]+PROGBITS[[:space:]]+0000000000410000' "$OUT/check.out"; then check tdata_addr 0 0; else check tdata_addr 0 1; fi
+if grep -qE '\.bss[[:space:]]+NOBITS[[:space:]]+0000000000420000' "$OUT/check.out"; then check tbss_addr 0 0; else check tbss_addr 0 1; fi
+"$TLD" -no-pie --dynamic-linker "$DL" --section-start=.text=0x402000 -o "$OUT/section_start_eq" "${CRT_NOPIE[@]}" "$OUT/hello_np.o" -lc "${CRT_NOPIE_END[@]}"
+check section_start_eq_run "$("$OUT/section_start_eq")" "hello from tld"
+readelf -SW "$OUT/section_start_eq" > "$OUT/check.out"
+if grep -qE '\.text[[:space:]]+PROGBITS[[:space:]]+0000000000402000' "$OUT/check.out"; then check section_start_eq_addr 0 0; else check section_start_eq_addr 0 1; fi
+
+# 42. --spare-dynamic-tags adds DT_NULL slots
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/spare_dyn0" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+"$TLD" -pie --dynamic-linker "$DL" --spare-dynamic-tags=4 -o "$OUT/spare_dyn4" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check spare_dynamic_run "$("$OUT/spare_dyn4")" "hello from tld"
+d0=$(readelf -SW "$OUT/spare_dyn0" | awk '$2 == ".dynamic" { print $6 }')
+d4=$(readelf -SW "$OUT/spare_dyn4" | awk '$2 == ".dynamic" { print $6 }')
+check spare_dynamic_tags "$((16#$d4 - 16#$d0))" 64
+
+# 43. --spare-program-headers appends PT_NULL entries
+"$TLD" -pie --dynamic-linker "$DL" --spare-program-headers=3 -o "$OUT/spare_phdr" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check spare_phdr_run "$("$OUT/spare_phdr")" "hello from tld"
+nspare=$(readelf -lW "$OUT/spare_phdr" | grep -cE '^  NULL ')
+check spare_program_headers "$nspare" 3
+
+# 44. --rosegment/--no-rosegment and -z separate-* segment counts
+count_loads() { readelf -lW "$1" | grep -cE '^  LOAD '; }
+"$TLD" -no-pie --dynamic-linker "$DL" -o "$OUT/seg_def" "${CRT_NOPIE[@]}" "$OUT/hello_np.o" -lc "${CRT_NOPIE_END[@]}"
+"$TLD" -no-pie --no-rosegment --dynamic-linker "$DL" -o "$OUT/seg_norose" "${CRT_NOPIE[@]}" "$OUT/hello_np.o" -lc "${CRT_NOPIE_END[@]}"
+"$TLD" -no-pie --rosegment --dynamic-linker "$DL" -o "$OUT/seg_rose" "${CRT_NOPIE[@]}" "$OUT/hello_np.o" -lc "${CRT_NOPIE_END[@]}"
+"$TLD" -no-pie -z noseparate-code --dynamic-linker "$DL" -o "$OUT/seg_nosep" "${CRT_NOPIE[@]}" "$OUT/hello_np.o" -lc "${CRT_NOPIE_END[@]}"
+"$TLD" -no-pie -z separate-code --dynamic-linker "$DL" -o "$OUT/seg_sep" "${CRT_NOPIE[@]}" "$OUT/hello_np.o" -lc "${CRT_NOPIE_END[@]}"
+"$TLD" -no-pie -z separate-loadable-segments --dynamic-linker "$DL" -o "$OUT/seg_load" "${CRT_NOPIE[@]}" "$OUT/hello_np.o" -lc "${CRT_NOPIE_END[@]}"
+check rosegment_default "$(count_loads "$OUT/seg_def")" 3
+check no_rosegment "$(count_loads "$OUT/seg_norose")" 2
+check rosegment_flag "$(count_loads "$OUT/seg_rose")" 3
+check noseparate_code "$(count_loads "$OUT/seg_nosep")" 2
+check separate_code "$(count_loads "$OUT/seg_sep")" 3
+check separate_loadable "$(count_loads "$OUT/seg_load")" 3
+check no_rosegment_run "$("$OUT/seg_norose")" "hello from tld"
+check noseparate_code_run "$("$OUT/seg_nosep")" "hello from tld"
+
+# 45. -z max-page-size / common-page-size / stack-size
+"$TLD" -pie --dynamic-linker "$DL" -z max-page-size=0x200000 -o "$OUT/pagemax" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check max_page_size_run "$("$OUT/pagemax")" "hello from tld"
+readelf -lW "$OUT/pagemax" > "$OUT/check.out"
+if grep -qE '^  LOAD .*0x200000$' "$OUT/check.out"; then check max_page_size_align 0 0; else check max_page_size_align 0 1; fi
+"$TLD" -pie --dynamic-linker "$DL" -z max-page-size=0x10000 -z common-page-size=0x10000 -o "$OUT/pagecommon" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check common_page_size_run "$("$OUT/pagecommon")" "hello from tld"
+readelf -lW "$OUT/pagecommon" > "$OUT/check.out"
+ok=1
+for off in $(awk '$1 == "LOAD" { print $2 }' "$OUT/check.out"); do
+    if (( off % 0x10000 != 0 )); then ok=0; fi
+done
+check common_page_size_offsets "$ok" 1
+"$TLD" -o "$OUT/stack_size" -z stack-size=0x800000 "$OUT/start.o"
+readelf -lW "$OUT/stack_size" > "$OUT/check.out"
+if grep -qE 'GNU_STACK.*0x800000 RW ' "$OUT/check.out"; then check stack_size 0 0; else check stack_size 0 1; fi
+
+# 46. --package-metadata embeds a .note.package section
+"$TLD" -pie --dynamic-linker "$DL" --package-metadata=%7B%22type%22%3A%22rpm%22%2C%22name%22%3A%22tld%22%7D -o "$OUT/pkgmeta" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check package_metadata_run "$("$OUT/pkgmeta")" "hello from tld"
+readelf -x .note.package "$OUT/pkgmeta" > "$OUT/check.out"
+if grep -q FDO "$OUT/check.out" && grep -q 'tld' "$OUT/check.out"; then check package_metadata_note 0 0; else check package_metadata_note 0 1; fi
+if grep -q '7b227479 7065223a 2272706d' "$OUT/check.out"; then check package_metadata_percent_decode 0 0; else check package_metadata_percent_decode 0 1; fi
 
 # 38. ELF32 m68k and SH targets: relocations, GOT and PLT layout
 if python3 tests/check_elf32_targets.py "$TLD" "$OUT/elf32" > "$OUT/elf32.out" 2>&1; then
