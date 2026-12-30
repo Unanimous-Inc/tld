@@ -2106,5 +2106,105 @@ check textrel_warn_shared_textrel 0 $?
 "$TLD" -shared --no-warn-textrel -z notext -o "$OUT/libtextrel_nowarn.so" "$OUT/textrel.o" 2>"$OUT/textrel_nw.err"
 if grep -q 'DT_TEXTREL' "$OUT/textrel_nw.err"; then check textrel_no_warn 0 1; else check textrel_no_warn 0 0; fi
 
+# 37. .eh_frame_hdr: emitted by default, binary-search table matches .eh_frame
+# FDEs, unwinds a backtrace, and --no-eh-frame-hdr drops section and phdr
+cat > "$OUT/eh.c" <<'CEOF'
+#include <stdio.h>
+#include <execinfo.h>
+__attribute__((noinline)) static int eh_callee(int x) { return x + 1; }
+int main(void) {
+    void *b[16];
+    int c = backtrace(b, 16);
+    printf("eh %d %d\n", eh_callee(41), c > 2);
+    return 0;
+}
+CEOF
+"$GCC" -c -fPIE -O1 -fasynchronous-unwind-tables "$OUT/eh.c" -o "$OUT/eh.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/eh" "${CRT_PIE[@]}" "$OUT/eh.o" -lc "${CRT_PIE_END[@]}"
+check eh_frame_hdr_run "$("$OUT/eh")" "eh 42 1"
+readelf -SW "$OUT/eh" > "$OUT/check.out"
+grep -q '\.eh_frame_hdr' "$OUT/check.out"; check eh_frame_hdr_section 0 $?
+readelf -lW "$OUT/eh" > "$OUT/check.out"
+grep -q 'GNU_EH_FRAME' "$OUT/check.out"; check eh_frame_hdr_phdr 0 $?
+python3 - "$OUT/eh" <<'PY'
+import struct, sys, subprocess, re
+path = sys.argv[1]
+data = open(path, 'rb').read()
+def sec(name):
+    out = subprocess.check_output(['readelf', '-SW', path], text=True)
+    for line in out.splitlines():
+        m = re.search(r'\]\s+(\S+)\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)', line)
+        if m and m.group(1) == name:
+            return int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)
+    raise SystemExit('no section ' + name)
+had, hof, hsz = sec('.eh_frame_hdr')
+h = data[hof:hof + hsz]
+assert hsz >= 12
+ver, enc, ce, te = h[0], h[1], h[2], h[3]
+assert (ver, enc, ce, te) == (1, 0x1b, 0x03, 0x3b), (ver, hex(enc), ce, te)
+fp = struct.unpack_from('<i', h, 4)[0]
+cnt = struct.unpack_from('<I', h, 8)[0]
+ead, eof, esz = sec('.eh_frame')
+assert had + 4 + fp == ead, (hex(had + 4 + fp), hex(ead))
+assert hsz == 12 + 8 * cnt, (hsz, cnt)
+out = subprocess.check_output(['readelf', '--debug-dump=frames', path], text=True)
+pcs = sorted(int(m.group(1), 16) for m in re.finditer(r'FDE cie=\w+ pc=([0-9a-f]+)\.\.', out))
+assert cnt == len(pcs) and cnt > 1, (cnt, pcs)
+ents = []
+for i in range(cnt):
+    a, b = struct.unpack_from('<ii', h, 12 + 8 * i)
+    ents.append((had + a, had + b))
+assert [e[0] for e in ents] == pcs, ([hex(e[0]) for e in ents], [hex(p) for p in pcs])
+for pc, fe in ents:
+    assert ead <= fe < ead + esz, (hex(fe), hex(ead))
+print('ok')
+PY
+check eh_frame_hdr_table 0 $?
+"$TLD" -pie --no-eh-frame-hdr --dynamic-linker "$DL" -o "$OUT/eh_nohdr" "${CRT_PIE[@]}" "$OUT/eh.o" -lc "${CRT_PIE_END[@]}"
+check eh_no_hdr_run "$("$OUT/eh_nohdr" | awk '{print $1, $2}')" "eh 42"
+if readelf -SW "$OUT/eh_nohdr" | grep -q '\.eh_frame_hdr' || readelf -lW "$OUT/eh_nohdr" | grep -q GNU_EH_FRAME; then
+    check eh_no_hdr_absent 0 1
+else
+    check eh_no_hdr_absent 0 0
+fi
+"$TLD" -pie --no-eh-frame-hdr --eh-frame-hdr --dynamic-linker "$DL" -o "$OUT/eh_hdr_on" "${CRT_PIE[@]}" "$OUT/eh.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/eh_hdr_on" > "$OUT/check.out"
+grep -q '\.eh_frame_hdr' "$OUT/check.out"; check eh_frame_hdr_reenable 0 $?
+
+# 38. debug sections are kept, and --compress-debug-sections=zlib/zstd writes
+# gABI SHF_COMPRESSED sections whose DWARF still reads back
+cat > "$OUT/dbg.c" <<'CEOF'
+#include <stdio.h>
+int dbg_add(int a, int b) { return a + b; }
+int main(void) { printf("dbg %d\n", dbg_add(2, 3)); return 0; }
+CEOF
+"$GCC" -g -gz=none -c "$OUT/dbg.c" -o "$OUT/dbg.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/dbg" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_plain_run "$("$OUT/dbg")" "dbg 5"
+readelf -SW "$OUT/dbg" > "$OUT/check.out"
+grep -q '\.debug_info' "$OUT/check.out"; check dbg_plain_info 0 $?
+if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_plain_uncompressed 0 1; else check dbg_plain_uncompressed 0 0; fi
+readelf --debug-dump=info "$OUT/dbg" > "$OUT/dbg.info"
+grep -q 'DW_AT_name.*dbg_add' "$OUT/dbg.info"; check dbg_plain_dwarf 0 $?
+for algo in zlib zstd; do
+    if [ "$algo" = zlib ]; then magic=01000000; else magic=02000000; fi
+    "$TLD" -pie --compress-debug-sections=$algo --dynamic-linker "$DL" -o "$OUT/dbg_$algo" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+    check "dbg_${algo}_run" "$("$OUT/dbg_$algo")" "dbg 5"
+    readelf -SW "$OUT/dbg_$algo" > "$OUT/check.out"
+    if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check "dbg_${algo}_compressed" 0 0; else check "dbg_${algo}_compressed" 0 1; fi
+    info_off=$(grep '\.debug_info' "$OUT/check.out" | awk '{print $5}')
+    magic_got=$(dd if="$OUT/dbg_$algo" bs=1 skip=$((16#$info_off)) count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    check "dbg_${algo}_chdr" "$magic" "$magic_got"
+    readelf --debug-dump=info "$OUT/dbg_$algo" > "$OUT/dbg.info"
+    grep -q 'DW_AT_name.*dbg_add' "$OUT/dbg.info"; check "dbg_${algo}_dwarf" 0 $?
+done
+"$TLD" -pie -z compress-debug-sections=zlib --dynamic-linker "$DL" -o "$OUT/dbg_z" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_z_flag_run "$("$OUT/dbg_z")" "dbg 5"
+readelf -SW "$OUT/dbg_z" > "$OUT/check.out"
+if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_z_flag_compressed 0 0; else check dbg_z_flag_compressed 0 1; fi
+"$TLD" -pie --compress-debug-sections=zlib --compress-debug-sections=none --dynamic-linker "$DL" -o "$OUT/dbg_none" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/dbg_none" > "$OUT/check.out"
+if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_none_uncompressed 0 1; else check dbg_none_uncompressed 0 0; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

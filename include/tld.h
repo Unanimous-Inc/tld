@@ -160,6 +160,7 @@ typedef struct {
     int color;
     int undefined_version;
     int machine;      /* ELF e_machine target (0 = detect from inputs) */
+    int eh_frame_hdr; /* emit .eh_frame_hdr */
     char **libdirs;
     size_t nlibdirs;
     int nmagic;
@@ -642,6 +643,10 @@ void rewrite_endbr(Link *l);
 
 /* gc.c */
 void gc_sections(Link *l);
+
+/* ehframe.c */
+void eh_frame_prepare(Link *l);
+void eh_frame_finalize(Link *l);
 
 /* reloc.c */
 void reloc_prescan(Link *l);

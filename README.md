@@ -39,7 +39,8 @@ PowerPC64 under the ELFv2 ABI (`-m elf64lppc` little-endian, `-m elf64ppc`
 big-endian with `-mabi=elfv2` objects), SPARC64 (`-m elf64_sparc`, EM_SPARCV9
 big-endian ELF64), 32-bit PowerPC (`-m elf32ppc`, big-endian EM_PPC) and
 32-bit LoongArch (`-m elf32loongarch`); 32-bit SPARC is not supported. Output supports GNU and SysV hash
-tables (`--hash-style`), `--build-id`, `-z relro`, `-E`/`--export-dynamic`,
+tables (`--hash-style`), `--build-id`, `-z relro`, `.eh_frame_hdr` unwind tables
+(`--eh-frame-hdr`, default on, and `--no-eh-frame-hdr`), `-E`/`--export-dynamic`,
 `-u`/`--require-defined`, `-t`, `-M`/`--Map`, `--stats`, response files
 (`@file`), identical code folding (`--icf=all|safe|none`,
 `--ignore-data-address-equality`), `--help` and `--version`. LLVM LTO is supported through LLVM's
@@ -162,7 +163,6 @@ bake-off are tracked under **Roadmap**.
 
 ### Remaining before the finish line
 
-- `.eh_frame_hdr` generation and full `.eh_frame` handling.
 - symbol version requirements (`.gnu.version_r`) for versioned shared libs.
 - copy relocations and full non-PIE dynamic data references.
 - `--gc-sections` and ICF.
