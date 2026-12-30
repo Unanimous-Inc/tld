@@ -2059,5 +2059,52 @@ else
     check loongarch_machine_mismatch 1 1
 fi
 
+# 46. text relocation checks: -z text, -z notext/-z textoff, --warn-textrel,
+# --warn-shared-textrel, and DT_TEXTREL emission
+cat > "$OUT/textrel.s" <<'AEOF'
+    .data
+    .globl textrel_var
+textrel_var:
+    .long 7
+    .text
+    .globl textrel_addr
+textrel_addr:
+    .quad textrel_var
+    .long 8
+    ret
+AEOF
+"$GCC" -c "$OUT/textrel.s" -o "$OUT/textrel.o"
+"$TLD" -shared -o "$OUT/libtextrel.so" "$OUT/textrel.o" 2>"$OUT/textrel.err"
+readelf -dW "$OUT/libtextrel.so" > "$OUT/check.out"
+grep -q '(TEXTREL)' "$OUT/check.out"
+check textrel_dt_textrel 0 $?
+grep -q 'DT_TEXTREL' "$OUT/textrel.err"
+check textrel_default_warns 0 $?
+if "$TLD" -shared -z text -o "$OUT/libtextrel_bad.so" "$OUT/textrel.o" 2>"$OUT/textrel_ztext.err"; then
+    check textrel_z_text_refused 1 0
+else
+    if grep -q 'text relocation' "$OUT/textrel_ztext.err"; then
+        check textrel_z_text_refused 1 1
+    else
+        check textrel_z_text_refused 1 0
+    fi
+fi
+"$TLD" -shared -z notext -o "$OUT/libtextrel_ne.so" "$OUT/textrel.o" 2>"$OUT/textrel_ne.err"
+readelf -dW "$OUT/libtextrel_ne.so" > "$OUT/check.out"
+grep -q '(TEXTREL)' "$OUT/check.out"
+check textrel_z_notext_ok 0 $?
+"$TLD" -shared -z textoff -o "$OUT/libtextrel_off.so" "$OUT/textrel.o" 2>/dev/null
+readelf -dW "$OUT/libtextrel_off.so" > "$OUT/check.out"
+grep -q '(TEXTREL)' "$OUT/check.out"
+check textrel_z_textoff_ok 0 $?
+"$TLD" -shared --warn-textrel -z notext -o "$OUT/libtextrel_w.so" "$OUT/textrel.o" 2>"$OUT/textrel_w.err"
+grep -q 'DT_TEXTREL' "$OUT/textrel_w.err"
+check textrel_warn_textrel 0 $?
+"$TLD" -shared --warn-shared-textrel -z notext -o "$OUT/libtextrel_ws.so" "$OUT/textrel.o" 2>"$OUT/textrel_ws.err"
+grep -q 'DT_TEXTREL' "$OUT/textrel_ws.err"
+check textrel_warn_shared_textrel 0 $?
+"$TLD" -shared --no-warn-textrel -z notext -o "$OUT/libtextrel_nowarn.so" "$OUT/textrel.o" 2>"$OUT/textrel_nw.err"
+if grep -q 'DT_TEXTREL' "$OUT/textrel_nw.err"; then check textrel_no_warn 0 1; else check textrel_no_warn 0 0; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

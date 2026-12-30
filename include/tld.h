@@ -113,6 +113,8 @@ typedef struct {
     int rwx_warn;     /* --warn-rwx-segments (default on) */
     int rwx_error;    /* --error-rwx-segments */
     int execstack;    /* 0=noexecstack (default), 1=execstack, 2=if-needed */
+    int text_mode;    /* 0=notext (allow), 1=-z text (error on DT_TEXTREL) */
+    int warn_textrel; /* 0=off, 1=warn any output, 2=warn shared only */
     int allow_multiple_defs;
     int undefined_ok; /* -z undefs / --unresolved-symbols=ignore-all */
     int as_needed;    /* default for libraries */
@@ -551,6 +553,8 @@ typedef struct Link {
     int common_total_off;
     size_t gc_removed_sections;
     uint64_t gc_removed_bytes;
+    size_t ntextrel;
+    char *textrel_sec;
     Symbol **common_syms;
     size_t ncommon;
 
@@ -642,6 +646,7 @@ void gc_sections(Link *l);
 /* reloc.c */
 void reloc_prescan(Link *l);
 void reloc_apply(Link *l);
+void textrel_check(Link *l);
 uint64_t sym_addr(Symbol *s);
 
 /* lto.c */

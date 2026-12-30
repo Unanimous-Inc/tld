@@ -445,6 +445,30 @@ static void prescan_task(void *arg, size_t idx) {
     }
 }
 
+void textrel_check(Link *l) {
+    if (!l->has_dynamic) return;
+    l->ntextrel = 0;
+    l->textrel_sec = NULL;
+    for (size_t i = 0; i < l->ndynrels; i++) {
+        DynReloc *d = &l->dynrels[i];
+        if (!d->isec || d->got_kind) continue;
+        if (d->isec->flags & SHF_WRITE) continue;
+        if (!l->ntextrel) l->textrel_sec = (char *)d->isec->name;
+        l->ntextrel++;
+    }
+    if (!l->ntextrel) return;
+    if (l->opt.text_mode == 1)
+        die("text relocation against %s in read-only section (use -z notext to allow)",
+            l->textrel_sec ? l->textrel_sec : "?");
+    int warn_on = l->opt.warn_textrel == 1 ||
+                  (l->opt.warn_textrel == 2 && l->opt.shared);
+    if (warn_on)
+        warn("creating DT_TEXTREL in %s (%zu relocation%s against %s)",
+             l->opt.shared ? "a shared library" : "an executable",
+             l->ntextrel, l->ntextrel == 1 ? "" : "s",
+             l->textrel_sec ? l->textrel_sec : "?");
+}
+
 void reloc_prescan(Link *l) {
     if (l->machine == EM_AARCH64) { aarch64_prescan(l); return; }
     if (l->machine == EM_S390) { s390x_prescan(l); return; }

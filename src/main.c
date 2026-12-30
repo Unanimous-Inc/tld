@@ -734,6 +734,9 @@ static void print_usage(FILE *out) {
         "  --warn-rwx-segments, --no-warn-rwx-segments\n"
         "  --error-rwx-segments, --no-error-rwx-segments\n"
         "                                RWX loadable segment diagnostics\n"
+        "  -z text, -z notext            Error on / allow text relocations\n"
+        "  --warn-textrel, --warn-shared-textrel\n"
+        "                                Warn when the output has text relocations\n"
         "  -T FILE, --script FILE, --default-script FILE\n"
         "  --threads N, --thread-count N, --no-threads\n"
         "  --fork / --no-fork            Run the link in a forked child\n"
@@ -953,6 +956,7 @@ int main(int argc, char **argv) {
     l->opt.relax = 1;
     l->opt.rwx_warn = 1;
     if (getenv("TLD_REPRO") && *getenv("TLD_REPRO")) l->opt.repro = 1;
+    l->opt.warn_textrel = 1;
 
     InputSpec *specs = NULL;
     size_t nspecs = 0, capspecs = 0;
@@ -1527,7 +1531,8 @@ int main(int argc, char **argv) {
                 l->opt.common_page_size = v;
             } else if (strncmp(z, "stack-size=", 11) == 0) {
                 l->opt.stack_size = parse_addr_value(z + 11, "-z stack-size");
-            }
+            } else if (strcmp(z, "text") == 0) l->opt.text_mode = 1;
+            else if (strcmp(z, "notext") == 0 || strcmp(z, "textoff") == 0) l->opt.text_mode = 0;
         } else if (strcmp(a, "-m") == 0 && i + 1 < argc) {
             const char *m = argv[++i];
             if (strcmp(m, "aarch64linux") == 0 || strcmp(m, "aarch64elf") == 0 ||
@@ -1632,6 +1637,13 @@ int main(int argc, char **argv) {
             l->opt.rwx_error = 1;
         } else if (strcmp(a, "--no-error-rwx-segments") == 0) {
             l->opt.rwx_error = 0;
+        } else if (strcmp(a, "--warn-textrel") == 0) {
+            l->opt.warn_textrel = 1;
+        } else if (strcmp(a, "--no-warn-textrel") == 0 ||
+                   strcmp(a, "--no-warn-shared-textrel") == 0) {
+            l->opt.warn_textrel = 0;
+        } else if (strcmp(a, "--warn-shared-textrel") == 0) {
+            l->opt.warn_textrel = 2;
         } else if (strcmp(a, "--eh-frame-hdr") == 0 ||
                    strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
             /* accepted, ignored */
@@ -1918,6 +1930,7 @@ int main(int argc, char **argv) {
     tls_pre_layout(l);
     l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0) ||
                      l->opt.static_pie;
+    textrel_check(l);
     if (l->has_dynamic) dyn_prepare(l);
     symtab_prepare(l);
     build_id_prepare(l);
