@@ -1504,10 +1504,11 @@ for i in 1 2 3 4 5 6 7 8; do
     } > "$OUT/det/d$i.c"
     "$GCC" -c -fPIC -O1 "$OUT/det/d$i.c" -o "$OUT/det/d$i.o"
 done
-"$TLD" -static --build-id=sha1 --threads 1 -o "$OUT/det/t1a" "$OUT"/det/d*.o
-"$TLD" -static --build-id=sha1 --threads 1 -o "$OUT/det/t1b" "$OUT"/det/d*.o
-"$TLD" -static --build-id=sha1 --threads 4 -o "$OUT/det/t4a" "$OUT"/det/d*.o
-"$TLD" -static --build-id=sha1 --threads 4 -o "$OUT/det/t4b" "$OUT"/det/d*.o
+"$GCC" -c tests/progs/start.s -o "$OUT/det/start.o"
+"$TLD" -static --build-id=sha1 --threads 1 -o "$OUT/det/t1a" "$OUT/det/start.o" "$OUT"/det/d*.o
+"$TLD" -static --build-id=sha1 --threads 1 -o "$OUT/det/t1b" "$OUT/det/start.o" "$OUT"/det/d*.o
+"$TLD" -static --build-id=sha1 --threads 4 -o "$OUT/det/t4a" "$OUT/det/start.o" "$OUT"/det/d*.o
+"$TLD" -static --build-id=sha1 --threads 4 -o "$OUT/det/t4b" "$OUT/det/start.o" "$OUT"/det/d*.o
 if cmp -s "$OUT/det/t1a" "$OUT/det/t1b"; then check deterministic_runs_1 0 0; else check deterministic_runs_1 0 1; fi
 if cmp -s "$OUT/det/t4a" "$OUT/det/t4b"; then check deterministic_runs_4 0 0; else check deterministic_runs_4 0 1; fi
 if cmp -s "$OUT/det/t1a" "$OUT/det/t4a"; then check deterministic_threads 0 0; else check deterministic_threads 0 1; fi
