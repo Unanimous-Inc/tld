@@ -33,7 +33,7 @@ done
 
 clean_out() {
     local p="$1"
-    find "$p/out" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || return 1
+    find "$p/out/." -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || return 1
 }
 
 out_list() {
@@ -53,7 +53,7 @@ out_hash() {
 
 out_bytes() {
     local p="$1" sizes
-    sizes=$(find "$p/out" -maxdepth 1 -type f -printf '%s\n') || return 1
+    sizes=$(find "$p/out/." -maxdepth 1 -type f -printf '%s\n') || return 1
     printf '%s\n' "$sizes" | awk '{s+=$1} END {print s+0}'
 }
 
@@ -86,15 +86,14 @@ for name in $PROJECTS; do
     clink=$(out_list "$p")
 
     result=diff
-    if [ "$brc" -eq 0 ] && [ "$crc" -eq 0 ] && [ -n "$blink" ] \
+    if [ "$brc" -eq 0 ] && [ "$crc" -eq 0 ] && [ -z "$blink" ] && [ -z "$clink" ]; then
+        result=no_output
+    elif [ "$brc" -eq 0 ] && [ "$crc" -eq 0 ] && [ -n "$blink" ] \
         && [ "$blink" = "$clink" ] && [ -n "$bbytes" ] && [ "$bbytes" = "$cbytes" ] \
         && [ -n "$bsha" ] && [ "$bsha" = "$csha" ]; then
         result=match
-    elif [ "$brc" -ne 0 ] || [ "$crc" -ne 0 ]; then
-        result=diff
-    elif [ -z "$blink" ] && [ -z "$clink" ]; then
-        result=no_output
-    else
+    elif [ "$brc" -eq 0 ] && [ "$crc" -eq 0 ] && [ -n "$blink" ] \
+        && [ "$blink" = "$clink" ]; then
         link_one "$BASE" "$p"
         brc2=$?
         b2sha=$(out_hash "$p") || b2sha=
