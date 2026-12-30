@@ -66,7 +66,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Emit relocations | `--emit-relocs`, `-q` | [ ] | |
 | Zero-to-bss | `--zero-to-bss` | [ ] | |
 | LTO (LLVM plugin, modern LTO) | plugin interface | [x] | LLVM gold plugin (`LLVMgold.so` / `liblto_plugin.so`) loaded via `-plugin`, `TLD_LTO_PLUGIN`, or search; full LTO from raw LLVM bitcode and ELF `.llvm.lto` (`SHT_LLVM_LTO`) sections; GCC LTO bytecode and ThinLTO index not supported |
-| Relocation relaxation | `--relax` / `--no-relax` | [ ] | GOTPCRELX left unrelaxed |
+| Relocation relaxation | `--relax` / `--no-relax` | [x] | x86-64 GOTPCRELX/REX_GOTPCRELX: mov from GOT becomes `lea`, indirect call becomes direct call, for local definitions; on by default, `--no-relax` keeps the GOT path |
 | Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
 | Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [ ] | |
 | Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | |
@@ -158,7 +158,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--section-start`, `--Ttext`, `--Tdata`, `--Tbss`, `--Ttext-segment` | [ ] | |
 | `--icf=...`, `--no-icf`, `--ignore-data-address-equality` | [x] | `--icf=all|safe|none` |
 | `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |
-| `--relax`, `--no-relax` | [ ] | |
+| `--relax`, `--no-relax` | [x] | x86-64 GOTPCRELX relaxation |
 | `--fat-lto-objects`, `--no-fat-lto-objects` | [ ] | |
 | `--compact-debug`, `--compress-debug-sections=...` | [ ] | |
 | `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | |

@@ -98,6 +98,7 @@ typedef struct {
     int icf;          /* 0=none, 1=safe, 2=all */
     int ignore_data_address_equality;
     int now;          /* DT_FLAGS_1 NOW */
+    int relax;        /* --relax / --no-relax (default on) */
     int allow_multiple_defs;
     int verbose;
     const char *lto_plugin;
