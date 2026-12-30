@@ -104,7 +104,9 @@ static void pl_add(PendingList *pl, Pending p) {
 }
 
 static double prof_last;
+static double prof_start;
 static long prof_flt_last;
+static long prof_flt_start;
 static int prof_on;
 static double now_ms(void) {
     struct timespec ts;
@@ -116,11 +118,27 @@ static long minflt_now(void) {
     getrusage(RUSAGE_SELF, &ru);
     return ru.ru_minflt;
 }
+static void prof_init(void) {
+    const char *v = getenv("TLD_PROFILE");
+    prof_on = v && *v && strcmp(v, "0") != 0;
+    if (!prof_on) return;
+    prof_start = prof_last = now_ms();
+    prof_flt_start = prof_flt_last = minflt_now();
+}
 static void prof_mark(const char *name) {
     if (!prof_on) return;
     double t = now_ms();
     long f = minflt_now();
     fprintf(stderr, "tld-phase %-10s %8.3f ms  flt %ld\n", name, t - prof_last, f - prof_flt_last);
+    prof_last = t;
+    prof_flt_last = f;
+}
+static void prof_committed(void) {
+    if (!prof_on) return;
+    double t = now_ms();
+    long f = minflt_now();
+    fprintf(stderr, "tld-phase %-10s %8.3f ms  flt %ld\n", "committed", t - prof_start,
+            f - prof_flt_start);
     prof_last = t;
     prof_flt_last = f;
 }
@@ -1948,10 +1966,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    prof_on = getenv("TLD_PROFILE") != NULL;
-    prof_last = now_ms();
-    prof_flt_last = minflt_now();
-    double prof_start = prof_last;
+    prof_init();
     PendingList pl = {0};
     MapItem *mapitems = xcalloc(nspecs ? nspecs : 1, sizeof(MapItem));
     for (size_t i = 0; i < nspecs; i++) {
@@ -2139,7 +2154,6 @@ int main(int argc, char **argv) {
     }
     trace_symbols(l);
 
-    prof_mark("register");
     extra_sections_prepare(l);
     process_defsyms(l);
     if (l->script) script_assign_inputs(l, l->script);
@@ -2155,8 +2169,12 @@ int main(int argc, char **argv) {
             if (!s || s->state != 1)
                 die("required symbol '%s' is not defined", l->require_defined[i]);
         }
+        prof_mark("resolve");
         relocout_run(l);
+        prof_mark("reloc");
         if (l->opt.repro) repro_write(l);
+        prof_mark("close");
+        prof_committed();
         pool_shutdown();
         if (l->opt.quick_exit) { fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
         return l->opt.had_errors ? 1 : 0;
@@ -2166,13 +2184,14 @@ int main(int argc, char **argv) {
         if (!s || s->state != 1)
             die("required symbol '%s' is not defined", l->require_defined[i]);
     }
+    prof_mark("resolve");
     gc_sections(l);
     zero_to_bss_sections(l);
     sym_check_undefined(l);
+    prof_mark("gc");
     merge_sections(l);
-    prof_mark("resolve");
+    prof_mark("merge");
     reloc_prescan(l);
-    prof_mark("prescan");
 
     icf_fold(l);
     layout_size_inputs(l);
@@ -2186,11 +2205,9 @@ int main(int argc, char **argv) {
     package_metadata_prepare(l);
     symtab_prepare(l);
     emit_relocs_prepare(l);
-    prof_mark("prepare");
 
     layout_sections(l);
     if (!l->opt.oformat_binary) rwx_segment_check(l);
-    prof_mark("layout");
     if (l->script) script_finalize(l, l->script);
     sym_finalize_addrs(l);
     if (l->opt.pack_dyn_relocs && l->os[OS_RELR].present) {
@@ -2208,15 +2225,14 @@ int main(int argc, char **argv) {
     dyn_finalize(l);
     debug_finalize(l);
     emit_relocs_finalize(l);
-    prof_mark("finalize");
     build_outbuf(l);
-    prof_mark("copy");
     reloc_apply(l);
     eh_frame_finalize(l);
     dyn_apply_relocs(l);
     if (l->opt.rewrite_endbr) rewrite_endbr(l);
-    prof_mark("relocate");
+    prof_mark("reloc");
     link_write(l);
+    prof_mark("write");
     flush_outbuf(l);
     if (l->opt.repro) repro_write(l);
     lto_cleanup();
@@ -2232,8 +2248,8 @@ int main(int argc, char **argv) {
                 (unsigned long long)l->file_size,
                 l->gc_removed_sections, (unsigned long long)l->gc_removed_bytes);
     }
-    prof_mark("write");
-    if (prof_on) fprintf(stderr, "tld-phase total      %8.3f ms\n", now_ms() - prof_start);
+    prof_mark("close");
+    prof_committed();
 
     if (l->opt.verbose) {
         fprintf(stderr, "tld: wrote %s (%llu bytes)\n", l->opt.output,
