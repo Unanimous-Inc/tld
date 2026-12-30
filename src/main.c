@@ -1173,7 +1173,8 @@ int main(int argc, char **argv) {
             l->opt.apply_dynamic_relocs = 0;
         } else if (strcmp(a, "--Bsymbolic") == 0) {
             l->opt.symbolic_kind = 1;
-        } else if (strcmp(a, "--Bsymbolic-functions") == 0) {
+        } else if (strcmp(a, "--Bsymbolic-functions") == 0 ||
+                   strcmp(a, "-Bsymbolic-functions") == 0) {
             l->opt.symbolic_kind = 2;
         } else if (strcmp(a, "--Bsymbolic-non-weak") == 0) {
             l->opt.symbolic_kind = 3;
@@ -1332,7 +1333,8 @@ int main(int argc, char **argv) {
             l->opt.soname = (char *)a + 9;
         } else if (strncmp(a, "-soname=", 8) == 0) {
             l->opt.soname = (char *)a + 8;
-        } else if (strcmp(a, "-E") == 0 || strcmp(a, "--export-dynamic") == 0) {
+        } else if (strcmp(a, "-E") == 0 || strcmp(a, "--export-dynamic") == 0 ||
+                   strcmp(a, "-export-dynamic") == 0) {
             l->opt.export_dynamic = 1;
         } else if (strcmp(a, "--no-export-dynamic") == 0) {
             l->opt.export_dynamic = 0;
@@ -1588,9 +1590,9 @@ int main(int argc, char **argv) {
             defsym_add(l, argv[++i]);
         } else if (strncmp(a, "--defsym=", 9) == 0) {
             defsym_add(l, a + 9);
-        } else if (strcmp(a, "--whole-archive") == 0) {
+        } else if (strcmp(a, "--whole-archive") == 0 || strcmp(a, "-whole-archive") == 0) {
             whole_archive = 1;
-        } else if (strcmp(a, "--no-whole-archive") == 0) {
+        } else if (strcmp(a, "--no-whole-archive") == 0 || strcmp(a, "-no-whole-archive") == 0) {
             whole_archive = 0;
         } else if (strcmp(a, "-n") == 0 || strcmp(a, "--nmagic") == 0) {
             l->opt.nmagic = 1;

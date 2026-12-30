@@ -100,6 +100,14 @@ ar rcs "$OUT/libwhole.a" "$OUT/whole_a.o"
 readelf -sW "$OUT/whole" > "$OUT/check.out"; grep -q whole_unused_symbol "$OUT/check.out"
 check whole_archive 0 $?
 
+# 9b. single-dash long options accepted by GNU ld / mold
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/whole_dash" "${CRT_PIE[@]}" "$OUT/hello.o" \
+    -whole-archive "$OUT/libwhole.a" -no-whole-archive -export-dynamic -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/whole_dash" > "$OUT/check.out"; grep -q whole_unused_symbol "$OUT/check.out"
+check whole_archive_single_dash 0 $?
+readelf --dyn-syms "$OUT/whole_dash" > "$OUT/check.out"; grep -q ' main$' "$OUT/check.out"
+check export_dynamic_single_dash 0 $?
+
 # 10. --require-defined fails when absent
 if "$TLD" -pie --require-defined no_such_symbol --dynamic-linker "$DL" -o "$OUT/bad" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2>/dev/null; then
     check require_defined 1 0
