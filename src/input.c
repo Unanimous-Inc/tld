@@ -22,6 +22,7 @@ int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
         if (type == SHT_NOBITS || strncmp(name, ".tbss", 5) == 0) return OS_TBSS;
         return OS_TDATA;
     }
+    if ((flags & SHF_EXECINSTR) && (flags & SHF_WRITE)) return OS_RWX;
     if (type == SHT_NOBITS) return OS_BSS;
     if (type == SHT_INIT_ARRAY) return OS_INIT_ARRAY;
     if (type == SHT_FINI_ARRAY) return OS_FINI_ARRAY;

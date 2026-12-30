@@ -44,6 +44,7 @@ void outsec_init(Link *l) {
         { OS_GOT_PLT,         ".got.plt",            SHT_PROGBITS,    SHF_ALLOC | SHF_WRITE,           8,  8 },
         { OS_DATA,            ".data",               SHT_PROGBITS,    SHF_ALLOC | SHF_WRITE,           16, 0 },
         { OS_BSS,             ".bss",                SHT_NOBITS,      SHF_ALLOC | SHF_WRITE,           16, 0 },
+        { OS_RWX,             ".rwx",                SHT_PROGBITS,    SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR, 16, 0 },
         { OS_COMMENT,         ".comment",            SHT_PROGBITS,    0,                               1,  0 },
         { OS_SYMTAB,          ".symtab",             SHT_SYMTAB,      0,                               8,  24 },
         { OS_STRTAB,          ".strtab",             SHT_STRTAB,      0,                               1,  0 },
@@ -186,8 +187,9 @@ void layout_sections(Link *l) {
     else l->output_type = ET_EXEC;
     l->base_addr = (l->output_type == ET_EXEC) ? 0x400000 : 0;
 
+    int has_rwx = os[OS_RWX].present;
     /* how many program headers */
-    int nph = 4;                              /* PHDR + LOAD R, RX, RW */
+    int nph = 4 + (has_rwx ? 1 : 0);          /* PHDR + LOAD R, RX, RW (+ RWX) */
     int has_interp = os[OS_INTERP].present;
     int has_dyn = l->has_dynamic;
     int has_eh_hdr = os[OS_EH_FRAME_HDR].present;
@@ -202,20 +204,23 @@ void layout_sections(Link *l) {
     l->phdr_size = (uint64_t)sizeof(Elf64_Phdr);
     l->ehdr_size = sizeof(Elf64_Ehdr);
 
-    static const int seg_order[3][32] = {
+    static const int seg_order[4][32] = {
         { OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PROPERTY, OS_HASH, OS_GNU_HASH, OS_DYNSYM,
           OS_DYNSTR, OS_GNU_VERSION, OS_GNU_VERSION_D, OS_RELA_DYN, OS_RELA_PLT,
           OS_RODATA, OS_EH_FRAME_HDR, OS_EH_FRAME, -1 },
         { OS_INIT, OS_PLT, OS_TEXT, OS_FINI, -1 },
         { OS_DATA_REL_RO, OS_PREINIT_ARRAY, OS_INIT_ARRAY, OS_FINI_ARRAY,
-          OS_DYNAMIC, OS_GOT, OS_GOT_PLT, OS_DATA, OS_BSS, OS_TDATA, OS_TBSS, -1 }
+          OS_DYNAMIC, OS_GOT, OS_GOT_PLT, OS_DATA, OS_BSS, OS_TDATA, OS_TBSS, -1 },
+        { OS_RWX, -1 }
     };
-    uint64_t seg_flags[3] = { PF_R, l->opt.execute_only ? PF_X : (PF_R | PF_X), PF_R | PF_W };
+    uint64_t seg_flags[4] = { PF_R, l->opt.execute_only ? PF_X : (PF_R | PF_X),
+                              PF_R | PF_W, PF_R | PF_W | PF_X };
+    int nsegs = has_rwx ? 4 : 3;
 
     uint64_t hdr_end = ALIGN_UP(l->ehdr_size + (uint64_t)l->nphdr * l->phdr_size, 8);
 
     uint64_t off = 0;
-    for (int s = 0; s < 3; s++) {
+    for (int s = 0; s < nsegs; s++) {
         if (s > 0) off = ALIGN_UP(off, PAGE_SIZE);
         l->seg_off[s] = off;
         l->seg_vaddr[s] = l->base_addr + off;
@@ -245,9 +250,10 @@ void layout_sections(Link *l) {
         l->seg_memsz[s] = mem_end - l->seg_off[s];
         off = mem_end;
     }
-    l->nsegs = 3;
-    /* page-aligned end of RW memsz for convenience */
-    uint64_t file_end = ALIGN_UP(l->seg_off[2] + l->seg_filesz[2], 8);
+    l->nsegs = nsegs;
+    /* page-aligned end of the last segment for convenience */
+    uint64_t last_seg = nsegs - 1;
+    uint64_t file_end = ALIGN_UP(l->seg_off[last_seg] + l->seg_filesz[last_seg], 8);
 
     /* Build shstrtab and assign shndx for present sections. */
     os[OS_SHSTRTAB].present = 1;
@@ -283,6 +289,21 @@ void layout_sections(Link *l) {
 }
 
 void layout_size_inputs(Link *l) { size_inputs(l); }
+
+void rwx_segment_check(Link *l) {
+    int n = 0;
+    for (int s = 0; s < l->nsegs; s++) {
+        uint64_t f = l->seg_flags[s];
+        if ((f & (PF_R | PF_W | PF_X)) == (PF_R | PF_W | PF_X)) n++;
+    }
+    if (!n) return;
+    if (l->opt.rwx_error)
+        die("%s: loadable segment%s with RWX permissions", l->opt.output ? l->opt.output : "output",
+            n == 1 ? "" : "s");
+    if (l->opt.rwx_warn)
+        warn("%s: has %d loadable segment%s with RWX permissions",
+             l->opt.output ? l->opt.output : "output", n, n == 1 ? "" : "s");
+}
 
 typedef struct {
     int sec_id;

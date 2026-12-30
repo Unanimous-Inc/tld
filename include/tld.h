@@ -99,6 +99,8 @@ typedef struct {
     int ignore_data_address_equality;
     int now;          /* DT_FLAGS_1 NOW */
     int relax;        /* --relax / --no-relax (default on) */
+    int rwx_warn;     /* --warn-rwx-segments (default on) */
+    int rwx_error;    /* --error-rwx-segments */
     int allow_multiple_defs;
     int verbose;
     const char *lto_plugin;
@@ -164,6 +166,7 @@ typedef enum {
     OS_GOT_PLT,
     OS_DATA,
     OS_BSS,
+    OS_RWX,
     OS_COMMENT,
     OS_SYMTAB,
     OS_STRTAB,
@@ -503,6 +506,7 @@ void icf_fold(Link *l);
 void outsec_init(Link *l);
 void layout_size_inputs(Link *l);
 void layout_sections(Link *l);
+void rwx_segment_check(Link *l);
 void copy_input_sections(Link *l);
 void build_outbuf(Link *l);
 void flush_outbuf(Link *l);

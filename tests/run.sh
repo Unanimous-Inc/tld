@@ -1135,5 +1135,47 @@ fi
 sed -n '/<rlx_call>:/,/ret/p' "$OUT/rlx_norelax.dis" | grep -q 'call *\*'
 check norelax_call_indirect 0 $?
 
+# 47. RWX segment checks: --warn-rwx-segments, --error-rwx-segments and
+# their no- variants, with a writable+executable section producing an RWX LOAD
+cat > "$OUT/rwx.s" <<'AEOF'
+    .section .rwx,"awx",@progbits
+    .globl rwx_fn
+rwx_fn:
+    mov $60, %eax
+    xor %edi, %edi
+    syscall
+    .text
+    .globl _start
+_start:
+    call rwx_fn
+AEOF
+"$GCC" -c "$OUT/rwx.s" -o "$OUT/rwx.o"
+"$TLD" -no-pie -o "$OUT/rwx_exe" "$OUT/rwx.o" 2>"$OUT/rwx.err"
+readelf -lW "$OUT/rwx_exe" > "$OUT/check.out"
+grep '^  LOAD' "$OUT/check.out" | grep -q 'RWE'
+check rwx_segment_emitted 0 $?
+grep -q 'RWX' "$OUT/rwx.err"
+check rwx_default_warns 0 $?
+rc=0; "$OUT/rwx_exe" || rc=$?
+check rwx_segment_runs 0 "$rc"
+"$TLD" -no-pie --no-warn-rwx-segments -o "$OUT/rwx_quiet" "$OUT/rwx.o" 2>"$OUT/rwx_quiet.err"
+if grep -q 'RWX' "$OUT/rwx_quiet.err"; then check rwx_no_warn 0 1; else check rwx_no_warn 0 0; fi
+"$TLD" -no-pie --warn-rwx-segments -o "$OUT/rwx_warn" "$OUT/rwx.o" 2>"$OUT/rwx_warn.err"
+grep -q 'RWX' "$OUT/rwx_warn.err"
+check rwx_warn_flag 0 $?
+if "$TLD" -no-pie --error-rwx-segments -o "$OUT/rwx_err" "$OUT/rwx.o" 2>"$OUT/rwx_err.err"; then
+    check rwx_error_refused 1 0
+else
+    if grep -q 'RWX' "$OUT/rwx_err.err"; then
+        check rwx_error_refused 1 1
+    else
+        check rwx_error_refused 1 0
+    fi
+fi
+"$TLD" -no-pie --error-rwx-segments --no-error-rwx-segments -o "$OUT/rwx_noerr" "$OUT/rwx.o" 2>"$OUT/rwx_noerr.err"
+check rwx_no_error_ok 0 $?
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/rwx_normal" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2>"$OUT/rwx_normal.err"
+if grep -q 'RWX' "$OUT/rwx_normal.err"; then check rwx_normal_no_warning 0 1; else check rwx_normal_no_warning 0 0; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

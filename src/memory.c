@@ -39,7 +39,7 @@ void link_build_image(Link *l) {
         p->p_memsz = p->p_filesz;
         p->p_align = 8;
     }
-    for (int s = 0; s < 3; s++) {
+    for (int s = 0; s < l->nsegs; s++) {
         Elf64_Phdr *p = &ph[np++];
         memset(p, 0, sizeof(*p));
         p->p_type = PT_LOAD;
