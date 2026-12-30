@@ -292,6 +292,8 @@ typedef struct {
     int fd;
     int whole;
     int is_lto;
+    dev_t dev;
+    ino_t ino;
 } MapItem;
 
 static void map_item_task(void *arg, size_t idx) {
@@ -302,19 +304,23 @@ static void map_item_task(void *arg, size_t idx) {
     struct stat st;
     if (fstat(fd, &st) < 0) { it->err = errno; close(fd); it->ok = 0; return; }
     size_t sz = (size_t)st.st_size;
-    uint8_t *buf = thread_alloc(sz ? sz : 1);
-    size_t done = 0;
-    while (done < sz) {
-        ssize_t r = read(fd, buf + done, sz - done);
-        if (r < 0) { if (errno == EINTR) continue; it->err = errno; close(fd); it->ok = 0; return; }
-        if (r == 0) break;
-        done += (size_t)r;
+    uint8_t *mapped = NULL;
+    if (sz) {
+        mapped = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+        if (mapped == MAP_FAILED) {
+            it->err = errno;
+            close(fd);
+            it->ok = 0;
+            return;
+        }
+        madvise(mapped, sz, MADV_WILLNEED);
     }
     close(fd);
-    if (done != sz) { it->ok = 0; it->err = EIO; return; }
-    it->data = buf;
+    it->data = mapped;
     it->size = sz;
-    it->is_lto = lto_is_lto_data(buf, sz);
+    it->is_lto = lto_is_lto_data(mapped, sz);
+    it->dev = st.st_dev;
+    it->ino = st.st_ino;
     it->ok = 1;
 }
 
@@ -1990,6 +1996,17 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < nspecs; i++) {
         if (!mapitems[i].ok)
             die("cannot open %s: %s", mapitems[i].path, strerror(mapitems[i].err));
+    }
+    if (l->opt.output) {
+        struct stat ost;
+        if (stat(l->opt.output, &ost) == 0) {
+            for (size_t i = 0; i < nspecs; i++) {
+                if (!mapitems[i].path) continue;
+                if (mapitems[i].dev == ost.st_dev && mapitems[i].ino == ost.st_ino)
+                    die("%s: output file is also input %s", l->opt.output,
+                        mapitems[i].path);
+            }
+        }
     }
     if (l->opt.repro) {
         l->repro_inputs = xcalloc(nspecs ? nspecs : 1, sizeof(char *));
