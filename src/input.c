@@ -463,6 +463,7 @@ Archive *archive_load(const char *path) {
     ar->path = xstrdup(path);
     ar->data = data;
     ar->size = size;
+    ar->thin = thin;
     size_t off = 8;
     const char *longnames = NULL;
     size_t longnames_size = 0;
@@ -536,10 +537,7 @@ Archive *archive_load(const char *path) {
             memset(m, 0, sizeof(*m));
             m->name = mname;
             m->hdr_off = hdr_off;
-            if (thin) {
-                if (thin_read_member(path, mname, &m->data, &m->size) < 0)
-                    die("%s: cannot open thin archive member %s: %s", path, mname, strerror(errno));
-            } else {
+            if (!thin) {
                 m->data = data + off;
                 m->size = msz;
                 off += msz;
