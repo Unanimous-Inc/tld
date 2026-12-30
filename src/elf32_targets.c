@@ -2033,17 +2033,22 @@ static void emit_headers(void) {
     }
 }
 
-static void write_file(void) {
+static int out_fd = -1;
+
+static void map_output_file(void) {
     if (!opt.output) die("no output file specified (-o)");
     int fd = open(opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
     if (fd < 0) die("cannot open %s: %s", opt.output, strerror(errno));
-    size_t off = 0;
-    while (off < file_size) {
-        ssize_t w = write(fd, outbuf + off, file_size - off);
-        if (w < 0) { if (errno == EINTR) continue; die("cannot write %s: %s", opt.output, strerror(errno)); }
-        off += (size_t)w;
-    }
-    close(fd);
+    if (ftruncate(fd, (off_t)(file_size ? file_size : 1)) < 0)
+        die("cannot size %s: %s", opt.output, strerror(errno));
+    outbuf = mmap(NULL, file_size ? (size_t)file_size : 1, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (outbuf == MAP_FAILED) die("cannot map output %s: %s", opt.output, strerror(errno));
+    out_fd = fd;
+}
+
+static void write_file(void) {
+    munmap(outbuf, file_size ? (size_t)file_size : 1);
+    if (out_fd >= 0) { close(out_fd); out_fd = -1; }
 }
 
 static void parse_args(int argc, char **argv) {
@@ -2162,8 +2167,8 @@ int elf32_target_main(int argc, char **argv) {
     build_got();
     build_dynamic_tables();
     build_symtab();
-    outbuf = xcalloc(1, file_size ? file_size : 1);
     outbuf_size = file_size;
+    map_output_file();
     /* copy input sections */
     for (int oi = 0; oi < nordered; oi++) {
         Obj *f = &objs[ordered[oi]];

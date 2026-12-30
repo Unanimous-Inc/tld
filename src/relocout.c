@@ -502,7 +502,13 @@ int relocout_run(Link *l) {
     uint64_t shoff = ALIGN_UP(off, 8);
     uint64_t total = shoff + (uint64_t)shnum * sizeof(Elf64_Shdr);
 
-    uint8_t *buf = xcalloc(1, total ? total : 1);
+    size_t total_sz = total ? (size_t)total : 1;
+    int fd = open(l->opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
+    if (ftruncate(fd, (off_t)total_sz) < 0)
+        die("cannot size %s: %s", l->opt.output, strerror(errno));
+    uint8_t *buf = mmap(NULL, total_sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (buf == MAP_FAILED) die("cannot map output %s: %s", l->opt.output, strerror(errno));
 
     Elf64_Ehdr eh;
     memset(&eh, 0, sizeof(eh));
@@ -591,16 +597,7 @@ int relocout_run(Link *l) {
         s->sh_addralign = 1;
     }
 
-    int fd = open(l->opt.output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
-    size_t left = (size_t)total;
-    uint8_t *p = buf;
-    while (left) {
-        ssize_t w = write(fd, p, left);
-        if (w < 0) { if (errno == EINTR) continue; die("write %s: %s", l->opt.output, strerror(errno)); }
-        p += w;
-        left -= (size_t)w;
-    }
+    munmap(buf, total_sz);
     close(fd);
     return 0;
 }

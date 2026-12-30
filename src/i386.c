@@ -1866,9 +1866,18 @@ static void build_symtab(void) {
 
 /* ---------- copy input data and apply relocations ---------- */
 
+static int out_fd = -1;
+
 static void i386_build_outbuf(void) {
-    outbuf = xcalloc(file_size ? (size_t)file_size : 1, 1);
     outbuf_size = (size_t)file_size;
+    const char *opath = opt.output ? opt.output : "a.out";
+    int fd = open(opath, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
+    if (fd < 0) die("cannot open %s: %s", opath, strerror(errno));
+    if (ftruncate(fd, (off_t)outbuf_size) < 0)
+        die("cannot size %s: %s", opath, strerror(errno));
+    outbuf = mmap(NULL, outbuf_size ? outbuf_size : 1, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (outbuf == MAP_FAILED) die("cannot map output %s: %s", opath, strerror(errno));
+    out_fd = fd;
     for (size_t oi = 0; oi < nordered; oi++) {
         IFile *f = &files[ordered[oi]];
         if (!f->isecs) continue;
@@ -2105,17 +2114,8 @@ static void write_output(void) {
         else if (id == O_SYMTAB) { s->sh_link = (uint32_t)osec[O_STRTAB].shndx; s->sh_info = 1; }
     }
 
-    int fd = open(opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
-    if (fd < 0) die("cannot open %s: %s", opt.output, strerror(errno));
-    uint8_t *p = outbuf;
-    size_t left = outbuf_size;
-    while (left) {
-        ssize_t w = write(fd, p, left);
-        if (w < 0) { if (errno == EINTR) continue; die("write %s: %s", opt.output, strerror(errno)); }
-        p += w;
-        left -= (size_t)w;
-    }
-    close(fd);
+    munmap(outbuf, outbuf_size ? outbuf_size : 1);
+    if (out_fd >= 0) { close(out_fd); out_fd = -1; }
 }
 
 /* ---------- driver ---------- */
