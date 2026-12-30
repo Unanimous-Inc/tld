@@ -2329,7 +2329,7 @@ for seed in $(seq 1 64); do
     k=$(order_key "$OUT/order_shuf_$seed")
     if [[ "$k" != "$k1" ]]; then seen_diff=1; break; fi
 done
-check shuffle_changes_order 0 $seen_diff
+check shuffle_changes_order 1 $seen_diff
 
 # 40. --sort-common / --no-sort-common
 cat > "$OUT/common.c" <<'CEOF'
