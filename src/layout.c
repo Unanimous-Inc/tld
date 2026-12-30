@@ -404,6 +404,7 @@ void layout_nonalloc_tail(Link *l) {
         for (int id = lo; id < hi; id++) {
             OutSection *o = &os[id];
             if (!o->present) continue;
+            if (o->flags & SHF_ALLOC) continue;
             noff = ALIGN_UP(noff, o->align ? o->align : 1);
             o->offset = noff;
             o->vaddr = 0;
