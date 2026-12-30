@@ -11,6 +11,10 @@ static int color_on(void) {
     return tld_color_diagnostics;
 }
 
+int tld_warnings_enabled(void) {
+    return !tld_no_warnings || tld_fatal_warnings;
+}
+
 static void print_tag(const char *tag, const char *color) {
     if (color_on())
         fprintf(stderr, "tld: \033[1;%sm%s\033[0m: ", color, tag);

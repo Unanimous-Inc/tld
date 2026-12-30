@@ -38,6 +38,7 @@ void warn(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 extern int tld_color_diagnostics; /* -1 auto, 0 never, 1 always */
 extern int tld_fatal_warnings;
 extern int tld_no_warnings;
+int tld_warnings_enabled(void);
 char *tld_demangle(const char *name);
 void *xmalloc(size_t n);
 void *huge_alloc(size_t n);

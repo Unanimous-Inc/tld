@@ -1556,6 +1556,11 @@ CEOF
     "$TLD" -pie --no-demangle --dynamic-linker "$DL" -o "$OUT/dem_out" "${CRT_PIE[@]}" "$OUT/dem.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/nodem.err" || true
     grep -q "undefined reference to '_Z3foov'" "$OUT/nodem.err"
     check demangle_off 0 $?
+    "$TLD" -pie --demangle --noinhibit-exec --dynamic-linker "$DL" -o "$OUT/dem_out" "${CRT_PIE[@]}" "$OUT/dem.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/dem_noinh.err" || true
+    grep -q "undefined reference to 'foo()" "$OUT/dem_noinh.err"
+    check demangle_noinhibit_on 0 $?
+    "$TLD" -pie --demangle --noinhibit-exec --no-warnings --dynamic-linker "$DL" -o "$OUT/dem_out" "${CRT_PIE[@]}" "$OUT/dem.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/dem_quiet.err" || true
+    if [ -s "$OUT/dem_quiet.err" ]; then check demangle_noinhibit_quiet 0 1; else check demangle_noinhibit_quiet 0 0; fi
 else
     echo "skip demangle (g++ not installed)"
 fi

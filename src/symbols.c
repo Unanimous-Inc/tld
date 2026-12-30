@@ -767,12 +767,14 @@ void sym_finalize(Link *l) {
             dso->needed_live = 1;
                 } else if (s->binding != STB_WEAK && !l->opt.undefined_ok) {
             if (l->opt.noinhibit_exec) {
-                const char *disp = s->name;
-                char *dem = NULL;
-                if (l->opt.demangle) disp = dem = tld_demangle(s->name);
-                warn("undefined reference to '%s'", disp);
+                if (tld_warnings_enabled()) {
+                    const char *disp = s->name;
+                    char *dem = NULL;
+                    if (l->opt.demangle) disp = dem = tld_demangle(s->name);
+                    warn("undefined reference to '%s'", disp);
+                    free(dem);
+                }
                 l->opt.had_errors = 1;
-                free(dem);
                 continue;
             }
             if (nundef_deferred == capundef_deferred) {
