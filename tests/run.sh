@@ -833,11 +833,11 @@ PEOF
     fi
 fi
 
-# 32-bit PowerPC target is not silently mislinked
+# 32-bit PowerPC target rejects a mismatched input machine
 if "$TLD" -m elf32ppc -no-pie -o "$OUT/ppc32" "$OUT/start.o" 2>"$OUT/ppc32.err"; then
-    check ppc32_unsupported 1 0
+    check ppc32_machine_mismatch 1 0
 else
-    if grep -q "not supported" "$OUT/ppc32.err"; then check ppc32_unsupported 1 1; else check ppc32_unsupported 1 0; fi
+    check ppc32_machine_mismatch 1 1
 fi
 # 33. Target machine mismatch is rejected
 if "$TLD" -m aarch64linux -no-pie -o "$OUT/mismatch" "$OUT/start.o" 2>"$OUT/mismatch.err"; then
@@ -2028,11 +2028,30 @@ AEOF
     fi
 fi
 
-# 40. LoongArch 32-bit target is rejected with a clear error and a mismatch is rejected
-if "$TLD" -m elf32loongarch -no-pie -o "$OUT/la32" "$OUT/la_static.o" 2>"$OUT/la32.err"; then
-    check loongarch_32bit_rejected 1 0
+# 40. 32-bit PowerPC and LoongArch ELF32 targets: static and shared output
+if python3 tests/check_ppc32.py "$TLD" static > "$OUT/ppc32_static.out" 2>&1; then
+    check ppc32_static 0 0
 else
-    if grep -q "32-bit LoongArch" "$OUT/la32.err"; then check loongarch_32bit_rejected 1 1; else check loongarch_32bit_rejected 1 0; fi
+    cat "$OUT/ppc32_static.out"
+    check ppc32_static 0 1
+fi
+if python3 tests/check_ppc32.py "$TLD" shared > "$OUT/ppc32_shared.out" 2>&1; then
+    check ppc32_shared 0 0
+else
+    cat "$OUT/ppc32_shared.out"
+    check ppc32_shared 0 1
+fi
+if python3 tests/check_loongarch32.py "$TLD" static > "$OUT/la32_static.out" 2>&1; then
+    check loongarch32_static 0 0
+else
+    cat "$OUT/la32_static.out"
+    check loongarch32_static 0 1
+fi
+if python3 tests/check_loongarch32.py "$TLD" shared > "$OUT/la32_shared.out" 2>&1; then
+    check loongarch32_shared 0 0
+else
+    cat "$OUT/la32_shared.out"
+    check loongarch32_shared 0 1
 fi
 if "$TLD" -m elf64loongarch -no-pie -o "$OUT/la_mismatch" "$OUT/start.o" 2>"$OUT/la_mismatch.err"; then
     check loongarch_machine_mismatch 1 0
