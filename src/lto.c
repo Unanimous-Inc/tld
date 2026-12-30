@@ -549,7 +549,8 @@ static int elf_lto_format(const uint8_t *data, size_t size) {
         if (sh[i].sh_type == SHT_LLVM_LTO) return 1;
         if (sh[i].sh_name && str) {
             const char *nm = str + sh[i].sh_name;
-            if (strcmp(nm, ".llvm.lto") == 0 || strcmp(nm, ".llvmbc") == 0)
+            if (nm[0] == '.' && nm[1] == 'l' &&
+                (strcmp(nm, ".llvm.lto") == 0 || strcmp(nm, ".llvmbc") == 0))
                 return 1;
         }
     }
@@ -731,11 +732,12 @@ void lto_process(Link *l, LtoItem *items, size_t nitems, char ***extra_paths,
     *nextra = 0;
     int any = 0;
     for (size_t i = 0; i < nitems; i++) {
-        items[i].is_lto = lto_is_lto_data(items[i].data, items[i].size);
-        if (items[i].is_lto && l->opt.fat_lto_objects &&
+        if (!items[i].is_lto) continue;
+        if (l->opt.fat_lto_objects &&
             elf_has_native_sections(items[i].data, items[i].size))
             items[i].is_lto = 0;
-        if (items[i].is_lto) any = 1;
+        else
+            any = 1;
     }
     if (!any) return;
     if (!load_plugin(l)) {

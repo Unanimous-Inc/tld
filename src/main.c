@@ -277,6 +277,7 @@ typedef struct {
     int err;
     int fd;
     int whole;
+    int is_lto;
 } MapItem;
 
 static void map_item_task(void *arg, size_t idx) {
@@ -299,6 +300,7 @@ static void map_item_task(void *arg, size_t idx) {
     if (done != sz) { it->ok = 0; it->err = EIO; return; }
     it->data = buf;
     it->size = sz;
+    it->is_lto = lto_is_lto_data(buf, sz);
     it->ok = 1;
 }
 
@@ -1989,6 +1991,7 @@ int main(int argc, char **argv) {
         litems[i].path = mapitems[i].path;
         litems[i].data = mapitems[i].data;
         litems[i].size = mapitems[i].size;
+        litems[i].is_lto = mapitems[i].is_lto;
     }
     char **lto_extra = NULL;
     size_t nlto_extra = 0;
