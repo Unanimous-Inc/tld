@@ -323,6 +323,7 @@ typedef struct ArchiveMember {
     size_t size;
     uint64_t hdr_off;
     int pulled;
+    int mapped;
 } ArchiveMember;
 
 typedef struct Archive {
@@ -335,6 +336,7 @@ typedef struct Archive {
     const char **sym_names;
     uint64_t *sym_offs;
     size_t nsyms;
+    int thin;
     struct Archive *next;
 } Archive;
 
@@ -734,6 +736,7 @@ void lto_cleanup(void);
 /* thin.c */
 int archive_magic(const uint8_t *data, size_t size);
 int thin_read_member(const char *archive_path, const char *name, uint8_t **data, size_t *size);
+int archive_member_map(Archive *ar, ArchiveMember *m);
 
 /* binary.c */
 void layout_binary(Link *l);

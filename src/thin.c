@@ -36,3 +36,15 @@ int thin_read_member(const char *archive_path, const char *name, uint8_t **data,
     *size = sz;
     return 0;
 }
+
+int archive_member_map(Archive *ar, ArchiveMember *m) {
+    if (m->mapped) return 0;
+    if (!ar->thin) {
+        m->mapped = 1;
+        return 0;
+    }
+    if (thin_read_member(ar->path, m->name, &m->data, &m->size) < 0)
+        return -1;
+    m->mapped = 1;
+    return 0;
+}

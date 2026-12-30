@@ -535,12 +535,18 @@ static int archive_member_by_off(Archive *ar, uint64_t hdr_off) {
     return -1;
 }
 
+static void archive_member_ready(Archive *ar, ArchiveMember *m) {
+    if (archive_member_map(ar, m) < 0)
+        die("%s: cannot open thin archive member %s: %s", ar->path, m->name, strerror(errno));
+}
+
 static int process_archive_once(Link *l, Archive *ar) {
     int pulled = 0;
     if (ar->whole) {
         for (int i = 0; i < ar->nmembers; i++) {
             ArchiveMember *m = &ar->members[i];
             if (m->pulled) continue;
+            archive_member_ready(ar, m);
             if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
             InputFile *mf = input_load_member(m->data, m->size, m->name);
             mf->archive_path = ar->path;
@@ -564,6 +570,7 @@ static int process_archive_once(Link *l, Archive *ar) {
             if (mi < 0) continue;
             ArchiveMember *m = &ar->members[mi];
             if (m->pulled) continue;
+            archive_member_ready(ar, m);
             if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
             InputFile *mf = input_load_member(m->data, m->size, m->name);
             mf->archive_path = ar->path;
@@ -579,6 +586,7 @@ static int process_archive_once(Link *l, Archive *ar) {
     for (int i = 0; i < ar->nmembers; i++) {
         ArchiveMember *m = &ar->members[i];
         if (m->pulled) continue;
+        archive_member_ready(ar, m);
         if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
         InputFile *mf = input_load_member(m->data, m->size, m->name);
         mf->archive_path = ar->path;
