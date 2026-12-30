@@ -141,7 +141,7 @@ the linker cannot avoid.
 | finalize tables | 0.15 |
 | copy input sections (parallel, one pass per claimed output section) | 0.57 |
 | relocate (parallel) | 0.27 |
-| write (single buffered write on btrfs) | 1.93 |
+| write (buffered chunks via `writev` on btrfs) | 1.93 |
 | **internal total** | **5.88** |
 
 Those finer rows were measured with an earlier instrument. `TLD_PROFILE=1` now
@@ -163,9 +163,10 @@ from each object's global-symbol count (and probes a prefetched batch of
 slots), and symbols are walked in arena order through a dense list instead of
 a random linked list. The output file is mapped `MAP_SHARED` once and the
 workers copy their assigned sections straight into the mapping, as mold does;
-`--no-mmap-output-file` (or `TLD_OUTBUF=write`) keeps the buffered single-write
-path. `MAP_POPULATE` on the output mapping was tried and dropped: it measured
-slightly slower on tmpfs.
+`--no-mmap-output-file` (or `TLD_OUTBUF=write`) keeps the buffered path, which
+flushes in 1 MiB chunks batched through `writev()` and is also the fallback
+when mapping the output file fails. `MAP_POPULATE` on the output mapping was
+tried and dropped: it measured slightly slower on tmpfs.
 `bench/results/last.md` carries the full per-corpus table and phase timings.
 
 A second table, `bench/results/mold-suite.md`, records tld versus mold on mold's own ELF test programs and SQLite, with every failing row recorded as a parity gap.

@@ -1,5 +1,6 @@
 #include "tld.h"
 #include <sys/vfs.h>
+#include <sys/uio.h>
 #include <fnmatch.h>
 
 #define BTRFS_SUPER_MAGIC 0x9123683E
@@ -749,12 +750,16 @@ void build_outbuf(Link *l) {
     } else {
         int fd = open(l->opt.output, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
         if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
-        int writing = 0;
+        int writing = 0, force_mmap_fail = 0;
         const char *mode = getenv("TLD_OUTBUF");
         if (l->opt.mmap_output_mode == 2) writing = 1;
         else if (l->opt.mmap_output_mode == 1) writing = 0;
         else if (mode && strcmp(mode, "write") == 0) writing = 1;
         else if (mode && strcmp(mode, "mmap") == 0) writing = 0;
+        else if (mode && strcmp(mode, "fallback") == 0) {
+            writing = 0;
+            force_mmap_fail = 1;
+        }
         if (l->file_size == 0) writing = 1;
         struct stat ost;
         if (!writing && fstat(fd, &ost) == 0 && !S_ISREG(ost.st_mode)) writing = 1;
@@ -762,13 +767,25 @@ void build_outbuf(Link *l) {
             l->out_fd = fd;
             l->outbuf = huge_alloc(mapsize);
         } else {
-            if (ftruncate(fd, (off_t)mapsize) < 0)
-                die("cannot size %s: %s", l->opt.output, strerror(errno));
-            uint8_t *buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-            if (buf == MAP_FAILED) die("cannot map output %s: %s", l->opt.output, strerror(errno));
-            close(fd);
-            l->outbuf = buf;
-            l->out_fd = -1;
+            int mapped = 0;
+            if (!force_mmap_fail && ftruncate(fd, (off_t)mapsize) == 0) {
+                uint8_t *buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                if (buf != MAP_FAILED) {
+                    close(fd);
+                    l->outbuf = buf;
+                    l->out_fd = -1;
+                    mapped = 1;
+                }
+            }
+            if (!mapped) {
+                /* mmap of the output is unavailable (ENOMEM, an unsupported
+                   filesystem or address space): buffer it in memory and
+                   write it out in chunks with writev() at flush. */
+                if (l->file_size == 0 && ftruncate(fd, 0) < 0)
+                    die("cannot size %s: %s", l->opt.output, strerror(errno));
+                l->out_fd = fd;
+                l->outbuf = huge_alloc(mapsize);
+            }
         }
     }
     l->outbuf_size = l->file_size;
@@ -832,6 +849,9 @@ void build_outbuf(Link *l) {
     }
 }
 
+#define OUT_CHUNK (1u << 20)
+#define OUT_IOV 64
+
 void flush_outbuf(Link *l) {
     if (l->out_fd < 0) return;
     int fd = l->out_fd;
@@ -839,10 +859,34 @@ void flush_outbuf(Link *l) {
     uint8_t *p = l->outbuf;
     size_t left = l->outbuf_size;
     while (left) {
-        ssize_t w = write(fd, p, left);
-        if (w < 0) { if (errno == EINTR) continue; die("cannot write %s: %s", l->opt.output, strerror(errno)); }
-        p += w;
-        left -= (size_t)w;
+        struct iovec iov[OUT_IOV];
+        int niov = 0;
+        size_t batch = 0;
+        while (left && niov < OUT_IOV) {
+            size_t n = left < OUT_CHUNK ? left : OUT_CHUNK;
+            iov[niov].iov_base = p + batch;
+            iov[niov].iov_len = n;
+            niov++;
+            batch += n;
+            left -= n;
+        }
+        int i = 0;
+        while (i < niov) {
+            ssize_t w = writev(fd, iov + i, niov - i);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                die("cannot write %s: %s", l->opt.output, strerror(errno));
+            }
+            while (i < niov && (size_t)w >= iov[i].iov_len) {
+                w -= (ssize_t)iov[i].iov_len;
+                i++;
+            }
+            if (i < niov && w > 0) {
+                iov[i].iov_base = (uint8_t *)iov[i].iov_base + w;
+                iov[i].iov_len -= (size_t)w;
+            }
+        }
+        p += batch;
     }
     close(fd);
 }
