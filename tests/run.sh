@@ -2286,5 +2286,66 @@ s_plain=$(stat -c %s "$OUT/ztb_plain"); s_bss=$(stat -c %s "$OUT/ztb_bss")
 [[ $((s_plain - s_bss)) -ge 8192 ]]
 check zero_to_bss_size 0 $?
 
+# 39. section ordering: --sort-section, --reverse-sections, --shuffle-sections
+cat > "$OUT/order.c" <<'CEOF'
+int ord_z __attribute__((section(".data.zsec"))) = 1;
+int ord_a __attribute__((section(".data.asec"))) = 2;
+int ord_m __attribute__((section(".data.msec"), aligned(16))) = 3;
+int main(void) { return (ord_z + ord_a + ord_m == 6) ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/order.c" -o "$OUT/order.o"
+link_order() { # $1 = output, rest = flags
+    local out="$1"; shift
+    "$TLD" -pie --dynamic-linker "$DL" "$@" -o "$OUT/$out" "${CRT_PIE[@]}" "$OUT/order.o" -lc "${CRT_PIE_END[@]}"
+}
+link_order order_default
+"$OUT/order_default"; check sort_default_run 0 $?
+z=$(symval "$OUT/order_default" ord_z); a=$(symval "$OUT/order_default" ord_a); m=$(symval "$OUT/order_default" ord_m)
+if (( 0x$m < 0x$a && 0x$a < 0x$z )); then check sort_default_order 0 0; else check sort_default_order 0 1; fi
+link_order order_name --sort-section=name
+"$OUT/order_name"; check sort_name_run 0 $?
+z=$(symval "$OUT/order_name" ord_z); a=$(symval "$OUT/order_name" ord_a); m=$(symval "$OUT/order_name" ord_m)
+if (( 0x$a < 0x$m && 0x$m < 0x$z )); then check sort_name_order 0 0; else check sort_name_order 0 1; fi
+link_order order_align --sort-section alignment
+z=$(symval "$OUT/order_align" ord_z); a=$(symval "$OUT/order_align" ord_a); m=$(symval "$OUT/order_align" ord_m)
+if (( 0x$m < 0x$a && 0x$a < 0x$z )); then check sort_align_order 0 0; else check sort_align_order 0 1; fi
+link_order order_rev --reverse-sections
+"$OUT/order_rev"; check reverse_run 0 $?
+z=$(symval "$OUT/order_rev" ord_z); a=$(symval "$OUT/order_rev" ord_a); m=$(symval "$OUT/order_rev" ord_m)
+if (( 0x$z < 0x$a && 0x$a < 0x$m )); then check reverse_order 0 0; else check reverse_order 0 1; fi
+link_order order_shuf1 --shuffle-sections=12345
+link_order order_shuf1b --shuffle-sections=12345
+"$OUT/order_shuf1"; check shuffle_run 0 $?
+order_key() {
+    local f="$1"
+    readelf -sW "$f" | awk '$8=="ord_z"{z=$2} $8=="ord_a"{a=$2} $8=="ord_m"{m=$2} END{print z a m}'
+}
+k1=$(order_key "$OUT/order_shuf1")
+k2=$(order_key "$OUT/order_shuf1b")
+if [[ "$k1" == "$k2" ]]; then check shuffle_deterministic 0 0; else check shuffle_deterministic 0 1; fi
+seen_diff=0
+for seed in $(seq 1 64); do
+    link_order "order_shuf_$seed" --shuffle-sections=$seed
+    k=$(order_key "$OUT/order_shuf_$seed")
+    if [[ "$k" != "$k1" ]]; then seen_diff=1; break; fi
+done
+check shuffle_changes_order 1 $seen_diff
+
+# 40. --sort-common / --no-sort-common
+cat > "$OUT/common.c" <<'CEOF'
+int common_first;
+int common_big __attribute__((aligned(16)));
+int main(void) { common_first = 1; common_big = 2; return (common_first + common_big == 3) ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O1 -fcommon "$OUT/common.c" -o "$OUT/common.o"
+"$TLD" -pie --sort-common --dynamic-linker "$DL" -o "$OUT/common_sorted" "${CRT_PIE[@]}" "$OUT/common.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/common_sorted"; check sort_common_run 0 $?
+f1=$(symval "$OUT/common_sorted" common_first); b1=$(symval "$OUT/common_sorted" common_big)
+if (( 0x$b1 < 0x$f1 )); then check sort_common_order 0 0; else check sort_common_order 0 1; fi
+"$TLD" -pie --no-sort-common --dynamic-linker "$DL" -o "$OUT/common_unsorted" "${CRT_PIE[@]}" "$OUT/common.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/common_unsorted"; check no_sort_common_run 0 $?
+f2=$(symval "$OUT/common_unsorted" common_first); b2=$(symval "$OUT/common_unsorted" common_big)
+if [[ -n "$f2" && -n "$b2" ]]; then check no_sort_common_symbols 0 0; else check no_sort_common_symbols 0 1; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

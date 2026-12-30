@@ -721,6 +721,10 @@ static void print_usage(FILE *out) {
         "  -M, --print-map, --Map FILE   Print section map\n"
         "  -u SYMBOL, --undefined SYMBOL Add an undefined symbol root\n"
         "  --gc-sections / --no-gc-sections\n"
+        "  --shuffle-sections[=SEED]     Shuffle input sections\n"
+        "  --reverse-sections            Reverse input sections\n"
+        "  --sort-section=name|alignment Sort input sections\n"
+        "  --sort-common / --no-sort-common  Sort common symbols by alignment\n"
         "  --gc-keep-exported            Keep sections with exported symbols\n"
         "  --print-gc-sections[=FILE]    Print removed sections\n"
         "  --require-defined SYMBOL      Require symbol to be defined\n"
@@ -992,6 +996,7 @@ int main(int argc, char **argv) {
     l->opt.warn_textrel = 1;
 
     l->opt.sectionheader = 1;
+    l->opt.sort_common = 1;
 
     InputSpec *specs = NULL;
     size_t nspecs = 0, capspecs = 0;
@@ -1181,6 +1186,32 @@ int main(int argc, char **argv) {
             l->opt.keep_text_section_prefix = 1;
         } else if (strcmp(a, "--no-keep-text-section-prefix") == 0) {
             l->opt.keep_text_section_prefix = 0;
+        } else if (strcmp(a, "--shuffle-sections") == 0 ||
+                   strncmp(a, "--shuffle-sections=", 19) == 0) {
+            uint64_t seed = 0;
+            if (a[18] == '=') {
+                char *end = NULL;
+                seed = strtoull(a + 19, &end, 0);
+                if (!end || *end != 0) die("invalid --shuffle-sections seed: %s", a + 19);
+            } else {
+                seed = hash_u64((uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32));
+                if (!seed) seed = 1;
+            }
+            l->opt.shuffle_sections = seed != 0;
+            l->opt.shuffle_seed = seed;
+        } else if (strcmp(a, "--reverse-sections") == 0) {
+            l->opt.reverse_sections = 1;
+        } else if (strncmp(a, "--sort-section=", 15) == 0 ||
+                   strcmp(a, "--sort-section") == 0) {
+            const char *v = a[14] == '=' ? a + 15 : (i + 1 < argc ? argv[++i] : "");
+            if (strcmp(v, "name") == 0) l->opt.sort_section = 1;
+            else if (strcmp(v, "alignment") == 0) l->opt.sort_section = 2;
+            else if (strcmp(v, "none") == 0) l->opt.sort_section = 0;
+            else die("unknown --sort-section argument: %s", v);
+        } else if (strcmp(a, "--sort-common") == 0) {
+            l->opt.sort_common = 1;
+        } else if (strcmp(a, "--no-sort-common") == 0) {
+            l->opt.sort_common = 0;
         } else if (strcmp(a, "--no-icf") == 0) {
             l->opt.icf = 0;
         } else if (strcmp(a, "--ignore-data-address-equality") == 0) {

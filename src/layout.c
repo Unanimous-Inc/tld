@@ -142,6 +142,60 @@ static int text_prefix_section(Link *l, const char *name) {
     return id;
 }
 
+static int sec_sort_mode;
+
+static int sec_order_cmp(const void *pa, const void *pb) {
+    InputSection *a = *(InputSection *const *)pa;
+    InputSection *b = *(InputSection *const *)pb;
+    if (sec_sort_mode == 2 && a->align != b->align)
+        return a->align > b->align ? -1 : 1;
+    int c = strcmp(a->name, b->name);
+    if (c) return c;
+    c = strcmp(a->file->path, b->file->path);
+    if (c) return c;
+    return a->index - b->index;
+}
+
+static uint64_t shuffle_rng(uint64_t *state) {
+    uint64_t x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    return x * 0x2545F4914F6CDD1DULL;
+}
+
+static int order_section_fixed(int id) {
+    return id == OS_EH_FRAME || id == OS_EH_FRAME_HDR ||
+           id == OS_INIT || id == OS_FINI ||
+           id == OS_INIT_ARRAY || id == OS_FINI_ARRAY || id == OS_PREINIT_ARRAY;
+}
+
+static void order_sections(Link *l, OutSection *o, int id) {
+    if (o->nins < 2 || order_section_fixed(id)) return;
+    if (l->opt.sort_section) {
+        sec_sort_mode = l->opt.sort_section;
+        qsort(o->ins, o->nins, sizeof(InputSection *), sec_order_cmp);
+    }
+    if (l->opt.reverse_sections) {
+        for (size_t i = 0; i < o->nins / 2; i++) {
+            InputSection *t = o->ins[i];
+            o->ins[i] = o->ins[o->nins - 1 - i];
+            o->ins[o->nins - 1 - i] = t;
+        }
+    }
+    if (l->opt.shuffle_sections) {
+        uint64_t st = l->opt.shuffle_seed ^ (uint64_t)id * 0x9E3779B97F4A7C15ULL;
+        if (!st) st = 0x9E3779B97F4A7C15ULL;
+        for (size_t i = o->nins - 1; i > 0; i--) {
+            size_t j = (size_t)(shuffle_rng(&st) % (i + 1));
+            InputSection *t = o->ins[i];
+            o->ins[i] = o->ins[j];
+            o->ins[j] = t;
+        }
+    }
+}
+
 static void size_inputs(Link *l) {
     OutSection *os = l->os;
     for (size_t oi = 0; oi < l->nordered; oi++) {
@@ -166,6 +220,7 @@ static void size_inputs(Link *l) {
         if (!o->is_input) continue;
         if (id == OS_INIT_ARRAY || id == OS_FINI_ARRAY || id == OS_PREINIT_ARRAY)
             sort_init_fini(o);
+        order_sections(l, o, id);
         uint64_t off = 0;
         if (id == OS_BSS) off = l->bss_used;
         else if (id == OS_GOT) off = l->ngot * 8;

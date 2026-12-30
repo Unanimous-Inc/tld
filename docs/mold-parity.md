@@ -62,7 +62,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Text relocation checks | `-z text`, `-z notext`, `-z textoff`, `--warn-textrel`, `--warn-shared-textrel` | [x] | dynamic relocations against non-writable sections emit DT_TEXTREL; `-z text` rejects them, `-z notext`/`-z textoff` allow them, warnings controlled by `--warn-textrel` / `--warn-shared-textrel` / `--no-warn-textrel` (textrel) |
 | ICF | `--icf=[all,safe,none]`, `--ignore-data-address-equality` | [x] | hash over contents + relocations, iterative target-class refinement; `safe` skips address-taken code via non-call relocations, reads `.llvm_addrsig` when present |
 | GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [x] | mark-and-sweep over sections via relocations; entry/`-u`/`--gc-keep-exported` roots; removed sections printed by `--print-gc-sections` and reported under `--stats` |
-| Section shuffling / reordering | `--shuffle-sections[=SEED]`, `--reverse-sections`, `--sort-section`, `--sort-common` | [ ] | |
+| Section shuffling / reordering | `--shuffle-sections[=SEED]`, `--reverse-sections`, `--sort-section`, `--sort-common` | [x] | per-output-section order: sort by name/alignment, reverse, or deterministic xorshift shuffle from SEED (seed 0 disables; omitted seed is randomized); `--sort-common` sorts common symbols by alignment then size (default on, `--no-sort-common` off) |
 | Emit relocations | `--emit-relocs`, `-q` | [x] | emits `.rela.<section>` for every relocated output section, retargeted to the output `.symtab` (section symbols for local targets, addends folded) |
 | Zero-to-bss | `--zero-to-bss` | [x] | all-zero allocatable writable data sections with no relocations become `SHT_NOBITS` and leave the file image (mold zero-to-bss) |
 | LTO (LLVM plugin, modern LTO) | plugin interface | [x] | LLVM gold plugin (`LLVMgold.so` / `liblto_plugin.so`) loaded via `-plugin`, `TLD_LTO_PLUGIN`, or search; full LTO from raw LLVM bitcode and ELF `.llvm.lto` (`SHT_LLVM_LTO`) sections; GCC LTO bytecode and ThinLTO index not supported |
@@ -123,9 +123,10 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--build-id[=...]`, `--no-build-id` | [x] | fast digest emitted |
 | `--package-metadata=...` | [x] | percent-decoded JSON embedded in a `.note.package` section (FDO, type 0x70000001) |
 | `--insert-timestamp` (Windows) | n/a | |
-| `--shuffle-sections[=SEED]`, `--reverse-sections` | [ ] | |
+| `--shuffle-sections[=SEED]`, `--reverse-sections` | [x] | deterministic shuffle per seed; reverse flips input section order |
 | `--zero-to-bss` | [x] | converts all-zero data sections to BSS; `--no-zero-to-bss` restores |
-| `--sort-section`, `--sort-common`, `--warn-common`, `--warn-once` | [ ] | |
+| `--sort-section`, `--sort-common` | [x] | `--sort-section=name/alignment`, `--sort-common`/`--no-sort-common` |
+| `--warn-common`, `--warn-once` | [ ] | |
 | `--print-map`, `-M`, `--Map FILE` | [x] | basic section table |
 | `--print-gc-sections[=FILE]`, `--print-icf-sections[=FILE]` | [x] | removed GC sections and ICF-folded sections printed to stderr or FILE (tests: gc_print_sections, print_icf_sections_file, print_icf_sections_stderr) |
 | `--stats`, `--perf` | [x] | |

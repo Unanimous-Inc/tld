@@ -516,15 +516,34 @@ static int bsymbolic_protected(Link *l, Symbol *s) {
     }
 }
 
+static int common_sort_cmp(const void *pa, const void *pb) {
+    Symbol *a = *(Symbol *const *)pa;
+    Symbol *b = *(Symbol *const *)pb;
+    uint64_t aa = a->common_align ? a->common_align : 1;
+    uint64_t ba = b->common_align ? b->common_align : 1;
+    if (aa != ba) return aa > ba ? -1 : 1;
+    if (a->common_size != b->common_size) return a->common_size > b->common_size ? -1 : 1;
+    return strcmp(a->name, b->name);
+}
+
 static void common_alloc(Link *l) {
-    for (size_t ai = 0; ai < l->nsym_all; ai++) {
-        Symbol *s = l->sym_all[ai];
-        if (s->state != 3) continue;
+    size_t n = 0;
+    for (size_t ai = 0; ai < l->nsym_all; ai++)
+        if (l->sym_all[ai]->state == 3) n++;
+    if (!n) return;
+    Symbol **cs = xmalloc(n * sizeof(Symbol *));
+    size_t k = 0;
+    for (size_t ai = 0; ai < l->nsym_all; ai++)
+        if (l->sym_all[ai]->state == 3) cs[k++] = l->sym_all[ai];
+    if (l->opt.sort_common) qsort(cs, n, sizeof(Symbol *), common_sort_cmp);
+    for (size_t i = 0; i < n; i++) {
+        Symbol *s = cs[i];
         uint64_t align = s->common_align ? s->common_align : 1;
         uint64_t off;
         bss_alloc_reserved(l, s->common_size ? s->common_size : 1, align, &off);
         s->common_off = off;
     }
+    free(cs);
 }
 
 static int sym_auto_exportable(Symbol *s) {

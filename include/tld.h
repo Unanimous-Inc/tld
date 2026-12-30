@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <limits.h>
 #include <setjmp.h>
+#include <time.h>
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #define ALIGN_UP(x, a) (((x) + ((a) - 1)) & ~((uint64_t)(a) - 1))
@@ -186,6 +187,12 @@ typedef struct {
     uint64_t stack_size;
     const char *package_metadata;
     int repro;
+
+    int shuffle_sections;
+    uint64_t shuffle_seed;
+    int reverse_sections;
+    int sort_section;           /* 0=none, 1=name, 2=alignment */
+    int sort_common;
 } Options;
 
 /* ---------- input model ---------- */
