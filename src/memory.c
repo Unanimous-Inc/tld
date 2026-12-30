@@ -228,7 +228,9 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
             if (!l->be_set) { l->be = f->be; l->be_set = 1; }
         }
         if (l->machine != EM_X86_64 && l->machine != EM_AARCH64 &&
-            l->machine != EM_S390 && l->machine != EM_RISCV && l->machine != EM_PPC64)            die("unsupported ELF machine %d", l->machine);
+            l->machine != EM_LOONGARCH && l->machine != EM_S390 &&
+            l->machine != EM_RISCV && l->machine != EM_PPC64)
+            die("unsupported ELF machine %d", l->machine);
         files[i] = f;
         total_syms += f->nsyms;
         total_globals += f->nglobal_entries;

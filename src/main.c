@@ -903,7 +903,8 @@ int main(int argc, char **argv) {
             print_usage(stdout);
             return 0;
         } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
-            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux, s390x-linux, riscv64-linux, ppc64-linux)\n", TLD_VERSION);            return 0;
+            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux, s390x-linux, riscv64-linux, ppc64-linux, loongarch64-linux)\n", TLD_VERSION);
+            return 0;
         } else if ((strcmp(a, "-h") == 0 || strcmp(a, "--soname") == 0 || strcmp(a, "-soname") == 0) && i + 1 < argc) {
             l->opt.soname = argv[++i];
         } else if (strncmp(a, "--soname=", 9) == 0) {
@@ -1202,6 +1203,10 @@ int main(int argc, char **argv) {
                 l->machine = EM_X86_64;
             } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
                 l->machine = EM_S390;
+            } else if (strcmp(m, "elf64loongarch") == 0 || strcmp(m, "loongarch64") == 0) {
+                l->machine = EM_LOONGARCH;
+            } else if (strcmp(m, "elf32loongarch") == 0) {
+                die("32-bit LoongArch output is not supported yet");
             } else {
                 die("unsupported target '%s'", m);
             }
@@ -1234,6 +1239,10 @@ int main(int argc, char **argv) {
                 l->machine = EM_X86_64;
             } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
                 l->machine = EM_S390;
+            } else if (strcmp(m, "elf64loongarch") == 0 || strcmp(m, "loongarch64") == 0) {
+                l->machine = EM_LOONGARCH;
+            } else if (strcmp(m, "elf32loongarch") == 0) {
+                die("32-bit LoongArch output is not supported yet");
             } else {
                 die("unsupported target '%s'", m);
             }
@@ -1421,7 +1430,9 @@ int main(int argc, char **argv) {
         }
         if (!machine) machine = EM_X86_64;
         if (machine != EM_X86_64 && machine != EM_AARCH64 &&
-            machine != EM_S390 && machine != EM_RISCV && machine != EM_PPC64)            die("unsupported ELF machine %d", machine);
+            machine != EM_LOONGARCH && machine != EM_S390 && machine != EM_RISCV &&
+            machine != EM_PPC64)
+            die("unsupported ELF machine %d", machine);
         l->machine = machine;
     }
     prof_mark("parse");

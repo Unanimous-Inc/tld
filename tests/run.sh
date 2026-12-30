@@ -1684,5 +1684,72 @@ readelf -lW "$OUT/stack_ifneeded_plain" > "$OUT/check.out"
 grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RW ' && ! grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RWE'
 check stack_if_needed_plain 0 $?
 
+
+# 37. LoongArch static executable: machine, pcalau12i/addi.d, got, bl/b, ABS64
+if [[ -z "$CLANG" ]]; then
+    echo "FAIL loongarch_static: clang is required to assemble the loongarch fixtures"
+    fail=$((fail+1))
+else
+    "$CLANG" --target=loongarch64-linux-gnu -c tests/progs/la_static.s -o "$OUT/la_static.o"
+    "$TLD" -m elf64loongarch -no-pie -o "$OUT/la_static" "$OUT/la_static.o"
+    runcheck loongarch_static python3 tests/check_loongarch.py static "$OUT/la_static"
+
+    # 38. LoongArch PIE against a shared library: PLT0/stubs, .got/.got.plt, dynamic relocations
+    "$CLANG" --target=loongarch64-linux-gnu -c tests/progs/la_lib.s -o "$OUT/la_lib.o"
+    "$CLANG" --target=loongarch64-linux-gnu -c tests/progs/la_pie.s -o "$OUT/la_pie.o"
+    "$TLD" -m elf64loongarch -shared -soname liblaext.so -o "$OUT/liblaext.so" "$OUT/la_lib.o"
+    "$TLD" -m elf64loongarch -pie --dynamic-linker /lib/ld-linux-loongarch-lp64d.so.1 -o "$OUT/la_pie" "$OUT/la_pie.o" "$OUT/liblaext.so"
+    runcheck loongarch_pie python3 tests/check_loongarch.py pie "$OUT/la_pie"
+
+    # 39. LoongArch out-of-range relocation checks
+    cat > "$OUT/la_bad_pcala.s" <<'AEOF'
+.text
+.globl _start
+_start:
+    pcalau12i $a0, %pc_hi20(far)
+    jirl $zero, $ra, 0
+.bss
+.space 0x100000000
+.globl far
+far:
+    .skip 8
+AEOF
+    "$CLANG" --target=loongarch64-linux-gnu -c "$OUT/la_bad_pcala.s" -o "$OUT/la_bad_pcala.o"
+    if "$TLD" -m elf64loongarch -no-pie -o "$OUT/la_bad_pcala" "$OUT/la_bad_pcala.o" 2>"$OUT/la_bad_pcala.err"; then
+        check loongarch_range_pcala 1 0
+    else
+        if grep -q "out of range" "$OUT/la_bad_pcala.err"; then check loongarch_range_pcala 1 1; else check loongarch_range_pcala 1 0; fi
+    fi
+    cat > "$OUT/la_bad_b.s" <<'AEOF'
+.text
+.globl _start
+_start:
+    b far2
+.bss
+.space 0x8000000
+.globl far2
+far2:
+    .skip 8
+AEOF
+    "$CLANG" --target=loongarch64-linux-gnu -c "$OUT/la_bad_b.s" -o "$OUT/la_bad_b.o"
+    if "$TLD" -m elf64loongarch -no-pie -o "$OUT/la_bad_b" "$OUT/la_bad_b.o" 2>"$OUT/la_bad_b.err"; then
+        check loongarch_range_b 1 0
+    else
+        if grep -q "out of range" "$OUT/la_bad_b.err"; then check loongarch_range_b 1 1; else check loongarch_range_b 1 0; fi
+    fi
+fi
+
+# 40. LoongArch 32-bit target is rejected with a clear error and a mismatch is rejected
+if "$TLD" -m elf32loongarch -no-pie -o "$OUT/la32" "$OUT/la_static.o" 2>"$OUT/la32.err"; then
+    check loongarch_32bit_rejected 1 0
+else
+    if grep -q "32-bit LoongArch" "$OUT/la32.err"; then check loongarch_32bit_rejected 1 1; else check loongarch_32bit_rejected 1 0; fi
+fi
+if "$TLD" -m elf64loongarch -no-pie -o "$OUT/la_mismatch" "$OUT/start.o" 2>"$OUT/la_mismatch.err"; then
+    check loongarch_machine_mismatch 1 0
+else
+    check loongarch_machine_mismatch 1 1
+fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

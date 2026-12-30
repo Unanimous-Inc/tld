@@ -241,8 +241,9 @@ int parse_elf_file(InputFile *f) {
         eh = (const Elf64_Ehdr *)f->data;
     }
     if (eh->e_machine != EM_X86_64 && eh->e_machine != EM_AARCH64 &&
-        eh->e_machine != EM_S390 && eh->e_machine != EM_RISCV &&
-        eh->e_machine != EM_PPC64)        die("%s: unsupported ELF machine %u", f->path, eh->e_machine);
+        eh->e_machine != EM_LOONGARCH && eh->e_machine != EM_S390 &&
+        eh->e_machine != EM_RISCV && eh->e_machine != EM_PPC64)
+        die("%s: unsupported ELF machine %u", f->path, eh->e_machine);
     if (eh->e_machine == EM_PPC64 && (eh->e_flags & 3) != 2)
         die("%s: PowerPC64 ELFv1 ABI is not supported (build objects with -mabi=elfv2)",
             f->path);
