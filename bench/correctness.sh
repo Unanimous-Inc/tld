@@ -6,10 +6,12 @@
 #
 # The suite directory is the mold benchmark tree holding the nine release
 # workload folders (default: ~/.capy/work/mold-bench/suite/bench).  Prints one
-# CSV row per workload and exits nonzero when the candidate fails to link or
-# produces a different file than the baseline.  When the baseline build is not
-# deterministic on a workload (it differs from itself on a second link), the
-# row says so instead of counting the workload as a candidate diff.
+# CSV row per workload and exits nonzero when any row is not a match.  A row is
+# `match` only when both links succeed, both write at least one output file
+# with the same names, and the file contents are identical.  When the baseline
+# build is not deterministic on a workload (it differs from itself on a second
+# link), the row says `nondeterministic` instead of counting the workload as a
+# candidate diff.
 set -u
 
 if [ "$#" -lt 2 ]; then
@@ -29,34 +31,40 @@ for bin in "$BASE" "$CAND"; do
     fi
 done
 
+clean_out() {
+    local p="$1"
+    find "$p/out" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || return 1
+}
+
 out_list() {
     local p="$1"
-    (cd "$p/out" && find . -maxdepth 1 -type f -printf '%f\n' | sort)
+    (cd "$p/out" && find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
 }
 
 out_hash() {
-    local p="$1" f
-    (
+    local p="$1" listing
+    listing=$(
         cd "$p/out" || exit 1
-        for f in $(find . -maxdepth 1 -type f -printf '%f\n' | sort); do
-            sha256sum -- "$f"
-        done
-    ) | sha256sum | cut -d' ' -f1
+        find . -maxdepth 1 -type f -print0 | LC_ALL=C sort -z |
+            xargs -0 -r sha256sum --
+    ) || return 1
+    printf '%s\n' "$listing" | sha256sum | cut -d' ' -f1
 }
 
 out_bytes() {
-    local p="$1"
-    find "$p/out" -maxdepth 1 -type f -printf '%s\n' | awk '{s+=$1} END {print s+0}'
+    local p="$1" sizes
+    sizes=$(find "$p/out" -maxdepth 1 -type f -printf '%s\n') || return 1
+    printf '%s\n' "$sizes" | awk '{s+=$1} END {print s+0}'
 }
 
 link_one() {
     local ld="$1" p="$2"
-    rm -f "$p"/out/*
+    clean_out "$p" || return 3
     (cd "$p" && "$ld" @rsp >/dev/null 2>&1)
 }
 
 printf 'project,base_rc,cand_rc,base_bytes,cand_bytes,base_sha256,cand_sha256,result\n'
-diffs=0
+bad=0
 for name in $PROJECTS; do
     p="$SUITE/$name"
     if [ ! -f "$p/rsp" ]; then
@@ -67,36 +75,44 @@ for name in $PROJECTS; do
 
     link_one "$BASE" "$p"
     brc=$?
-    bbytes=$(out_bytes "$p")
-    bsha=$(out_hash "$p")
+    bbytes=$(out_bytes "$p") || bbytes=
+    bsha=$(out_hash "$p") || bsha=
     blink=$(out_list "$p")
 
     link_one "$CAND" "$p"
     crc=$?
-    cbytes=$(out_bytes "$p")
-    csha=$(out_hash "$p")
+    cbytes=$(out_bytes "$p") || cbytes=
+    csha=$(out_hash "$p") || csha=
     clink=$(out_list "$p")
 
-    result=match
-    if [ "$brc" -ne 0 ] || [ "$crc" -ne 0 ] || [ "$blink" != "$clink" ] \
-        || [ "$bbytes" != "$cbytes" ] || [ "$bsha" != "$csha" ]; then
+    result=diff
+    if [ "$brc" -eq 0 ] && [ "$crc" -eq 0 ] && [ -n "$blink" ] \
+        && [ "$blink" = "$clink" ] && [ -n "$bbytes" ] && [ "$bbytes" = "$cbytes" ] \
+        && [ -n "$bsha" ] && [ "$bsha" = "$csha" ]; then
+        result=match
+    elif [ "$brc" -ne 0 ] || [ "$crc" -ne 0 ]; then
+        result=diff
+    elif [ -z "$blink" ] && [ -z "$clink" ]; then
+        result=no_output
+    else
         link_one "$BASE" "$p"
         brc2=$?
-        b2sha=$(out_hash "$p")
-        if [ "$brc2" -eq 0 ] && [ "$b2sha" != "$bsha" ]; then
+        b2sha=$(out_hash "$p") || b2sha=
+        if [ "$brc2" -eq 0 ] && [ -n "$b2sha" ] && [ "$b2sha" != "$bsha" ]; then
             result=nondeterministic
-        else
-            result=diff
         fi
-        diffs=$((diffs + 1))
     fi
+    case "$result" in
+        match|nondeterministic) ;;
+        *) bad=$((bad + 1)) ;;
+    esac
     printf '%s,%d,%d,%d,%d,%s,%s,%s\n' \
         "$name" "$brc" "$crc" "$bbytes" "$cbytes" "$bsha" "$csha" "$result"
-    rm -f "$p"/out/*
+    clean_out "$p" || exit 2
 done
 
-if [ "$diffs" -ne 0 ]; then
-    echo "$diffs workload(s) did not match" >&2
+if [ "$bad" -ne 0 ]; then
+    echo "$bad workload(s) did not match" >&2
     exit 1
 fi
 exit 0
