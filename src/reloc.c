@@ -88,6 +88,37 @@ static DynReloc *add_dynrel(Link *l, int is_plt) {
     return add_dynrel_raw(&l->dynrels, &l->ndynrels, &l->cap_dynrels);
 }
 
+/* GOTPCRELX relaxation: return 1 for a REX.W mov that can become lea,
+ * 2 for an indirect call that can become a direct call, 0 otherwise. */
+static int relax_site(Link *l, InputFile *f, InputSection *target,
+                      const Elf64_Rela *r, const SymRef *sr) {
+    if (!l->opt.relax) return 0;
+    if (!target || !target->data) return 0;
+    uint32_t type = ELF64_R_TYPE(r->r_info);
+    if (type != R_X86_64_GOTPCRELX && type != R_X86_64_REX_GOTPCRELX) return 0;
+    int relaxable;
+    if (sr->is_local) {
+        relaxable = !sr->is_abs;
+    } else {
+        Symbol *s = sr->gs;
+        if (!s || sr->is_zero || sr->weak_undef) return 0;
+        if (s->state != 1 && s->state != 3) return 0;
+        if (s->is_copy) return 0;
+        relaxable = !l->opt.shared || s->binding == STB_LOCAL ||
+                    s->visibility == STV_HIDDEN || s->visibility == STV_PROTECTED;
+    }
+    if (!relaxable) return 0;
+    if (r->r_offset < 3 || r->r_offset + 4 > target->size) return 0;
+    const uint8_t *p = target->data + r->r_offset;
+    if (type == R_X86_64_REX_GOTPCRELX) {
+        if ((p[-3] & 0xf8) == 0x48 && p[-2] == 0x8b && (p[-1] & 0xc7) == 0x05)
+            return 1;
+    } else {
+        if (p[-2] == 0xff && p[-1] == 0x15) return 2;
+    }
+    return 0;
+}
+
 static void mark_copy_symbol(Link *l, Symbol *s, uint64_t off) {
     s->is_copy = 1;
     s->state = 4;
@@ -200,6 +231,7 @@ static void prescan_task(void *arg, size_t idx) {
             continue;
 
         if (is_got_reloc(type)) {
+            if (relax_site(l, f, target, r, &sr)) continue;
             if (sr.is_local) {
                 int slot = __atomic_load_n(&f->local_got[symidx], __ATOMIC_ACQUIRE);
                 if (slot < 0) {
@@ -503,6 +535,24 @@ static void reloc_apply_task(void *arg, size_t idx) {
         case R_X86_64_GOTPCREL:
         case R_X86_64_GOTPCRELX:
         case R_X86_64_REX_GOTPCRELX: {
+            int rk = relax_site(l, f, target, r, &sr);
+            if (rk == 1) {
+                sval = (int64_t)(S + (uint64_t)A - P);
+                if (sval < INT32_MIN || sval > INT32_MAX)
+                    die("%s: relaxed LEA out of range", f->path);
+                write_u8(l, P - 2, 0x8d);
+                write_u32(l, P, (uint32_t)(int32_t)sval);
+                break;
+            }
+            if (rk == 2) {
+                sval = (int64_t)(S + (uint64_t)A - P) + 1;
+                if (sval < INT32_MIN || sval > INT32_MAX)
+                    die("%s: relaxed CALL out of range", f->path);
+                write_u8(l, P - 2, 0xe8);
+                write_u32(l, P - 1, (uint32_t)(int32_t)sval);
+                write_u8(l, P + 3, 0x90);
+                break;
+            }
             sval = (int64_t)(G + (uint64_t)A - P);
             if (sval < INT32_MIN || sval > INT32_MAX)
                 die("%s: GOTPCREL out of range", f->path);

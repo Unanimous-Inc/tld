@@ -1084,5 +1084,56 @@ check dyn_execute_only_run "$("$OUT/dyn_xonly")" "hello from tld"
 readelf -lW "$OUT/dyn_xonly" > "$OUT/check.out"
 if grep -E '^  LOAD ' "$OUT/check.out" | grep -q '  E '; then check dyn_execute_only_phdr 0 0; else check dyn_execute_only_phdr 0 1; fi
 
+# 44. relocation relaxation: --relax turns GOTPCRELX mov into lea and indirect
+# calls into direct calls; --no-relax keeps the GOT indirection
+cat > "$OUT/rlx.s" <<'AEOF'
+    .text
+    .globl rlx_get
+rlx_get:
+    mov rlx_value@GOTPCREL(%rip), %rax
+    mov (%rax), %eax
+    ret
+    .globl rlx_call
+rlx_call:
+    call rlx_fn@GOTPCREL(%rip)
+    ret
+    .globl rlx_fn
+rlx_fn:
+    mov $7, %eax
+    ret
+    .data
+    .globl rlx_value
+rlx_value: .long 41
+AEOF
+cat > "$OUT/rlx_main.c" <<'CEOF'
+int rlx_get(void);
+int rlx_call(void);
+int main(void) { return (rlx_get() == 41 && rlx_call() == 7) ? 0 : 1; }
+CEOF
+"$GCC" -c "$OUT/rlx.s" -o "$OUT/rlx.o"
+"$GCC" -c -fPIE -O1 "$OUT/rlx_main.c" -o "$OUT/rlx_main.o"
+"$TLD" -pie --relax --dynamic-linker "$DL" -o "$OUT/rlx_relax" "${CRT_PIE[@]}" "$OUT/rlx_main.o" "$OUT/rlx.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/rlx_relax"; check relax_runs 0 $?
+objdump -d "$OUT/rlx_relax" > "$OUT/rlx_relax.dis"
+sed -n '/<rlx_get>:/,/ret/p' "$OUT/rlx_relax.dis" | grep -q 'lea'
+check relax_mov_to_lea 0 $?
+if sed -n '/<rlx_call>:/,/ret/p' "$OUT/rlx_relax.dis" | grep -q 'call *\*'; then
+    check relax_call_direct 0 1
+else
+    sed -n '/<rlx_call>:/,/ret/p' "$OUT/rlx_relax.dis" | grep -q 'call.*<rlx_fn>'
+    check relax_call_direct 0 $?
+fi
+"$TLD" -pie --no-relax --dynamic-linker "$DL" -o "$OUT/rlx_norelax" "${CRT_PIE[@]}" "$OUT/rlx_main.o" "$OUT/rlx.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/rlx_norelax"; check norelax_runs 0 $?
+objdump -d "$OUT/rlx_norelax" > "$OUT/rlx_norelax.dis"
+if sed -n '/<rlx_get>:/,/ret/p' "$OUT/rlx_norelax.dis" | grep -q 'lea'; then
+    check norelax_keeps_got 0 1
+else
+    sed -n '/<rlx_get>:/,/ret/p' "$OUT/rlx_norelax.dis" | grep -q 'mov.*(%rip)'
+    check norelax_keeps_got 0 $?
+fi
+sed -n '/<rlx_call>:/,/ret/p' "$OUT/rlx_norelax.dis" | grep -q 'call *\*'
+check norelax_call_indirect 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
