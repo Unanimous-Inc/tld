@@ -56,7 +56,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [x] | `.tdata`/`.tbss` mapped into `PT_TLS`; `TPOFF32/64`, `GOTTPOFF`, `DTPMOD64`, `DTPOFF32/64`; static IE and LE models |
 | IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [x] | global and local `STT_GNU_IFUNC` symbols resolve through PLT/GOT/data `R_X86_64_IRELATIVE` relocations; resolver address kept in symbol value |
 | Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | md5/sha1/sha256 compute the named digest over the zeroed image; fast is 32 bytes; uuid is v4-shaped; HEXSTRING emitted verbatim (mold build-id) |
-| Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [ ] | |
+| Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [x] | DT_RELR/DT_RELRSZ/DT_RELRENT bitmap encoding in `.relr.dyn`; `relr` and `none` supported, Android APS2 not |
 | RELRO | `-z relro` / `-z norelro` | [x] | PT_GNU_RELRO emitted by default |
 | Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-if-needed` | [ ] | PT_GNU_STACK always RW |
 | Text relocation checks | `-z text`, `-z notext`, `-z textoff` | [ ] | |
@@ -154,7 +154,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `-z execstack*`, `-z text*` | [ ] | |
 | `--Bsymbolic`, `--Bsymbolic-functions`, `--Bsymbolic-non-weak`, `--Bsymbolic-non-weak-functions`, `--Bno-symbolic` | [x] | shared-library definitions bind locally (no PLT/dynamic preemption) per selected symbol class; `--Bno-symbolic` restores preemptible exports |
 | `--apply-dynamic-relocs`, `--no-apply-dynamic-relocs` | [x] | link-time values written to dynamic relocation targets by default; `--no-apply-dynamic-relocs` leaves them zero |
-| `--pack-dyn-relocs=...`, `-z pack-relative-relocs`, `-z nopack-relative-relocs` | [ ] | |
+| `--pack-dyn-relocs=...`, `-z pack-relative-relocs`, `-z nopack-relative-relocs` | [x] | relr/none via `--pack-dyn-relocs=`, `-z pack-relative-relocs` / `-z nopack-relative-relocs` |
 | `--section-start`, `--Ttext`, `--Tdata`, `--Tbss`, `--Ttext-segment` | [ ] | |
 | `--icf=...`, `--no-icf`, `--ignore-data-address-equality` | [x] | `--icf=all|safe|none` |
 | `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |

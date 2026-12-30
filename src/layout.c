@@ -27,6 +27,7 @@ void outsec_init(Link *l) {
         { OS_GNU_VERSION_D,   ".gnu.version_d",      SHT_GNU_verdef,  SHF_ALLOC,                       4,  0 },
         { OS_RELA_DYN,        ".rela.dyn",           SHT_RELA,        SHF_ALLOC,                       8,  24 },
         { OS_RELA_PLT,        ".rela.plt",           SHT_RELA,        SHF_ALLOC,                       8,  24 },
+        { OS_RELR,            ".relr.dyn",           SHT_RELR,        SHF_ALLOC,                       8,  8 },
         { OS_INIT,            ".init",               SHT_PROGBITS,    SHF_ALLOC | SHF_EXECINSTR,       4,  0 },
         { OS_PLT,             ".plt",                SHT_PROGBITS,    SHF_ALLOC | SHF_EXECINSTR,       16, 16 },
         { OS_TEXT,            ".text",               SHT_PROGBITS,    SHF_ALLOC | SHF_EXECINSTR,       16, 0 },
@@ -63,7 +64,7 @@ void outsec_init(Link *l) {
     }
     int generated[] = { OS_INTERP, OS_NOTE_BUILDID, OS_HASH, OS_GNU_HASH, OS_DYNSYM, OS_DYNSTR,
                         OS_GNU_VERSION, OS_GNU_VERSION_D, OS_RELA_DYN,
-                        OS_RELA_PLT, OS_PLT, OS_EH_FRAME_HDR, OS_DYNAMIC,
+                        OS_RELA_PLT, OS_RELR, OS_PLT, OS_EH_FRAME_HDR, OS_DYNAMIC,
                         OS_GOT_PLT, OS_SYMTAB, OS_STRTAB, OS_SHSTRTAB };
     for (size_t i = 0; i < ARRAY_SIZE(generated); i++) os[generated[i]].is_input = 0;
     l->nos = OS_COUNT;
@@ -242,7 +243,7 @@ void layout_sections(Link *l) {
     static const int seg_order[4][32] = {
         { OS_INTERP, OS_NOTE_BUILDID, OS_NOTE_PROPERTY, OS_HASH, OS_GNU_HASH, OS_DYNSYM,
           OS_DYNSTR, OS_GNU_VERSION, OS_GNU_VERSION_D, OS_RELA_DYN, OS_RELA_PLT,
-          OS_RODATA, OS_EH_FRAME_HDR, OS_EH_FRAME, -1 },
+          OS_RELR, OS_RODATA, OS_EH_FRAME_HDR, OS_EH_FRAME, -1 },
         { OS_INIT, OS_PLT, OS_TEXT, OS_FINI, -1 },
         { OS_DATA_REL_RO, OS_PREINIT_ARRAY, OS_INIT_ARRAY, OS_FINI_ARRAY,
           OS_DYNAMIC, OS_GOT, OS_GOT_PLT, OS_DATA, OS_BSS, OS_TDATA, OS_TBSS, -1 },
