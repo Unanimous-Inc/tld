@@ -616,6 +616,8 @@ void sym_finalize_addrs(Link *l) {
                 } else if (s->plt_idx >= 0) {
                     s->final_addr = (l->machine == EM_AARCH64)
                         ? aarch64_plt_entry_addr(l, s->plt_idx)
+                        : (l->machine == EM_S390)
+                        ? s390x_plt_entry_addr(l, s->plt_idx)
                         : l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
                     s->final_sec = OS_PLT;
                 } else {
@@ -630,7 +632,8 @@ void sym_finalize_addrs(Link *l) {
             case 5: {
                 uint64_t gotbase = l->os[OS_GOT_PLT].present ? l->os[OS_GOT_PLT].vaddr
                                                                : l->os[OS_GOT].vaddr;
-                if (l->machine == EM_AARCH64 && l->os[OS_GOT].present)
+                if ((l->machine == EM_AARCH64 || l->machine == EM_S390) &&
+                    l->os[OS_GOT].present)
                     gotbase = l->os[OS_GOT].vaddr;
                 if (strcmp(s->name, "_GLOBAL_OFFSET_TABLE_") == 0) s->final_addr = gotbase;
                 else if (strcmp(s->name, "_DYNAMIC") == 0) s->final_addr = l->os[OS_DYNAMIC].vaddr;

@@ -534,6 +534,14 @@ void aarch64_dyn_prepare(Link *l);
 void aarch64_finalize_plt(Link *l);
 uint64_t aarch64_plt_entry_addr(Link *l, int plt_idx);
 
+/* s390x.c */
+void s390x_prescan(Link *l);
+void s390x_apply(Link *l);
+uint64_t s390x_plt_entry_addr(Link *l, int plt_idx);
+void s390x_dyn_prepare(Link *l);
+void s390x_finalize_plt(Link *l);
+void s390x_bswap_image(Link *l);
+
 /* main.c */
 void link_enable_dynamic(Link *l, int shared, int pie);
 int link_write(Link *l);
