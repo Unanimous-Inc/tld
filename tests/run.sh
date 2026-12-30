@@ -955,9 +955,11 @@ cat > "$OUT/cdir/hello_c.c" <<'CEOF'
 int main(void) { printf("cdir ok\n"); return 0; }
 CEOF
 "$GCC" -c -fPIE "$OUT/cdir/hello_c.c" -o "$OUT/cdir/hello_c.o"
-(cd /tmp && "$TLD" -C "$OUT/cdir" -pie --dynamic-linker "$DL" -o "$OUT/cdir_out" "${CRT_PIE[@]}" hello_c.o -lc "${CRT_PIE_END[@]}")
+CDIR_ABS=$(cd "$OUT/cdir" && pwd)
+OUT_ABS=$(cd "$OUT" && pwd)
+(cd /tmp && "$TLD" -C "$CDIR_ABS" -pie --dynamic-linker "$DL" -o "$OUT_ABS/cdir_out" "${CRT_PIE[@]}" hello_c.o -lc "${CRT_PIE_END[@]}")
 check cd_dir "$("$OUT/cdir_out")" "cdir ok"
-(cd /tmp && "$TLD" --directory="$OUT/cdir" -pie --dynamic-linker "$DL" -o "$OUT/cdir_out2" "${CRT_PIE[@]}" hello_c.o -lc "${CRT_PIE_END[@]}")
+(cd /tmp && "$TLD" --directory="$CDIR_ABS" -pie --dynamic-linker "$DL" -o "$OUT_ABS/cdir_out2" "${CRT_PIE[@]}" hello_c.o -lc "${CRT_PIE_END[@]}")
 check cd_dir_long "$("$OUT/cdir_out2")" "cdir ok"
 
 # start-lib / end-lib

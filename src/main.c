@@ -1600,7 +1600,6 @@ int main(int argc, char **argv) {
         if (specs[i].kind == 0) {
             char *sr = sysroot_prefix(l, specs[i].s);
             mapitems[i].path = sr ? sr : specs[i].s;
-            mapitems[i].path = specs[i].s;
         } else if (specs[i].kind == 1) {
             mapitems[i].path = resolve_lib(l, specs[i].s, specs[i].bstatic);
         } else {
