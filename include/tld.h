@@ -93,6 +93,7 @@ typedef struct {
     int stats;
     int relocatable;
     int static_pie;
+    int pack_dyn_relocs;
     int no_dynamic_linker;
     int emit_symtab;
     int strip_debug;
@@ -175,6 +176,7 @@ typedef enum {
     OS_GNU_VERSION_D,
     OS_RELA_DYN,
     OS_RELA_PLT,
+    OS_RELR,
     OS_INIT,
     OS_PLT,
     OS_TEXT,
@@ -417,6 +419,7 @@ typedef struct Link {
     DynReloc *dynrels;
     size_t ndynrels;
     size_t cap_dynrels;
+    size_t n_dynrels_emitted;
     DynReloc *pltrels;
     size_t npltrels;
     size_t cap_pltrels;
@@ -583,6 +586,7 @@ void version_prepare(Link *l, Buf *dynstr);
 const char *sym_dyn_name(const Symbol *s);
 
 /* dynamic.c */
+void relr_build(Link *l);
 void dyn_prepare(Link *l);
 void symtab_prepare(Link *l);
 void build_id_prepare(Link *l);

@@ -42,7 +42,8 @@ static size_t count_dynamic_entries(Link *l) {
     if (l->opt.hash_sysv) n += 1; /* HASH */
     if (l->opt.hash_gnu) n += 1; /* GNU_HASH */
     n += 4; /* STRTAB, SYMTAB, STRSZ, SYMENT */
-    if (l->ndynrels) n += 3; /* RELA, RELASZ, RELAENT */
+    if (l->n_dynrels_emitted) n += 3; /* RELA, RELASZ, RELAENT */
+    if (l->os[OS_RELR].present) n += 3; /* RELR, RELRSZ, RELRENT */
     if (l->npltrels) n += 4; /* PLTGOT, PLTRELSZ, PLTREL, JMPREL */
     if (l->os[OS_INIT].present && !l->opt.init_sym) n += 1;
     if (l->os[OS_FINI].present && !l->opt.fini_sym) n += 1;
@@ -200,9 +201,20 @@ void dyn_prepare(Link *l) {
         os[OS_HASH].size = hb.len;
     }
 
+    uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
+    size_t nrel = 0;
+    if (l->opt.pack_dyn_relocs) {
+        for (size_t i = 0; i < l->ndynrels; i++)
+            if (l->dynrels[i].type == rel_type) nrel++;
+    }
+    l->n_dynrels_emitted = l->ndynrels - nrel;
     os[OS_DYNSYM].size = (n + 1) * 24;
-    os[OS_RELA_DYN].size = l->ndynrels * 24;
+    os[OS_RELA_DYN].size = l->n_dynrels_emitted * 24;
     os[OS_RELA_PLT].size = l->npltrels * 24;
+    if (nrel) {
+        os[OS_RELR].present = 1;
+        os[OS_RELR].size = nrel * 8;
+    }
     os[OS_DYNAMIC].size = count_dynamic_entries(l) * 16;
     if (!os[OS_GOT].nins) os[OS_GOT].size = l->ngot * 8;
     os[OS_GOT_PLT].size = l->nplt ? (3 + l->nplt) * 8 : 0;
@@ -241,15 +253,20 @@ static uint64_t local_sym_addr(InputFile *f, uint32_t idx) {
     return isec_addr(L, is, es->st_value);
 }
 
-static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n) {
-    buf_zero(b, n * 24);
+static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n, int skip_relative) {
     uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE :
                         (l->machine == EM_S390) ? R_390_RELATIVE :
                         (l->machine == EM_RISCV) ? R_RISCV_RELATIVE :
                         (l->machine == EM_PPC64) ? R_PPC64_RELATIVE : R_X86_64_RELATIVE;
     uint32_t irel_type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
+    size_t cnt = 0;
+    for (size_t i = 0; i < n; i++)
+        if (!(skip_relative && arr[i].type == rel_type)) cnt++;
+    buf_zero(b, cnt * 24);
+    size_t j = 0;
     for (size_t i = 0; i < n; i++) {
         DynReloc *d = &arr[i];
+        if (skip_relative && d->type == rel_type) continue;
         uint64_t target = dynrel_target(l, d);
         (void)0;
         uint32_t symidx = (d->type == rel_type || d->type == irel_type) ? 0
@@ -282,8 +299,11 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n) {
         r.r_offset = target;
         r.r_info = ((uint64_t)symidx << 32) | d->type;
         r.r_addend = (int64_t)addend;
-        buf_put(b, i * 24, &r, 24);
+        buf_put(b, j * 24, &r, 24);
+        j++;
     }
+    if (b->len != j * 24)
+        die("internal: dynamic relocation table size mismatch");
 }
 
 void dyn_finalize(Link *l) {
@@ -324,12 +344,12 @@ void dyn_finalize(Link *l) {
 
     if (os[OS_RELA_DYN].size) {
         Buf b = {0};
-        fill_rela_buf(l, &b, l->dynrels, l->ndynrels);
+        fill_rela_buf(l, &b, l->dynrels, l->ndynrels, l->opt.pack_dyn_relocs);
         os[OS_RELA_DYN].gen = b;
     }
     if (os[OS_RELA_PLT].size) {
         Buf b = {0};
-        fill_rela_buf(l, &b, l->pltrels, l->npltrels);
+        fill_rela_buf(l, &b, l->pltrels, l->npltrels, 0);
         os[OS_RELA_PLT].gen = b;
     }
 
@@ -357,6 +377,11 @@ void dyn_finalize(Link *l) {
         dyn_emit(&dyn, DT_RELA, os[OS_RELA_DYN].vaddr);
         dyn_emit(&dyn, DT_RELASZ, os[OS_RELA_DYN].size);
         dyn_emit(&dyn, DT_RELAENT, 24);
+    }
+    if (os[OS_RELR].present) {
+        dyn_emit(&dyn, DT_RELR, os[OS_RELR].vaddr);
+        dyn_emit(&dyn, DT_RELRSZ, os[OS_RELR].size);
+        dyn_emit(&dyn, DT_RELRENT, 8);
     }
     if (l->npltrels) {
         dyn_emit(&dyn, DT_PLTGOT, os[OS_GOT_PLT].vaddr);
@@ -535,4 +560,53 @@ void dyn_apply_relocs(Link *l) {
         }
         memcpy(l->outbuf + off, &val, 8);
     }
+}
+
+static int cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+void relr_build(Link *l) {
+    uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
+    size_t n = 0;
+    for (size_t i = 0; i < l->ndynrels; i++)
+        if (l->dynrels[i].type == rel_type) n++;
+    uint64_t *offs = xmalloc((n ? n : 1) * sizeof(uint64_t));
+    size_t k = 0;
+    for (size_t i = 0; i < l->ndynrels; i++) {
+        DynReloc *d = &l->dynrels[i];
+        if (d->type != rel_type) continue;
+        offs[k++] = dynrel_target(l, d);
+    }
+    qsort(offs, k, sizeof(uint64_t), cmp_u64);
+    size_t m = 0;
+    for (size_t i = 0; i < k; i++) {
+        if (i && offs[i] == offs[i - 1]) continue;
+        offs[m++] = offs[i];
+    }
+    Buf b = {0};
+    size_t i = 0;
+    while (i < m) {
+        uint64_t base = offs[i];
+        buf_append_u64(&b, base);
+        i++;
+        for (uint64_t win = 0; i < m; win++) {
+            uint64_t ws = base + 8 + win * 63ull * 8ull;
+            if (offs[i] < ws || offs[i] >= ws + 63ull * 8ull) break;
+            uint64_t bitmap = 1;
+            while (i < m && offs[i] >= ws && offs[i] < ws + 63ull * 8ull) {
+                uint64_t bit = (offs[i] - ws) / 8 + 1;
+                bitmap |= 1ULL << bit;
+                i++;
+            }
+            buf_append_u64(&b, bitmap);
+            uint64_t nws = base + 8 + (win + 1) * 63ull * 8ull;
+            if (i >= m || offs[i] != nws) break;
+        }
+    }
+    free(offs);
+    l->os[OS_RELR].gen = b;
+    l->os[OS_RELR].size = b.len;
+    l->os[OS_RELR].present = b.len > 0;
 }

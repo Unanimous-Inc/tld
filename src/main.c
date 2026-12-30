@@ -1137,6 +1137,13 @@ int main(int argc, char **argv) {
             l->opt.strip_discarded = 0;
         } else if (strcmp(a, "--allow-multiple-definition") == 0) {
             l->opt.allow_multiple_defs = 1;
+        } else if (strncmp(a, "--pack-dyn-relocs=", 18) == 0) {
+            const char *v = a + 18;
+            if (strcmp(v, "relr") == 0) l->opt.pack_dyn_relocs = 1;
+            else if (strcmp(v, "none") == 0) l->opt.pack_dyn_relocs = 0;
+            else die("--pack-dyn-relocs=%s is not supported (only relr and none)", v);
+        } else if (strcmp(a, "--pack-dyn-relocs") == 0) {
+            l->opt.pack_dyn_relocs = 1;
         } else if (strcmp(a, "-z") == 0 && i + 1 < argc) {
             const char *z = argv[++i];
             if (strcmp(z, "now") == 0) l->opt.now = 1;
@@ -1157,6 +1164,8 @@ int main(int argc, char **argv) {
             else if (strcmp(z, "norewrite-endbr") == 0) l->opt.rewrite_endbr = 0;
             else if (strcmp(z, "start-stop-visibility=protected") == 0) l->opt.start_stop_protected = 1;
             else if (strcmp(z, "start-stop-visibility=hidden") == 0) l->opt.start_stop_protected = 0;
+            else if (strcmp(z, "pack-relative-relocs") == 0) l->opt.pack_dyn_relocs = 1;
+            else if (strcmp(z, "nopack-relative-relocs") == 0) l->opt.pack_dyn_relocs = 0;
         } else if (strcmp(a, "-m") == 0 && i + 1 < argc) {
             const char *m = argv[++i];
             if (strcmp(m, "aarch64linux") == 0 || strcmp(m, "aarch64elf") == 0 ||
@@ -1492,6 +1501,16 @@ int main(int argc, char **argv) {
     prof_mark("layout");
     if (l->script) script_finalize(l, l->script);
     sym_finalize_addrs(l);
+    if (l->opt.pack_dyn_relocs && l->os[OS_RELR].present) {
+        for (int pass = 0; pass < 4; pass++) {
+            uint64_t prev = l->os[OS_RELR].size;
+            relr_build(l);
+            if (l->os[OS_RELR].size == prev) break;
+            layout_sections(l);
+            if (l->script) script_finalize(l, l->script);
+            sym_finalize_addrs(l);
+        }
+    }
     tls_prepare(l);
     symtab_finalize(l);
     dyn_finalize(l);

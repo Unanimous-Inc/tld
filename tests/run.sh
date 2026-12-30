@@ -1610,5 +1610,41 @@ check unique_sections 2 "$ucnt"
 ncnt=$(readelf -SW "$OUT/uniq_norm" | awk '$2 == ".uniq" { n++ } END { print n + 0 }')
 check non_unique_sections_merged 0 "$ncnt"
 "$OUT/uniq_out"; check unique_run 0 $?
+
+# 39. packed relative relocations (DT_RELR): --pack-dyn-relocs=relr, -z pack-relative-relocs
+cat > "$OUT/relr.c" <<'CEOF'
+#include <stdio.h>
+static int rv[8] = {11, 22, 33, 44, 55, 66, 77, 88};
+static int *rp1[] = {&rv[0], &rv[1], &rv[2], &rv[3], &rv[4], &rv[5], &rv[6], &rv[7]};
+int *rp2[] = {&rv[7], &rv[6], &rv[5], &rv[4], &rv[3], &rv[2], &rv[1], &rv[0]};
+int main(void) {
+    int s = 0;
+    for (int i = 0; i < 8; i++) s += *rp1[i] + *rp2[i];
+    printf("relr %d\n", s);
+    return 0;
+}
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/relr.c" -o "$OUT/relr.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/relr_plain" "${CRT_PIE[@]}" "$OUT/relr.o" -lc "${CRT_PIE_END[@]}"
+check relr_plain "$("$OUT/relr_plain")" "relr 792"
+"$TLD" -pie --pack-dyn-relocs=relr --dynamic-linker "$DL" -o "$OUT/relr_packed" "${CRT_PIE[@]}" "$OUT/relr.o" -lc "${CRT_PIE_END[@]}"
+check relr_packed_run "$("$OUT/relr_packed")" "relr 792"
+readelf -dW "$OUT/relr_packed" > "$OUT/check.out"
+grep -q '(RELR)' "$OUT/check.out" && grep -q '(RELRSZ)' "$OUT/check.out" && grep -q '(RELRENT)' "$OUT/check.out"
+check relr_tags 0 $?
+readelf -SW "$OUT/relr_packed" > "$OUT/check.out"
+grep -qE '\.relr\.dyn[[:space:]]+RELR' "$OUT/check.out"
+check relr_section 0 $?
+readelf -rW "$OUT/relr_packed" > "$OUT/check.out"
+if grep -q R_X86_64_RELATIVE "$OUT/check.out"; then check relr_no_rela_relative 0 1; else check relr_no_rela_relative 0 0; fi
+"$TLD" -pie -z pack-relative-relocs --dynamic-linker "$DL" -o "$OUT/relr_z" "${CRT_PIE[@]}" "$OUT/relr.o" -lc "${CRT_PIE_END[@]}"
+check relr_z_run "$("$OUT/relr_z")" "relr 792"
+readelf -dW "$OUT/relr_z" > "$OUT/check.out"
+grep -q '(RELR)' "$OUT/check.out"
+check relr_z_tags 0 $?
+"$TLD" -pie -z pack-relative-relocs -z nopack-relative-relocs --dynamic-linker "$DL" -o "$OUT/relr_none" "${CRT_PIE[@]}" "$OUT/relr.o" -lc "${CRT_PIE_END[@]}"
+readelf -dW "$OUT/relr_none" > "$OUT/check.out"
+if grep -q '(RELR)' "$OUT/check.out"; then check relr_nopack 0 1; else check relr_nopack 0 0; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
