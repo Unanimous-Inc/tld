@@ -11,6 +11,11 @@ make
 
 The build needs a C11 compiler and GNU make. The binary is `tld`.
 
+The default release build uses `-O3` and profile-guided optimization: it
+builds an instrumented linker, runs `tests/run.sh` with it to collect the
+profile, then rebuilds with `-fprofile-use`. Pass `PGO=0` to build without
+profiling (for example `make PGO=0`).
+
 ## Usage
 
 `tld` accepts a driver-style link line and produces an ELF executable or shared
