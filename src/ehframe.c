@@ -168,9 +168,34 @@ static int parse_cie(const uint8_t *b, size_t end, size_t p, uint8_t *enc_out) {
 typedef struct {
     EhCie *cies;
     size_t ncies, capcies;
+    size_t *cie_map; /* open-addressed index: cies slot + 1, 0 empty */
+    size_t cie_map_cap;
     EhEntry *ents;
     size_t nents, capents;
 } EhParse;
+
+static size_t eh_hash_cie(uint64_t off) {
+    off *= 0x9e3779b97f4a7c15ULL;
+    return (size_t)(off ^ (off >> 32));
+}
+
+static void eh_index_cie(EhParse *ep, size_t slot) {
+    if (ep->cie_map_cap <= ep->ncies * 2) {
+        size_t ncap = ep->cie_map_cap ? ep->cie_map_cap * 2 : 32;
+        size_t *map = xcalloc(ncap, sizeof(size_t));
+        for (size_t i = 0; i < ep->ncies; i++) {
+            size_t h = eh_hash_cie(ep->cies[i].offset) & (ncap - 1);
+            while (map[h]) h = (h + 1) & (ncap - 1);
+            map[h] = i + 1;
+        }
+        free(ep->cie_map);
+        ep->cie_map = map;
+        ep->cie_map_cap = ncap;
+    }
+    size_t h = eh_hash_cie(ep->cies[slot].offset) & (ep->cie_map_cap - 1);
+    while (ep->cie_map[h]) h = (h + 1) & (ep->cie_map_cap - 1);
+    ep->cie_map[h] = slot + 1;
+}
 
 static void eh_add_cie(EhParse *ep, uint64_t off, uint8_t enc) {
     if (ep->ncies == ep->capcies) {
@@ -179,14 +204,24 @@ static void eh_add_cie(EhParse *ep, uint64_t off, uint8_t enc) {
     }
     ep->cies[ep->ncies].offset = off;
     ep->cies[ep->ncies].enc = enc;
+    eh_index_cie(ep, ep->ncies);
     ep->ncies++;
 }
 
 static int eh_find_cie(EhParse *ep, uint64_t off, uint8_t *enc) {
-    for (size_t i = ep->ncies; i > 0; i--) {
-        if (ep->cies[i - 1].offset == off) { *enc = ep->cies[i - 1].enc; return 0; }
+    if (!ep->cie_map_cap) return -1;
+    size_t h = eh_hash_cie(off) & (ep->cie_map_cap - 1);
+    while (ep->cie_map[h]) {
+        EhCie *c = &ep->cies[ep->cie_map[h] - 1];
+        if (c->offset == off) { *enc = c->enc; return 0; }
+        h = (h + 1) & (ep->cie_map_cap - 1);
     }
     return -1;
+}
+
+static void eh_reset_cies(EhParse *ep) {
+    ep->ncies = 0;
+    if (ep->cie_map) memset(ep->cie_map, 0, ep->cie_map_cap * sizeof(size_t));
 }
 
 static void eh_add_ent(EhParse *ep, uint64_t pc, uint64_t fde) {
@@ -219,16 +254,18 @@ static int eh_parse(const uint8_t *b, size_t len, uint64_t base, int resolve, Eh
         }
         uint64_t cie_off = (uint64_t)(p + 4) - ident;
         uint8_t enc = 0;
-        if (eh_find_cie(ep, cie_off, &enc) == 0 && resolve) {
-            size_t q = p + 8;
-            int64_t pc = 0;
-            if (read_encoded(b, e, &q, enc, base + q, &pc) == 0) {
-                int64_t range = 0;
-                read_encoded(b, e, &q, (uint8_t)(enc & 0x0f), base + q, &range);
-                eh_add_ent(ep, (uint64_t)pc, base + p);
+        if (eh_find_cie(ep, cie_off, &enc) == 0) {
+            if (resolve) {
+                size_t q = p + 8;
+                int64_t pc = 0;
+                if (read_encoded(b, e, &q, enc, base + q, &pc) == 0) {
+                    int64_t range = 0;
+                    read_encoded(b, e, &q, (uint8_t)(enc & 0x0f), base + q, &range);
+                    eh_add_ent(ep, (uint64_t)pc, base + p);
+                }
+            } else {
+                eh_add_ent(ep, 0, 0);
             }
-        } else if (eh_find_cie(ep, cie_off, &enc) == 0 && !resolve) {
-            eh_add_ent(ep, 0, 0);
         }
         p = e;
     }
@@ -245,10 +282,11 @@ static int eh_count_fdes(Link *l) {
         size_t start = ep.nents;
         eh_parse(is->data, (size_t)is->copy_size, 0, 0, &ep);
         total += (int)(ep.nents - start);
-        ep.ncies = 0;
+        eh_reset_cies(&ep);
     }
     free(ep.ents);
     free(ep.cies);
+    free(ep.cie_map);
     return total;
 }
 
@@ -304,4 +342,5 @@ void eh_frame_finalize(Link *l) {
     }
     free(ep.ents);
     free(ep.cies);
+    free(ep.cie_map);
 }
