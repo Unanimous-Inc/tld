@@ -159,6 +159,7 @@ typedef struct {
     int had_errors;
     int fatal_warnings;
     int no_warnings;
+    int warn_common;
     int has_color;
     int color;
     int undefined_version;

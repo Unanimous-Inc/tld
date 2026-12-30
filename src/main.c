@@ -650,7 +650,7 @@ static void load_symbol_patterns(char ***arr, size_t *n, const char *path, int d
             size_t wlen = i - start;
             if (i < len) i++;
             if (after_extern) { after_extern = 0; continue; }
-            if (!dynamic_list) strlist_add(arr, n, src + start, wlen);
+            strlist_add(arr, n, src + start, wlen);
             continue;
         }
         size_t start = i;
@@ -671,6 +671,23 @@ static void load_symbol_patterns(char ***arr, size_t *n, const char *path, int d
             if (wlen == 5 && strncmp(src + start, "local", 5) == 0) continue;
         }
         strlist_add(arr, n, src + start, wlen);
+    }
+    free(src);
+}
+
+/* Read one symbol name per line, as mold's --retain-symbols-file does. */
+static void load_retain_symbols(char ***arr, size_t *n, const char *path) {
+    size_t len;
+    char *src = read_text_file(path, &len);
+    size_t i = 0;
+    while (i < len) {
+        size_t start = i;
+        while (i < len && src[i] != '\n') i++;
+        size_t end = i;
+        if (i < len) i++;
+        while (start < end && (src[start] == ' ' || src[start] == '\t')) start++;
+        while (end > start && (src[end - 1] == ' ' || src[end - 1] == '\t')) end--;
+        strlist_add(arr, n, src + start, end - start);
     }
     free(src);
 }
@@ -1245,8 +1262,10 @@ int main(int argc, char **argv) {
         } else if (strncmp(a, "--export-dynamic-symbol-list=", 29) == 0) {
             load_symbol_patterns(&l->export_patterns, &l->nexport_patterns, a + 29, 0);
         } else if (strcmp(a, "--dynamic-list") == 0 && i + 1 < argc) {
+            l->opt.symbolic_kind = 1;
             load_symbol_patterns(&l->export_patterns, &l->nexport_patterns, argv[++i], 1);
         } else if (strncmp(a, "--dynamic-list=", 15) == 0) {
+            l->opt.symbolic_kind = 1;
             load_symbol_patterns(&l->export_patterns, &l->nexport_patterns, a + 15, 1);
         } else if (strcmp(a, "--dynamic-list-data") == 0) {
             l->opt.dynamic_list_data = 1;
@@ -1255,9 +1274,9 @@ int main(int argc, char **argv) {
         } else if (strncmp(a, "--exclude-libs=", 15) == 0) {
             add_exclude_libs(l, a + 15);
         } else if (strcmp(a, "--retain-symbols-file") == 0 && i + 1 < argc) {
-            load_symbol_patterns(&l->retain_syms, &l->nretain_syms, argv[++i], 0);
+            load_retain_symbols(&l->retain_syms, &l->nretain_syms, argv[++i]);
         } else if (strncmp(a, "--retain-symbols-file=", 22) == 0) {
-            load_symbol_patterns(&l->retain_syms, &l->nretain_syms, a + 22, 0);
+            load_retain_symbols(&l->retain_syms, &l->nretain_syms, a + 22);
         } else if (strcmp(a, "--unique") == 0 && i + 1 < argc) {
             const char *v = argv[++i];
             strlist_add(&l->unique_patterns, &l->nunique_patterns, v, strlen(v));
@@ -1372,6 +1391,12 @@ int main(int argc, char **argv) {
             l->opt.fatal_warnings = 0;
         } else if (strcmp(a, "-w") == 0 || strcmp(a, "--no-warnings") == 0) {
             l->opt.no_warnings = 1;
+        } else if (strcmp(a, "--warn-common") == 0) {
+            l->opt.warn_common = 1;
+        } else if (strcmp(a, "--no-warn-common") == 0) {
+            l->opt.warn_common = 0;
+        } else if (strcmp(a, "--warn-once") == 0) {
+            /* accepted and ignored, matching mold 3.1.0 */
         } else if (strcmp(a, "--color-diagnostics") == 0) {
             l->opt.has_color = 1;
             l->opt.color = -1;
@@ -1767,6 +1792,10 @@ int main(int argc, char **argv) {
     }
     if (group_depth) die("unterminated --start-group");
     if (lib_depth) die("unterminated --start-lib");
+    if (l->nretain_syms) {
+        l->opt.emit_symtab = 1;
+        l->opt.discard_all = 0;
+    }
 
     if (l->opt.has_color) {
         tld_color_diagnostics = l->opt.color;

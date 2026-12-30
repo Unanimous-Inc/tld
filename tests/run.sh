@@ -1764,6 +1764,14 @@ if grep -q ' exp_one$' "$OUT/check.out" && grep -q ' exp_other$' "$OUT/check.out
 else
     check export_dynamic_symbol_list 0 1
 fi
+printf 'exp_t*\n' > "$OUT/exp.glob"
+"$TLD" -pie --dynamic-linker "$DL" --export-dynamic-symbol-list="$OUT/exp.glob" -o "$OUT/exp_list_glob" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
+readelf --dyn-syms -W "$OUT/exp_list_glob" > "$OUT/check.out"
+if grep -q ' exp_two$' "$OUT/check.out" && ! grep -q ' exp_one$' "$OUT/check.out"; then
+    check export_dynamic_symbol_list_glob 0 0
+else
+    check export_dynamic_symbol_list_glob 0 1
+fi
 echo '{ exp_one; };' > "$OUT/dyn.list"
 "$TLD" -pie --dynamic-linker "$DL" --dynamic-list="$OUT/dyn.list" -o "$OUT/exp_dynlist" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
 readelf --dyn-syms -W "$OUT/exp_dynlist" > "$OUT/check.out"
@@ -1772,6 +1780,14 @@ if grep -q ' exp_one$' "$OUT/check.out" && ! grep -q ' exp_other$' "$OUT/check.o
 else
     check dynamic_list 0 1
 fi
+echo '{ "exp_one"; };' > "$OUT/dyn_quoted.list"
+"$TLD" -pie --dynamic-linker "$DL" --dynamic-list="$OUT/dyn_quoted.list" -o "$OUT/exp_dynquoted" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
+readelf --dyn-syms -W "$OUT/exp_dynquoted" > "$OUT/check.out"
+if grep -q ' exp_one$' "$OUT/check.out" && ! grep -q ' exp_other$' "$OUT/check.out"; then
+    check dynamic_list_quoted 0 0
+else
+    check dynamic_list_quoted 0 1
+fi
 "$TLD" -pie --dynamic-linker "$DL" --dynamic-list-data -o "$OUT/exp_dyndata" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
 readelf --dyn-syms -W "$OUT/exp_dyndata" > "$OUT/check.out"
 if grep -q ' exp_one$' "$OUT/check.out" && grep -q ' exp_two$' "$OUT/check.out" && ! grep -q ' exp_func$' "$OUT/check.out"; then
@@ -1779,6 +1795,28 @@ if grep -q ' exp_one$' "$OUT/check.out" && grep -q ' exp_two$' "$OUT/check.out" 
 else
     check dynamic_list_data 0 1
 fi
+
+cat > "$OUT/dlv_base.c" <<'CEOF'
+int dlv_base(void) { return 1; }
+int dlv_call(void) { return dlv_base(); }
+CEOF
+cat > "$OUT/dlv_main.c" <<'CEOF'
+#include <stdio.h>
+int dlv_base(void) { return 2; }
+int dlv_call(void);
+int main(void) { printf("%d\n", dlv_call()); return 0; }
+CEOF
+"$GCC" -fPIC -c "$OUT/dlv_base.c" -o "$OUT/dlv_base.o"
+"$GCC" -fPIE -c "$OUT/dlv_main.c" -o "$OUT/dlv_main.o"
+"$TLD" -shared -soname libdlv.so -o "$OUT/libdlv.so" "$OUT/dlv_base.o"
+"$TLD" -pie -E -I "$DL" -o "$OUT/dlv_exe" "${CRT_PIE[@]}" "$OUT/dlv_main.o" -L"$OUT" -ldlv -lc "${CRT_PIE_END[@]}"
+check dynamic_list_default_preempts "$(LD_LIBRARY_PATH="$OUT" "$OUT/dlv_exe")" "2"
+echo '{ dlv_call; };' > "$OUT/dlv.list"
+"$TLD" -shared --dynamic-list="$OUT/dlv.list" -soname libdlv.so -o "$OUT/libdlv.so" "$OUT/dlv_base.o"
+check dynamic_list_implies_symbolic "$(LD_LIBRARY_PATH="$OUT" "$OUT/dlv_exe")" "1"
+echo '{ dlv_base; };' > "$OUT/dlv2.list"
+"$TLD" -shared --dynamic-list="$OUT/dlv2.list" -soname libdlv.so -o "$OUT/libdlv.so" "$OUT/dlv_base.o"
+check dynamic_list_match_preempts "$(LD_LIBRARY_PATH="$OUT" "$OUT/dlv_exe")" "2"
 
 cat > "$OUT/ex_lib.c" <<'CEOF'
 int ex_lib_sym(void) { return 1; }
@@ -1804,6 +1842,19 @@ if grep -q ' ex_obj_sym$' "$OUT/check.out" && ! grep -q ' ex_lib_sym$' "$OUT/che
     check exclude_libs_all 0 0
 else
     check exclude_libs_all 0 1
+fi
+cat > "$OUT/ex_lib2.c" <<'CEOF'
+int ex_lib2_sym(void) { return 3; }
+CEOF
+"$GCC" -c -fPIC "$OUT/ex_lib2.c" -o "$OUT/ex_lib2.o"
+ar rcs "$OUT/libexclude2.a" "$OUT/ex_lib2.o"
+"$TLD" -shared -E --whole-archive "$OUT/libexclude.a" "$OUT/libexclude2.a" --no-whole-archive \
+    --exclude-libs=libexclude.a:libexclude2.a -o "$OUT/libexcl_multi.so" "$OUT/ex_obj.o"
+readelf --dyn-syms -W "$OUT/libexcl_multi.so" > "$OUT/check.out"
+if grep -q ' ex_obj_sym$' "$OUT/check.out" && ! grep -q ' ex_lib_sym$' "$OUT/check.out" && ! grep -q ' ex_lib2_sym$' "$OUT/check.out"; then
+    check exclude_libs_list 0 0
+else
+    check exclude_libs_list 0 1
 fi
 
 echo 'exp_one' > "$OUT/retain.txt"
@@ -1845,6 +1896,15 @@ check strip_debug_keeps_locals 0 $?
 readelf -sW "$OUT/loc2_x" > "$OUT/check.out"
 if grep -q local_static "$OUT/check.out"; then check discard_all_locals 0 1; else check discard_all_locals 0 0; fi
 check discard_all_run "$("$OUT/loc2_x")" "val 5"
+echo 'glob_keep' > "$OUT/retain_locals.txt"
+"$TLD" -pie --retain-symbols-file="$OUT/retain_locals.txt" --dynamic-linker "$DL" \
+    -o "$OUT/loc2_retain" "${CRT_PIE[@]}" "$OUT/loc2.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/loc2_retain" > "$OUT/check.out"
+if grep -q ' glob_keep$' "$OUT/check.out" && ! grep -q 'local_static' "$OUT/check.out"; then
+    check retain_symbols_drops_locals 0 0
+else
+    check retain_symbols_drops_locals 0 1
+fi
 
 cat > "$OUT/temp_label.s" <<'AEOF'
 .text
@@ -1899,6 +1959,35 @@ check unique_sections 2 "$ucnt"
 ncnt=$(readelf -SW "$OUT/uniq_norm" | awk '$2 == ".uniq" { n++ } END { print n + 0 }')
 check non_unique_sections_merged 0 "$ncnt"
 "$OUT/uniq_out"; check unique_run 0 $?
+
+cat > "$OUT/wc_a.c" <<'CEOF'
+int dup_common;
+CEOF
+cat > "$OUT/wc_b.c" <<'CEOF'
+int dup_common;
+CEOF
+cat > "$OUT/wc_main.c" <<'CEOF'
+extern int dup_common;
+int main(void) { return dup_common; }
+CEOF
+"$GCC" -fcommon -c "$OUT/wc_a.c" -o "$OUT/wc_a.o"
+"$GCC" -fcommon -c "$OUT/wc_b.c" -o "$OUT/wc_b.o"
+"$GCC" -c "$OUT/wc_main.c" -o "$OUT/wc_main.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/wc_plain" "${CRT_PIE[@]}" "$OUT/wc_main.o" "$OUT/wc_a.o" "$OUT/wc_b.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/wc_plain.err"
+if grep -q 'multiple common symbols: dup_common' "$OUT/wc_plain.err"; then
+    check warn_common_default_off 0 1
+else
+    check warn_common_default_off 0 0
+fi
+"$TLD" -pie --warn-common --dynamic-linker "$DL" -o "$OUT/wc_warn" "${CRT_PIE[@]}" "$OUT/wc_main.o" "$OUT/wc_a.o" "$OUT/wc_b.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/wc_warn.err"
+if grep -q 'multiple common symbols: dup_common' "$OUT/wc_warn.err"; then
+    check warn_common_warns 0 0
+else
+    check warn_common_warns 0 1
+fi
+"$TLD" -pie --warn-common --warn-once --dynamic-linker "$DL" -o "$OUT/wc_once" "${CRT_PIE[@]}" "$OUT/wc_main.o" "$OUT/wc_a.o" "$OUT/wc_b.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/wc_once.err"
+check warn_once_accepted 0 $?
+"$OUT/wc_once"; check warn_common_run 0 $?
 
 # 39. packed relative relocations (DT_RELR): --pack-dyn-relocs=relr, -z pack-relative-relocs
 cat > "$OUT/relr.c" <<'CEOF'

@@ -99,19 +99,12 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--allow-multiple-definition` | [x] | |
 | `--wrap SYMBOL` | [x] | references resolve to __wrap_SYMBOL and __real_SYMBOL resolves to the definition |
 | `--defsym=SYMBOL=VALUE` | [x] | absolute numeric value or alias to another symbol with offset |
-| `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [x] | all five supported; symbol lists accept whitespace/newline patterns and globs |
-| `--dynamic-list=FILE`, `--dynamic-list-data` | [x] | version-script-style symbol list exports listed patterns; `--dynamic-list-data` exports all non-function data symbols |
-| `--exclude-libs LIB,...` | [x] | comma/colon-separated archive basenames or `ALL`; excluded archive symbols are not automatically exported |
-| `--retain-symbols-file FILE` | [x] | `.symtab` keeps only listed symbol names (locals dropped) |
+| `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [x] | all five supported; symbol lists accept whitespace/newline patterns and globs (`--export-dynamic-symbol-list` shares the `load_symbol_patterns` parser with `--dynamic-list`; tests: export_dynamic_symbol_list, export_dynamic_symbol_list_glob) |
+| `--dynamic-list=FILE`, `--dynamic-list-data` | [x] | version-script-style symbol list exports listed patterns (quoted names and globs included) and implies `--Bsymbolic` as in mold; matched symbols in a shared object stay preemptible; `--dynamic-list-data` exports all non-function data symbols (tests: dynamic_list, dynamic_list_quoted, dynamic_list_implies_symbolic, dynamic_list_match_preempts, dynamic_list_data) |
+| `--exclude-libs LIB,...` | [x] | comma/colon-separated archive basenames or `ALL`; excluded archive symbols are not automatically exported (tests: exclude_libs, exclude_libs_all, exclude_libs_list) |
+| `--retain-symbols-file FILE` | [x] | line-based symbol names; `.symtab` keeps only listed global symbols, locals dropped, and overrides `-s`/`-x` (tests: retain_symbols_file, retain_symbols_drops_locals) |
 | `-s`, `--strip-all`, `-S`, `--strip-debug`, `-X`, `--discard-locals`, `-x`, `--discard-all`, `--discard-none`, `--strip-discarded` | [x] | `-s` drops `.symtab`/`.strtab`; `-S` keeps `.symtab` (debug sections are not emitted); locals are emitted in `.symtab`, temporary `.L*` locals discarded by default and by `-X`, `-x` drops all locals, `--discard-none` keeps temporaries; `--strip-discarded` drops symbols in discarded sections |
-| `--unique PATTERN` | [x] | each matching input section gets its own output section (glob patterns, fnmatch) |
-| `-n`/`--nmagic`, `--no-nmagic`, `-N`/`--omagic`, `--no-omagic` | [x] | no page alignment (single load segment, p_align 1); `-N` also makes text writable (RWE) |
-| `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [x]/[ ] | first four supported; list pending |
-| `--dynamic-list=FILE`, `--dynamic-list-data` | [ ] | |
-| `--exclude-libs LIB,...` | [ ] | |
-| `--retain-symbols-file FILE` | [ ] | |
-| `-s`, `--strip-all`, `-S`, `--strip-debug`, `-X`, `--discard-locals`, `--discard-none` | [x]/[ ] | `-s` drops `.symtab`; debug stripping not done |
-| `--unique PATTERN` | [ ] | |
+| `--unique PATTERN` | [x] | mold 3.1.0 section-level meaning: matching input sections (glob via fnmatch) are not merged into the shared output section, each gets its own (tests: unique_sections, non_unique_sections_merged, unique_run) |
 | `-n`/`--nmagic`, `--no-nmagic`, `-N`/`--omagic`, `--no-omagic` | [x] | no page alignment (single load segment, p_align 1); `-N` also makes text writable (RWE) |
 | `--oformat=binary` | [x] | flat binary, no headers |
 | `--mmap-output-file`, `--no-mmap-output-file` | [x]/[x] | output file mmap'd MAP_SHARED and prefaulted in parallel; `--no-mmap-output-file` forces the buffered single-write path, overriding the filesystem heuristic |
@@ -126,7 +119,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--shuffle-sections[=SEED]`, `--reverse-sections` | [x] | deterministic shuffle per seed; reverse flips input section order |
 | `--zero-to-bss` | [x] | converts all-zero data sections to BSS; `--no-zero-to-bss` restores |
 | `--sort-section`, `--sort-common` | [x] | `--sort-section=name/alignment`, `--sort-common`/`--no-sort-common` |
-| `--warn-common`, `--warn-once` | [ ] | |
+| `--warn-common`, `--warn-once` | [x] | `--warn-common` warns per duplicate common symbol (`<file>: multiple common symbols: NAME`), `--no-warn-common` cancels it (tests: warn_common_warns, warn_common_default_off); `--warn-once` is accepted and ignored, matching mold 3.1.0 which has no behaviour for it |
 | `--print-map`, `-M`, `--Map FILE` | [x] | basic section table |
 | `--print-gc-sections[=FILE]`, `--print-icf-sections[=FILE]` | [x] | removed GC sections and ICF-folded sections printed to stderr or FILE (tests: gc_print_sections, print_icf_sections_file, print_icf_sections_stderr) |
 | `--stats`, `--perf` | [x] | |
