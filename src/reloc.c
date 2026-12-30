@@ -523,7 +523,15 @@ typedef struct {
     Link *l;
     InputFile *f;
     int si;
+    uint64_t addr;
 } RelaTask;
+
+static int rela_task_cmp(const void *a, const void *b) {
+    const RelaTask *x = a, *y = b;
+    if (x->addr < y->addr) return -1;
+    if (x->addr > y->addr) return 1;
+    return 0;
+}
 
 static void reloc_apply_task(void *arg, size_t idx) {
     RelaTask *t = &((RelaTask *)arg)[idx];
@@ -726,9 +734,13 @@ void reloc_apply(Link *l) {
                 cap = cap ? cap * 2 : 64;
                 tasks = xrealloc(tasks, cap * sizeof(RelaTask));
             }
-            tasks[ntasks++] = (RelaTask){ .l = l, .f = f, .si = si };
+            tasks[ntasks++] = (RelaTask){
+                .l = l, .f = f, .si = si,
+                .addr = l->os[target->outsec].vaddr + target->out_off,
+            };
         }
     }
+    if (ntasks > 1) qsort(tasks, ntasks, sizeof(RelaTask), rela_task_cmp);
     if (ntasks) pool_parallel(reloc_apply_task, tasks, ntasks);
     free(tasks);
 }
