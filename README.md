@@ -30,7 +30,8 @@ relocations), PIE and non-PIE executables, shared-library output with `-soname`,
 static PIE output with `-static-pie` (self-relocating ET_DYN, no interpreter),
 relocatable output with `-r`/`-i`/`--relocatable` (merges sections and symbols
 and keeps relocations), COMDAT groups, common symbols, GNU ld script
-`GROUP`/`INPUT` expansion for `-lc`, and the common x86-64 relocation types,
+`GROUP`/`INPUT` expansion for `-lc`, `-m elf_x86_64`, `-m aarch64linux`/`aarch64elf`/`arm64`
+and `-m elf64loongarch` output targets, and the common x86-64 relocation types,
 including thread-local storage (`.tdata`/`.tbss`, `PT_TLS`, `TPOFF*`/`GOTTPOFF`,
 `DTPMOD*`/`DTPOFF*`, static initial-exec and local-exec). Cross-target output is
 implemented for AArch64 little-endian (`-m aarch64linux`/`aarch64elf`) and for

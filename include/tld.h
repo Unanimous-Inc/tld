@@ -666,6 +666,13 @@ uint64_t s390x_plt_entry_addr(Link *l, int plt_idx);
 void s390x_dyn_prepare(Link *l);
 void s390x_finalize_plt(Link *l);
 void s390x_bswap_image(Link *l);
+/* loongarch.c */
+void loongarch_prescan(Link *l);
+void loongarch_apply(Link *l);
+void loongarch_dyn_prepare(Link *l);
+void loongarch_finalize_plt(Link *l);
+uint64_t loongarch_plt_entry_addr(Link *l, int plt_idx);
+uint32_t loongarch_relative_type(void);
 
 /* riscv32.c */
 int riscv32_target_requested(int argc, char **argv);

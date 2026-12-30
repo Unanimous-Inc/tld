@@ -223,8 +223,11 @@ void dyn_prepare(Link *l) {
     else if (l->machine == EM_S390)
         s390x_dyn_prepare(l);
     else if (l->machine == EM_RISCV)
-        riscv_dyn_prepare(l);    else if (l->machine == EM_PPC64)
+        riscv_dyn_prepare(l);
+    else if (l->machine == EM_PPC64)
         ppc64_dyn_prepare(l);
+    else if (l->machine == EM_LOONGARCH)
+        loongarch_dyn_prepare(l);
     else
         os[OS_PLT].size = l->nplt ? (1 + l->nplt) * 16 : 0;
 }
@@ -257,6 +260,7 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n, int skip_rel
     uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE :
                         (l->machine == EM_S390) ? R_390_RELATIVE :
                         (l->machine == EM_RISCV) ? R_RISCV_RELATIVE :
+                        (l->machine == EM_LOONGARCH) ? loongarch_relative_type() :
                         (l->machine == EM_PPC64) ? R_PPC64_RELATIVE : R_X86_64_RELATIVE;
     uint32_t irel_type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
     size_t cnt = 0;
@@ -474,6 +478,8 @@ fill_tables:
         s390x_finalize_plt(l);
     } else if (l->machine == EM_RISCV) {
         riscv_finalize_plt(l);
+    } else if (l->machine == EM_LOONGARCH) {
+        loongarch_finalize_plt(l);
     } else if (os[OS_GOT_PLT].size) {
         Buf b = {0};
         buf_zero(&b, os[OS_GOT_PLT].size);
@@ -487,7 +493,8 @@ fill_tables:
         os[OS_GOT_PLT].gen = b;
     }
     if (l->machine != EM_AARCH64 && l->machine != EM_S390 &&
-        l->machine != EM_RISCV && l->machine != EM_PPC64 && os[OS_PLT].size) {
+        l->machine != EM_RISCV && l->machine != EM_PPC64 &&
+        l->machine != EM_LOONGARCH && os[OS_PLT].size) {
         Buf b = {0};
         buf_zero(&b, os[OS_PLT].size);
         uint64_t plt = os[OS_PLT].vaddr;

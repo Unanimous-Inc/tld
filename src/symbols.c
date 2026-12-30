@@ -790,6 +790,8 @@ void sym_finalize_addrs(Link *l) {
                         s->final_addr = riscv_plt_entry_addr(l, s->plt_idx);
                     else if (l->machine == EM_PPC64)
                         s->final_addr = ppc64_plt_entry_addr(l, s->plt_idx);
+                    else if (l->machine == EM_LOONGARCH)
+                        s->final_addr = loongarch_plt_entry_addr(l, s->plt_idx);
                     else
                         s->final_addr = l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
                     s->final_sec = OS_PLT;
@@ -838,8 +840,9 @@ void sym_finalize_addrs(Link *l) {
                 }
                 uint64_t gotbase = l->os[OS_GOT_PLT].present ? l->os[OS_GOT_PLT].vaddr
                                                                : l->os[OS_GOT].vaddr;
-                if ((l->machine == EM_AARCH64 || l->machine == EM_S390 ||
-                     l->machine == EM_RISCV || l->machine == EM_PPC64) && l->os[OS_GOT].present)
+                if ((l->machine == EM_AARCH64 || l->machine == EM_LOONGARCH ||
+                     l->machine == EM_S390 || l->machine == EM_RISCV ||
+                     l->machine == EM_PPC64) && l->os[OS_GOT].present)
                     gotbase = l->os[OS_GOT].vaddr;
                 if (strcmp(s->name, "_GLOBAL_OFFSET_TABLE_") == 0) s->final_addr = gotbase;
                 else if (strcmp(s->name, ".TOC.") == 0) s->final_addr = l->os[OS_GOT].vaddr;

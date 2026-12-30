@@ -17,7 +17,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | RISC-V 32/64 (LE and BE) | `-m elf64lriscv` / `elf32lriscv` etc. | [x] | little-endian RV64 and RV32 (`elf64lriscv`/`elf32lriscv`, aliases `riscv64`/`riscv32`): EM_RISCV output, `R_RISCV_HI20`/`LO12_I`/`LO12_S`, `PCREL_HI20`/`PCREL_LO12_I`/`PCREL_LO12_S`, `GOT_HI20`, `CALL`/`CALL_PLT`, `BRANCH`/`JAL`/RVC branches, dynamic `JUMP_SLOT`/`RELATIVE`/32/64 relocations, RISC-V PLT0/stub and GOT layout in both ELF classes; big-endian `elf64briscv`/`elf32briscv` rejected with a clear error |
 | PowerPC 32/64 (BE and LE) | `-m elf64ppc` / `elf64lppc` / `elf32ppc` | [ ] | ELF64 implemented for both endians under the ELFv2 ABI (`-m elf64ppc` big-endian and `-m elf64lppc` little-endian): EM_PPC64 output with e_flags ABI 2, ELFv2 TOC-in-r2 code, full big-endian input/output byte-swap pass, relocations ADDR64/UADDR64/ADDR32/ADDR16*/ADDR14/ADDR24, REL24/REL14/REL32/REL64/REL16*, TOC16*, GOT16*, PLT16*/PLT32/PLT64, TOC, SECTOFF*, dynamic RELATIVE/GLOB_DAT/JMP_SLOT/COPY/ADDR64, `.got` TOC layout with `.toc` input merged in, 16-byte ELFv2 `.plt` stubs and `.got.plt` slots; tests in `tests/progs/ppc64_*.s` + `tests/check_ppc64.py` for BE and LE. ELFv1 (big-endian legacy descriptor ABI) objects are rejected with a clear error, and `-m elf32ppc` (EM_PPC) is not supported yet |
 | s390x | `-m elf64_s390` | [x] | EM_S390 big-endian output; R_390 PC32/PC32DBL/PLT32/PLT32DBL/PLT64, 8/12/16/20/32/64, GOT12/16/20/32/64/GOTENT/GOTOFF/GOTPC/PLTOFF, PLT layout (48-byte header, 16-byte entries) with .got/.got.plt, RELATIVE/GLOB_DAT/JUMP_SLOT/COPY dynamic relocations; clang-assembled static/PIE and explicit-relocation tests |
-| LoongArch 32/64 | `-m elf64loongarch` / `elf32loongarch` | [ ] | |
+| LoongArch 32/64 | `-m elf64loongarch` / `elf32loongarch` | [x] | 64-bit little-endian supported: EM_LOONGARCH output; pcalau12i/addi/ldst page relocations (`R_LARCH_PCALA_HI20`/`PCALA_LO12`, `PCALA64_LO20`/`HI12`, `ABS_HI20`/`LO12`, `ABS64_LO20`/`HI12`, `B16`/`B21`/`B26`, `CALL36`, `PCREL20_S2`, `32_PCREL`/`64_PCREL`, `RELAX`) with range checks; `GOT_PC_HI20`/`LO12`, `GOT64_PC_LO20`/`HI12`, `GOT_HI20`/`LO12`, `GOT64_LO20`/`HI12`; LoongArch PLT0 + 16-byte stubs over a 2-entry `.got.plt` header; RELATIVE / `R_LARCH_64` / JUMP_SLOT / COPY dynamic relocations; `elf32loongarch` rejected with a clear error |
 | SPARC64, m68k, SH | `-m elf64_sparc`, `-m m68kelf`, `-m shlelf_linux` | [ ] | m68k and SH: ELF32 LE backend (ET_REL input, ET_EXEC/ET_DYN output, core relocations, GOT and PLT layouts); SPARC64 not yet implemented |
 | Relocatable object input | `.o` (ET_REL) | [x] | mmap'd, straight from file |
 | Static archive input | `.a` | [x] | sequential symbol-index pull; index speed-up pending |
@@ -88,7 +88,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `@FILE` response files | [x] | |
 | `-l LIBNAME`, `--library LIBNAME` | [x] | `.so`, `.a`, linker-script `GROUP` |
 | `-o FILE`, `--output FILE` | [x] | |
-| `-m TARGET` | [x] | x86-64, AArch64 LE, i386 (`elf_i386`) and ARM EABI (`armelf_linux_eabi`) targets |
+| `-m TARGET` | [x] | x86-64, AArch64 LE, i386 (`elf_i386`), ARM EABI (`armelf_linux_eabi`) and LoongArch64 targets |
 | `--Bdynamic`, `--dy`, `--Bstatic`, `--dn`, `--static` | [x]/[x] | flags accepted; `-static` selects `.a` archives |
 | `--start-lib`, `--end-lib` | [x] | objects included only when they resolve an undefined symbol |
 | `--whole-archive`, `--no-whole-archive` | [x] | |
