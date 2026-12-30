@@ -94,6 +94,7 @@ typedef struct {
     int relocatable;
     int static_pie;
     int pack_dyn_relocs;
+    int emit_relocs;
     int no_dynamic_linker;
     int emit_symtab;
     int strip_debug;
@@ -362,6 +363,7 @@ struct Symbol {
     int start_stop;       /* 0=none 1=__start_ 2=__stop_ */
     const char *ss_name;
     int undefined_refs;
+    int out_sym_idx;      /* 1-based index in the output .symtab, 0 if none */
     Symbol *next;
 };
 
@@ -403,6 +405,17 @@ typedef struct OutSection {
     size_t nins;
     size_t capins;
 } OutSection;
+
+typedef struct EmitRelSec {
+    int outsec;           /* target OutSecId */
+    const char *name;     /* ".rela.text" etc. */
+    uint64_t size;
+    uint64_t offset;
+    int shndx;
+    uint32_t name_off;
+    Buf gen;
+    size_t written;
+} EmitRelSec;
 
 typedef struct Script Script;
 
@@ -570,6 +583,11 @@ typedef struct Link {
     size_t ndep_files;
     size_t cap_dep_files;
 
+    int os_secsym[OS_COUNT]; /* output symtab index of each output section symbol */
+    int nsymtab_secsyms;
+    int symtab_first_global;
+    struct EmitRelSec *erels;
+    size_t nerels;
     int exited;
     int machine;      /* ELF e_machine of this link */
     int be;           /* big-endian output (elf64ppc) */
@@ -640,6 +658,10 @@ void version_parse_script(Link *l, const char *path);
 void version_apply(Link *l);
 void version_prepare(Link *l, Buf *dynstr);
 const char *sym_dyn_name(const Symbol *s);
+
+/* emit-relocs helpers (dynamic.c) */
+void emit_relocs_prepare(Link *l);
+void emit_relocs_finalize(Link *l);
 
 /* dynamic.c */
 void relr_build(Link *l);

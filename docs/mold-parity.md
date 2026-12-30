@@ -63,7 +63,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | ICF | `--icf=[all,safe,none]`, `--ignore-data-address-equality` | [x] | hash over contents + relocations, iterative target-class refinement; `safe` skips address-taken code via non-call relocations, reads `.llvm_addrsig` when present |
 | GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [x] | mark-and-sweep over sections via relocations; entry/`-u`/`--gc-keep-exported` roots; removed sections printed by `--print-gc-sections` and reported under `--stats` |
 | Section shuffling / reordering | `--shuffle-sections[=SEED]`, `--reverse-sections`, `--sort-section`, `--sort-common` | [ ] | |
-| Emit relocations | `--emit-relocs`, `-q` | [ ] | |
+| Emit relocations | `--emit-relocs`, `-q` | [x] | emits `.rela.<section>` for every relocated output section, retargeted to the output `.symtab` (section symbols for local targets, addends folded) |
 | Zero-to-bss | `--zero-to-bss` | [ ] | |
 | LTO (LLVM plugin, modern LTO) | plugin interface | [x] | LLVM gold plugin (`LLVMgold.so` / `liblto_plugin.so`) loaded via `-plugin`, `TLD_LTO_PLUGIN`, or search; full LTO from raw LLVM bitcode and ELF `.llvm.lto` (`SHT_LLVM_LTO`) sections; GCC LTO bytecode and ThinLTO index not supported |
 | Relocation relaxation | `--relax` / `--no-relax` | [x] | x86-64 GOTPCRELX/REX_GOTPCRELX: mov from GOT becomes `lea`, indirect call becomes direct call, for local definitions; on by default, `--no-relax` keeps the GOT path |

@@ -2206,5 +2206,21 @@ if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_z_flag_c
 readelf -SW "$OUT/dbg_none" > "$OUT/check.out"
 if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_none_uncompressed 0 1; else check dbg_none_uncompressed 0 0; fi
 
+# 38. --emit-relocs keeps input relocations in .rela.<section>, retargeted
+"$GCC" -c -fPIE -O1 tests/progs/hello.c -o "$OUT/er_hello.o"
+"$TLD" -pie --emit-relocs --dynamic-linker "$DL" -o "$OUT/er_hello" "${CRT_PIE[@]}" "$OUT/er_hello.o" -lc "${CRT_PIE_END[@]}"
+check emit_relocs_run "$("$OUT/er_hello")" "hello from tld"
+readelf -SW "$OUT/er_hello" > "$OUT/check.out"
+grep -qE '\.rela\.text[[:space:]]+RELA' "$OUT/check.out"
+check emit_relocs_section 0 $?
+readelf -rW "$OUT/er_hello" > "$OUT/check.out"
+grep -q 'R_X86_64_.* main ' "$OUT/check.out"
+check emit_relocs_target 0 $?
+"$GCC" -c -fPIE -O1 tests/progs/hello.c -o "$OUT/er_hello2.o"
+"$TLD" -pie -q --dynamic-linker "$DL" -o "$OUT/er_hello_q" "${CRT_PIE[@]}" "$OUT/er_hello2.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/er_hello_q" > "$OUT/check.out"
+grep -qE '\.rela\.text[[:space:]]+RELA' "$OUT/check.out"
+check emit_relocs_short_q 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

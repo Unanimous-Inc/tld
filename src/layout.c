@@ -384,6 +384,13 @@ void layout_sections(Link *l) {
         buf_append_u8(&shstr, 0);
         o->shndx = shndx++;
     }
+    for (size_t i = 0; i < l->nerels; i++) {
+        EmitRelSec *e = &l->erels[i];
+        e->name_off = (uint32_t)shstr.len;
+        buf_append_str(&shstr, e->name);
+        buf_append_u8(&shstr, 0);
+        e->shndx = shndx++;
+    }
     os[OS_SHSTRTAB].gen = shstr;
     os[OS_SHSTRTAB].size = shstr.len;
     l->shnum = (uint64_t)shndx; /* includes null section */
@@ -415,6 +422,12 @@ void layout_nonalloc_tail(Link *l) {
             o->vaddr = 0;
             noff += o->size;
         }
+    }
+    for (size_t i = 0; i < l->nerels; i++) {
+        EmitRelSec *e = &l->erels[i];
+        noff = ALIGN_UP(noff, 8);
+        e->offset = noff;
+        noff += e->size;
     }
     l->shoff = ALIGN_UP(noff, 8);
     l->file_size = l->shoff + l->shnum * sizeof(Elf64_Shdr);
@@ -594,6 +607,11 @@ void build_outbuf(Link *l) {
     CopyWork w = { .l = l, .tasks = tasks, .ntasks = n };
     pool_parallel(copy_task, &w, n);
     free(tasks);
+    for (size_t i = 0; i < l->nerels; i++) {
+        EmitRelSec *e = &l->erels[i];
+        if (e->size && e->gen.len)
+            memcpy(l->outbuf + e->offset, e->gen.p, e->gen.len);
+    }
 }
 
 void flush_outbuf(Link *l) {
