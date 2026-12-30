@@ -36,8 +36,10 @@ struct PendingGroup {
 static void parse_group_files(PendingGroup *g) {
     for (size_t i = 0; i < g->n; i++) {
         Pending *p = &g->items[i];
-        if (p->kind == 0 && p->f && !p->f->ehdr) parse_elf_file(p->f);
-        else if (p->grp) parse_group_files(p->grp);
+        if (p->kind == 0 && p->f) {
+            if (!p->f->ehdr) parse_elf_file(p->f);
+            if (p->f->is_dso) p->kind = 2;
+        } else if (p->grp) parse_group_files(p->grp);
     }
 }
 
@@ -48,6 +50,36 @@ static void count_group_syms(PendingGroup *g, size_t *ts, size_t *tg) {
             *ts += p->f->nsyms;
             *tg += p->f->nglobal_entries;
         } else if (p->grp) count_group_syms(p->grp, ts, tg);
+    }
+}
+
+static void gather_groups_pending(Pending *p, PendingGroup ***arr, int **libs,
+                                  size_t *n, size_t *cap) {
+    if (p->grp) {
+        if (*n == *cap) {
+            *cap = *cap ? *cap * 2 : 16;
+            *arr = xrealloc(*arr, *cap * sizeof(PendingGroup *));
+            *libs = xrealloc(*libs, *cap * sizeof(int));
+        }
+        (*arr)[(*n)] = p->grp;
+        (*libs)[(*n)] = p->kind == 4;
+        (*n)++;
+        for (size_t i = 0; i < p->grp->n; i++)
+            if (p->grp->items[i].grp)
+                gather_groups_pending(&p->grp->items[i], arr, libs, n, cap);
+    }
+}
+
+static void gather_archives_pending(Pending *p, Archive ***arr, size_t *n, size_t *cap) {
+    if (p->kind == 1 && p->ar) {
+        if (*n == *cap) {
+            *cap = *cap ? *cap * 2 : 32;
+            *arr = xrealloc(*arr, *cap * sizeof(Archive *));
+        }
+        (*arr)[(*n)++] = p->ar;
+    } else if (p->grp) {
+        for (size_t i = 0; i < p->grp->n; i++)
+            gather_archives_pending(&p->grp->items[i], arr, n, cap);
     }
 }
 
@@ -100,6 +132,13 @@ static char *path_join(const char *dir, const char *file) {
     char *p = xmalloc(n);
     snprintf(p, n, "%s/%s", dir, file);
     return p;
+}
+
+static char *path_dironly(const char *path) {
+    const char *slash = strrchr(path, '/');
+    if (!slash) return xstrdup(".");
+    if (slash == path) return xstrdup("/");
+    return xstrndup(path, (size_t)(slash - path));
 }
 
 static char *sysroot_prefix(Link *l, const char *path) {
@@ -284,7 +323,9 @@ static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, cons
         pending_add_any(pl, grp, p);
     } else {
         PendingList sub = {0};
-        parse_script_text(l, &sub, (const char *)data, size, ".", 0);
+        char *sdir = path_dironly(path);
+        parse_script_text(l, &sub, (const char *)data, size, sdir, 0);
+        free(sdir);
         for (size_t i = 0; i < sub.n; i++) pending_add_any(pl, grp, sub.items[i]);
     }
 }
@@ -295,6 +336,10 @@ static void add_path_pending(Link *l, PendingList *pl, const char *path, int as_
         full = path_join(basedir, path);
         if (access(full, R_OK) == 0) path = full;
         else { free(full); full = NULL; }
+    }
+    if (path[0] == '/' && !full) {
+        char *sr = sysroot_prefix(l, path);
+        if (sr) { full = sr; path = sr; }
     }
     uint8_t *data = NULL;
     size_t size = 0;
@@ -314,8 +359,9 @@ static void add_path_pending(Link *l, PendingList *pl, const char *path, int as_
         Pending p = { .kind = 0, .f = f, .path = xstrdup(path), .as_needed = as_needed };
         pl_add(pl, p);
     } else {
-        parse_script_text(l, pl, (const char *)data, size,
-                          basedir ? basedir : ".", as_needed);
+        char *sdir = path_dironly(path);
+        parse_script_text(l, pl, (const char *)data, size, sdir, as_needed);
+        free(sdir);
     }
     free(full);
 }
@@ -384,14 +430,12 @@ static void parse_script_list(Link *l, PendingList *pl, Toks *t, size_t *pos,
             continue;
         }
         if (w[0] == '-' && w[1] == 'l') {
-            if (as_needed) continue;
             char *p = resolve_lib(l, w + 2, 0);
-            add_path_pending(l, pl, p, 0, basedir);
+            add_path_pending(l, pl, p, as_needed, basedir);
             free(p);
             continue;
         }
         if (w[0] == '-') continue;
-        if (as_needed) continue;
         if (w[0] != '/' && !strchr(w, '/')) {
             char *found = NULL;
             if (basedir && *basedir && strcmp(basedir, ".") != 0) {
@@ -401,12 +445,12 @@ static void parse_script_list(Link *l, PendingList *pl, Toks *t, size_t *pos,
             }
             if (!found) found = find_in_libdirs(l, w);
             if (found) {
-                add_path_pending(l, pl, found, 0, basedir);
+                add_path_pending(l, pl, found, as_needed, basedir);
                 free(found);
                 continue;
             }
         }
-        add_path_pending(l, pl, w, 0, basedir);
+        add_path_pending(l, pl, w, as_needed, basedir);
     }
 }
 
@@ -464,6 +508,17 @@ static void process_object(Link *l, InputFile *f) {
     sym_register_object(f);
 }
 
+static int archive_member_by_off(Archive *ar, uint64_t hdr_off) {
+    int lo = 0, hi = ar->nmembers - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (ar->members[mid].hdr_off == hdr_off) return mid;
+        if (ar->members[mid].hdr_off < hdr_off) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
 static int process_archive_once(Link *l, Archive *ar) {
     int pulled = 0;
     if (ar->whole) {
@@ -476,6 +531,30 @@ static int process_archive_once(Link *l, Archive *ar) {
             if (!mf->is_obj) continue;
             m->pulled = 1;
             if (l->opt.trace) fprintf(stderr, "%s(%s)\n", ar->path, m->name);
+            process_object(l, mf);
+            pulled = 1;
+        }
+        return pulled;
+    }
+    if (ar->nsyms && ar->sym_names) {
+        for (size_t j = 0; j < ar->nsyms; j++) {
+            const char *nm = ar->sym_names[j];
+            if (!nm || !*nm) continue;
+            Symbol *s = sym_find(nm);
+            if (!s) continue;
+            int need = (s->state == 0 && s->binding != STB_WEAK) || s->state == 3;
+            if (!need) continue;
+            int mi = archive_member_by_off(ar, ar->sym_offs[j]);
+            if (mi < 0) continue;
+            ArchiveMember *m = &ar->members[mi];
+            if (m->pulled) continue;
+            if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
+            InputFile *mf = input_load_member(m->data, m->size, m->name);
+            mf->archive_path = ar->path;
+            if (!mf->is_obj) continue;
+            if (s->state == 3 && !sym_archive_member_needed(mf)) continue;
+            if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
+            m->pulled = 1;
             process_object(l, mf);
             pulled = 1;
         }
@@ -502,8 +581,8 @@ static void process_archive(Link *l, Archive *ar) {
     while (process_archive_once(l, ar)) {}
 }
 
-static void process_group(Link *l, PendingGroup *g, int lib_mode) {
-    int changed = 1;
+static int process_group(Link *l, PendingGroup *g, int lib_mode) {
+    int changed = 1, any = 0;
     while (changed) {
         changed = 0;
         for (size_t i = 0; i < g->n; i++) {
@@ -515,16 +594,21 @@ static void process_group(Link *l, PendingGroup *g, int lib_mode) {
                 if (l->opt.trace) fprintf(stderr, "%s\n", p->path);
                 process_object(l, mf);
                 changed = 1;
+                any = 1;
             } else if (p->kind == 1) {
-                if (process_archive_once(l, p->ar)) changed = 1;
+                if (process_archive_once(l, p->ar)) { changed = 1; any = 1; }
             } else if (p->kind == 2) {
+                if (p->f->loaded) continue;
+                p->f->loaded = 1;
                 if (l->opt.trace) fprintf(stderr, "%s\n", p->path);
                 p->f->as_needed = p->as_needed;
                 add_dso(l, p->f);
+                any = 1;
             }
         }
         (void)lib_mode;
     }
+    return any;
 }
 
 int link_write(Link *l) {
@@ -793,7 +877,7 @@ static void trace_one(Link *l, InputFile *f) {
             char *dem = NULL;
             if (l->opt.demangle) disp = dem = tld_demangle(nm);
             fprintf(stderr, "tld: trace: %s: %s %s\n", f->path,
-                    es->st_shndx == SHN_UNDEF ? "reference to" : "definition of", disp);
+                    input_sym_shndx(f, es) == SHN_UNDEF ? "reference to" : "definition of", disp);
             free(dem);
         }
     }
@@ -807,7 +891,7 @@ static void trace_one(Link *l, InputFile *f) {
             char *dem = NULL;
             if (l->opt.demangle) disp = dem = tld_demangle(nm);
             fprintf(stderr, "tld: trace: %s: %s %s\n", f->path,
-                    es->st_shndx == SHN_UNDEF ? "reference to" : "definition of", disp);
+                    input_sym_shndx(f, es) == SHN_UNDEF ? "reference to" : "definition of", disp);
             free(dem);
         }
     }
@@ -1069,13 +1153,13 @@ int main(int argc, char **argv) {
             opt_join(&l->opt.audit, argv[++i]);
         } else if (strncmp(a, "--audit=", 8) == 0) {
             opt_join(&l->opt.audit, (char *)a + 8);
-        } else if ((strcmp(a, "--rpath") == 0 || strcmp(a, "-R") == 0) && i + 1 < argc) {
+        } else if ((strcmp(a, "--rpath") == 0 || strcmp(a, "-rpath") == 0 || strcmp(a, "-R") == 0) && i + 1 < argc) {
             opt_join(&l->opt.rpath, argv[++i]);
-        } else if (strncmp(a, "--rpath=", 8) == 0) {
-            opt_join(&l->opt.rpath, (char *)a + 8);
-        } else if (strcmp(a, "--rpath-link") == 0 && i + 1 < argc) {
+        } else if (strncmp(a, "--rpath=", 8) == 0 || strncmp(a, "-rpath=", 7) == 0) {
+            opt_join(&l->opt.rpath, (char *)a + (a[1] == 'r' ? 7 : 8));
+        } else if ((strcmp(a, "--rpath-link") == 0 || strcmp(a, "-rpath-link") == 0) && i + 1 < argc) {
             i++;
-        } else if (strncmp(a, "--rpath-link=", 13) == 0) {
+        } else if (strncmp(a, "--rpath-link=", 13) == 0 || strncmp(a, "-rpath-link=", 12) == 0) {
             /* accepted for compatibility; search path for indirect deps */
         } else if (strcmp(a, "--enable-new-dtags") == 0) {
             l->opt.enable_new_dtags = 1;
@@ -2031,6 +2115,26 @@ int main(int argc, char **argv) {
         nbatch = 0;
     }
     free(batch);
+    for (;;) {
+        Archive **ars = NULL;
+        size_t nar = 0, capar = 0;
+        PendingGroup **grps = NULL;
+        int *gllib = NULL;
+        size_t ngrp = 0, capgrp = 0;
+        for (size_t i = 0; i < pl.n; i++) {
+            gather_archives_pending(&pl.items[i], &ars, &nar, &capar);
+            gather_groups_pending(&pl.items[i], &grps, &gllib, &ngrp, &capgrp);
+        }
+        int changed = 0;
+        for (size_t i = 0; i < nar; i++)
+            if (process_archive_once(l, ars[i])) changed = 1;
+        for (size_t i = 0; i < ngrp; i++)
+            if (process_group(l, grps[i], gllib[i])) changed = 1;
+        free(ars);
+        free(grps);
+        free(gllib);
+        if (!changed) break;
+    }
     trace_symbols(l);
 
     prof_mark("register");
@@ -2062,6 +2166,7 @@ int main(int argc, char **argv) {
     }
     gc_sections(l);
     zero_to_bss_sections(l);
+    sym_check_undefined(l);
     merge_sections(l);
     prof_mark("resolve");
     reloc_prescan(l);

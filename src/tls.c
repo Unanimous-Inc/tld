@@ -21,6 +21,8 @@ static int is_tls_reloc(uint32_t type) {
     case R_X86_64_DTPMOD64:
     case R_X86_64_DTPOFF32:
     case R_X86_64_DTPOFF64:
+    case R_X86_64_TLSGD:
+    case R_X86_64_TLSLD:
         return 1;
     default:
         return 0;
@@ -101,21 +103,22 @@ int tls_got_value_symbol(Link *l, Symbol *s, uint64_t *out) {
 int tls_got_value_local(Link *l, InputFile *f, uint32_t symidx, uint64_t *out) {
     if (!TS.has_tls || !f->syms || symidx >= f->nsyms) return 0;
     Elf64_Sym *es = &f->syms[symidx];
+    uint32_t shndx = input_sym_shndx(f, es);
     int tls = ELF64_ST_TYPE(es->st_info) == STT_TLS;
-    if (!tls && es->st_shndx < (uint32_t)f->nisec) {
-        InputSection *is = &f->isecs[es->st_shndx];
+    if (!tls && shndx < (uint32_t)f->nisec) {
+        InputSection *is = &f->isecs[shndx];
         if (is_tls_section(is->outsec)) tls = 1;
     }
     if (!tls) return 0;
-    if (es->st_shndx == SHN_ABS) {
+    if (shndx == SHN_ABS) {
         *out = es->st_value;
         return 1;
     }
-    if (es->st_shndx >= (uint32_t)f->nisec) {
+    if (shndx >= (uint32_t)f->nisec) {
         *out = 0;
         return 1;
     }
-    InputSection *is = &f->isecs[es->st_shndx];
+    InputSection *is = &f->isecs[shndx];
     OutSection *o = &l->os[is->outsec];
     uint64_t vaddr = o->vaddr + is->out_off + es->st_value;
     *out = l->opt.shared ? vaddr - TS.tls_begin : vaddr - TS.tp_addr;
@@ -149,6 +152,73 @@ static int get_tls_vaddr(Link *l, InputSection *sym_isec, uint64_t sym_value, in
     return 0;
 }
 
+static int tls_sym_defined(InputSection *sym_isec, Symbol *gs, int is_local,
+                           int is_abs, int is_zero) {
+    if (is_zero || is_abs) return 0;
+    if (is_local) return sym_isec && is_tls_section(sym_isec->outsec);
+    return gs && gs->state == 1 &&
+           (gs->type == STT_TLS || (gs->final_sec >= 0 && is_tls_section(gs->final_sec)));
+}
+
+static void tls_gd_got_pair(Link *l, InputFile *f, uint32_t symidx, Symbol *gs,
+                            InputSection *sym_isec, uint64_t sym_value,
+                            int is_local, int need_offset, int *slot_out) {
+    int slot;
+    if (is_local) {
+        slot = __atomic_load_n(&f->local_got[symidx], __ATOMIC_ACQUIRE);
+        if (slot < 0) {
+            pthread_mutex_lock(&tls_mu);
+            slot = f->local_got[symidx];
+            if (slot < 0) {
+                slot = (int)l->ngot;
+                l->ngot += 2;
+                f->local_got[symidx] = slot;
+                DynReloc *d = tls_add_dynrel(l);
+                d->type = R_X86_64_DTPMOD64;
+                d->is_local = 1;
+                d->local_isec = sym_isec;
+                d->local_value = sym_value;
+                d->got_kind = 1;
+                d->got_off = 8 * (uint64_t)slot;
+                if (need_offset) {
+                    DynReloc *d2 = tls_add_dynrel(l);
+                    d2->type = R_X86_64_DTPOFF64;
+                    d2->is_local = 1;
+                    d2->local_isec = sym_isec;
+                    d2->local_value = sym_value;
+                    d2->got_kind = 1;
+                    d2->got_off = 8 * (uint64_t)(slot + 1);
+                }
+            }
+            pthread_mutex_unlock(&tls_mu);
+        }
+    } else {
+        pthread_mutex_lock(&tls_mu);
+        slot = gs->got_idx;
+        if (slot < 0) {
+            slot = (int)l->ngot;
+            l->ngot += 2;
+            gs->got_idx = slot;
+            if (gs->state == 2) sym_ensure_dynsym(l, gs);
+            else if (gs->state == 1 && l->opt.shared) sym_ensure_dynsym(l, gs);
+            DynReloc *d = tls_add_dynrel(l);
+            d->type = R_X86_64_DTPMOD64;
+            d->sym = gs;
+            d->got_kind = 1;
+            d->got_off = 8 * (uint64_t)slot;
+            if (need_offset) {
+                DynReloc *d2 = tls_add_dynrel(l);
+                d2->type = R_X86_64_DTPOFF64;
+                d2->sym = gs;
+                d2->got_kind = 1;
+                d2->got_off = 8 * (uint64_t)(slot + 1);
+            }
+        }
+        pthread_mutex_unlock(&tls_mu);
+    }
+    *slot_out = slot;
+}
+
 int tls_reloc_prescan(Link *l, InputFile *f, InputSection *target, const Elf64_Rela *r,
                       Symbol *gs, InputSection *sym_isec, uint64_t sym_value,
                       int is_local, int is_abs, int is_zero, int weak_undef) {
@@ -157,6 +227,23 @@ int tls_reloc_prescan(Link *l, InputFile *f, InputSection *target, const Elf64_R
     if (!is_tls_reloc(type)) return 0;
     if (type == R_X86_64_TPOFF32 || type == R_X86_64_TPOFF64 || type == R_X86_64_DTPOFF32)
         return 1;
+    if (type == R_X86_64_TLSGD || type == R_X86_64_TLSLD) {
+        int defined = tls_sym_defined(sym_isec, gs, is_local, is_abs, is_zero);
+        int relaxable = !l->opt.shared && defined && !weak_undef;
+        if (relaxable && type == R_X86_64_TLSLD) {
+            const uint8_t *p = target && target->data && r->r_offset >= 4 &&
+                               r->r_offset + 8 <= target->size
+                                   ? target->data + r->r_offset : NULL;
+            relaxable = p && p[-4] == 0x66 && p[-3] == 0x48 && p[-2] == 0x8d &&
+                        p[4] == 0x66 && p[5] == 0x66 && p[6] == 0x48 && p[7] == 0xe8;
+        }
+        if (relaxable) return 1;
+        int slot;
+        tls_gd_got_pair(l, f, symidx, gs, sym_isec, sym_value, is_local,
+                        type == R_X86_64_TLSGD, &slot);
+        (void)slot;
+        return 1;
+    }
     if (type == R_X86_64_GOTTPOFF) {
         if (is_zero || weak_undef) return 1;
         if (is_local) {
@@ -354,6 +441,68 @@ int tls_reloc_apply(Link *l, InputFile *f, InputSection *target, const Elf64_Rel
                 gs ? gs->name : "(local)");
         uint64_t zero = 0;
         tls_write_bytes(l, P, &zero, 8);
+        break;
+    }
+    case R_X86_64_TLSGD: {
+        if (!l->opt.shared && defined && !weak_undef) {
+            if (!TS.has_tls) die("%s: TLS relocation without TLS sections", f->path);
+            uint64_t start = P - 4;
+            if (start < l->base_addr) die("%s: TLSGD relocation at start of section", f->path);
+            uint64_t off = start - l->base_addr;
+            if (off + 16 > l->outbuf_size) die("%s: TLSGD out of range", f->path);
+            const uint8_t *cur = l->outbuf + off;
+            if (cur[0] != 0x66 || cur[1] != 0x48 || cur[2] != 0x8d ||
+                cur[8] != 0x66 || cur[9] != 0x66 || cur[10] != 0x48 || cur[11] != 0xe8)
+                die("%s: unsupported TLS GD sequence", f->path);
+            int64_t tpoff = (int64_t)(svaddr - TS.tp_addr);
+            if (tpoff < INT32_MIN || tpoff > INT32_MAX) die("%s: TLS offset overflow", f->path);
+            uint8_t seq[16] = { 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0,
+                                0x48, 0x8d, 0x80, 0, 0, 0, 0 };
+            int32_t v32 = (int32_t)tpoff;
+            memcpy(seq + 12, &v32, 4);
+            tls_write_bytes(l, start, seq, 16);
+            break;
+        }
+        uint64_t slot;
+        if (is_local) {
+            int s = f->local_got[symidx];
+            if (s < 0) die("%s: internal: TLS GD slot missing", f->path);
+            slot = (uint64_t)s;
+        } else if (gs && gs->got_idx >= 0) {
+            slot = (uint64_t)gs->got_idx;
+        } else {
+            die("%s: internal: TLS GD pair missing", f->path);
+        }
+        uint64_t G = l->os[OS_GOT].vaddr + 8 * slot;
+        int64_t v = (int64_t)(G + (uint64_t)A - P);
+        if (v < INT32_MIN || v > INT32_MAX) die("%s: TLSGD out of range", f->path);
+        int32_t v32 = (int32_t)v;
+        tls_write_bytes(l, P, &v32, 4);
+        break;
+    }
+    case R_X86_64_TLSLD: {
+        if (!l->opt.shared && TS.has_tls) {
+            uint64_t off = P - l->base_addr;
+            const uint8_t *cur = l->outbuf + off;
+            if (off >= 4 && cur[-4] == 0x66 && cur[-3] == 0x48 && cur[-2] == 0x8d &&
+                cur[4] == 0x66 && cur[5] == 0x66 && cur[6] == 0x48 && cur[7] == 0xe8) {
+                if (TS.tp_addr > INT32_MAX) die("%s: TLS offset overflow", f->path);
+                uint8_t seq[16] = { 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0,
+                                    0x48, 0x2d, 0, 0, 0, 0, 0x90 };
+                int32_t tp32 = (int32_t)TS.tp_addr;
+                memcpy(seq + 11, &tp32, 4);
+                tls_write_bytes(l, P - 4, seq, 16);
+                break;
+            }
+        }
+        int s = f->local_got[symidx];
+        if (s < 0 && gs && gs->got_idx >= 0) s = gs->got_idx;
+        if (s < 0) die("%s: internal: TLS LD pair missing", f->path);
+        uint64_t G = l->os[OS_GOT].vaddr + 8 * (uint64_t)s;
+        int64_t v = (int64_t)(G + (uint64_t)A - P);
+        if (v < INT32_MIN || v > INT32_MAX) die("%s: TLSLD out of range", f->path);
+        int32_t v32 = (int32_t)v;
+        tls_write_bytes(l, P, &v32, 4);
         break;
     }
     default:

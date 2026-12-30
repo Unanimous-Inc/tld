@@ -260,14 +260,21 @@ int parse_elf_file(InputFile *f) {
     else if (eh->e_type == ET_DYN) f->is_dso = 1;
     else die("%s: unsupported ELF type %u", f->path, eh->e_type);
 
-    if (eh->e_shoff == 0 || eh->e_shnum == 0) {
+    uint32_t shnum = eh->e_shnum;
+    uint32_t shstrndx = eh->e_shstrndx;
+    if (eh->e_shoff != 0 && (shnum == 0 || shstrndx == SHN_XINDEX)) {
+        const Elf64_Shdr *sh0 = (const Elf64_Shdr *)(f->data + eh->e_shoff);
+        if (shnum == 0) shnum = (uint32_t)sh0->sh_size;
+        if (shstrndx == SHN_XINDEX) shstrndx = sh0->sh_link;
+    }
+    if (eh->e_shoff == 0 || shnum == 0) {
         if (f->is_dso) return 0;
         die("%s: object without section headers", f->path);
     }
     f->shdrs = (Elf64_Shdr *)(f->data + eh->e_shoff);
-    f->nisec = eh->e_shnum;
-    if (eh->e_shstrndx < eh->e_shnum)
-        f->shstr = (const char *)(f->data + f->shdrs[eh->e_shstrndx].sh_offset);
+    f->nisec = (int)shnum;
+    if (shstrndx < shnum)
+        f->shstr = (const char *)(f->data + f->shdrs[shstrndx].sh_offset);
     else
         f->shstr = "";
 
@@ -340,6 +347,20 @@ int parse_elf_file(InputFile *f) {
             /* object with no symbol table is effectively empty */
         }
         if (f->nsyms && !f->strtab) die("%s: symbol table without string table", f->path);
+        if (f->syms) {
+            for (int i = 0; i < f->nisec; i++) {
+                Elf64_Shdr *sh = &f->shdrs[i];
+                if (sh->sh_type != SHT_SYMTAB_SHNDX) continue;
+                if (sh->sh_link >= (uint32_t)f->nisec) continue;
+                Elf64_Shdr *ss = &f->shdrs[sh->sh_link];
+                if (ss->sh_type != SHT_SYMTAB) continue;
+                if (ss->sh_offset <= f->size && sh->sh_offset <= f->size) {
+                    f->sym_xshndx = (const uint32_t *)(f->data + sh->sh_offset);
+                    f->sym_nxshndx = sh->sh_size / 4;
+                    break;
+                }
+            }
+        }
         if (f->nsyms) {
             f->symmap = thread_alloc(f->nsyms * sizeof(Symbol *));
             f->local_got = thread_alloc(f->nsyms * sizeof(int));
@@ -401,6 +422,14 @@ InputFile *input_load_file(const char *path) {
     return f;
 }
 
+uint32_t input_sym_shndx(const InputFile *f, const Elf64_Sym *es) {
+    if (es->st_shndx == SHN_XINDEX && f->sym_xshndx) {
+        size_t idx = (size_t)(es - f->syms);
+        if (idx < f->sym_nxshndx) return f->sym_xshndx[idx];
+    }
+    return es->st_shndx;
+}
+
 InputFile *input_load_member(const uint8_t *data, size_t size, const char *name) {
     InputFile *f = xcalloc(1, sizeof(InputFile));
     f->path = xstrdup(name);
@@ -410,6 +439,16 @@ InputFile *input_load_member(const uint8_t *data, size_t size, const char *name)
     f->is_archive_member = 1;
     parse_elf_file(f);
     return f;
+}
+
+static uint64_t be32_at(const uint8_t *p) {
+    return ((uint64_t)p[0] << 24) | ((uint64_t)p[1] << 16) | ((uint64_t)p[2] << 8) | p[3];
+}
+
+static uint64_t be64_at(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
+    return v;
 }
 
 Archive *archive_load(const char *path) {
@@ -429,6 +468,7 @@ Archive *archive_load(const char *path) {
     size_t longnames_size = 0;
     int cap = 0;
     while (off + 60 <= size) {
+        size_t hdr_off = off;
         const char *hdr = (const char *)(data + off);
         char raw[17];
         memcpy(raw, hdr, 16);
@@ -440,8 +480,33 @@ Archive *archive_load(const char *path) {
         unsigned long long msz = strtoull(szbuf, NULL, 10);
         off += 60;
         if (strcmp(raw, "/") == 0 || strcmp(raw, "/SYM64/") == 0) {
-            /* symbol index: ignored */
             if (off + msz > size) die("%s: truncated archive member", path);
+            int sym64 = strcmp(raw, "/SYM64/") == 0;
+            const uint8_t *st = data + off;
+            size_t ent = sym64 ? 8 : 4;
+            if (msz >= ent) {
+                uint64_t count = sym64 ? be64_at(st) : be32_at(st);
+                size_t hdr_sz = ent;
+                if (count > (msz - hdr_sz) / ent) count = (msz - hdr_sz) / ent;
+                size_t names_off = hdr_sz + (size_t)count * ent;
+                const char *names = (const char *)(st + names_off);
+                size_t names_left = msz - names_off;
+                ar->nsyms = (size_t)count;
+                ar->sym_offs = xmalloc((size_t)count * sizeof(uint64_t));
+                ar->sym_names = xmalloc((size_t)count * sizeof(char *));
+                size_t name_p = 0;
+                for (size_t j = 0; j < (size_t)count; j++) {
+                    const uint8_t *ep = st + hdr_sz + j * ent;
+                    ar->sym_offs[j] = sym64 ? be64_at(ep) : be32_at(ep);
+                    if (name_p < names_left) {
+                        ar->sym_names[j] = names + name_p;
+                        size_t nl = strlen(names + name_p);
+                        name_p += nl + 1;
+                    } else {
+                        ar->sym_names[j] = "";
+                    }
+                }
+            }
             off += msz;
         } else if (strcmp(raw, "//") == 0) {
             if (off + msz > size) die("%s: truncated archive member", path);
@@ -455,7 +520,8 @@ Archive *archive_load(const char *path) {
                 size_t loff = strtoull(raw + 1, NULL, 10);
                 const char *p = longnames + loff;
                 size_t n = 0;
-                while (loff + n < longnames_size && p[n] != '/' && p[n] != '\n') n++;
+                while (loff + n < longnames_size && p[n] != '\n') n++;
+                if (n && p[n - 1] == '/') n--;
                 mname = xstrndup(p, n);
             } else {
                 size_t n = strlen(raw);
@@ -469,6 +535,7 @@ Archive *archive_load(const char *path) {
             ArchiveMember *m = &ar->members[ar->nmembers++];
             memset(m, 0, sizeof(*m));
             m->name = mname;
+            m->hdr_off = hdr_off;
             if (thin) {
                 if (thin_read_member(path, mname, &m->data, &m->size) < 0)
                     die("%s: cannot open thin archive member %s: %s", path, mname, strerror(errno));
@@ -486,16 +553,36 @@ Archive *archive_load(const char *path) {
 static const char **comdat_names;
 static size_t comdat_nb;
 
+static size_t comdat_count;
+static size_t comdat_scanned;
+
 void comdat_reset(void) {
     if (comdat_names) memset(comdat_names, 0, comdat_nb * sizeof(char *));
+    comdat_count = 0;
+    comdat_scanned = 0;
+}
+
+static void comdat_grow(void) {
+    size_t new_nb = comdat_nb * 2;
+    const char **nn = xcalloc(new_nb, sizeof(char *));
+    for (size_t i = 0; i < comdat_nb; i++) {
+        if (!comdat_names[i]) continue;
+        size_t idx = hash_bytes(comdat_names[i], strlen(comdat_names[i])) & (new_nb - 1);
+        while (nn[idx]) idx = (idx + 1) & (new_nb - 1);
+        nn[idx] = comdat_names[i];
+    }
+    free(comdat_names);
+    comdat_names = nn;
+    comdat_nb = new_nb;
 }
 
 /* COMDAT group deduplication: discard later copies of a signature */
 void comdat_dedup(Link *l) {
     if (!comdat_names) { comdat_nb = 1 << 14; comdat_names = xcalloc(comdat_nb, sizeof(char *)); }
+    if ((comdat_count + 1) * 2 > comdat_nb) comdat_grow();
     const char **names = comdat_names;
     size_t nb = comdat_nb;
-    for (size_t oi = 0; oi < l->nordered; oi++) {
+    for (size_t oi = comdat_scanned; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->shdrs || f->comdat_done) continue;
         f->comdat_done = 1;
@@ -518,6 +605,7 @@ void comdat_dedup(Link *l) {
             }
             if (!seen) {
                 names[idx] = xstrdup(sname);
+                comdat_count++;
             } else {
                 size_t members = (sh->sh_size - 4) / 4;
                 for (size_t m = 0; m < members; m++) {
@@ -528,4 +616,5 @@ void comdat_dedup(Link *l) {
             }
         }
     }
+    comdat_scanned = l->nordered;
 }

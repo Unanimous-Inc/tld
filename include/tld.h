@@ -291,6 +291,8 @@ struct InputFile {
     int nisec;
     Elf64_Sym *syms;
     size_t nsyms;
+    const uint32_t *sym_xshndx;
+    size_t sym_nxshndx;
     size_t nglobal_entries;
     const char *strtab;
     size_t strtab_size;
@@ -319,6 +321,7 @@ typedef struct ArchiveMember {
     const char *name;
     uint8_t *data;
     size_t size;
+    uint64_t hdr_off;
     int pulled;
 } ArchiveMember;
 
@@ -329,6 +332,9 @@ typedef struct Archive {
     ArchiveMember *members;
     int nmembers;
     int whole;
+    const char **sym_names;
+    uint64_t *sym_offs;
+    size_t nsyms;
     struct Archive *next;
 } Archive;
 
@@ -376,6 +382,8 @@ struct Symbol {
     const char *ss_name;
     int undefined_refs;
     int out_sym_idx;      /* 1-based index in the output .symtab, 0 if none */
+    int unresolved_deferred;
+    int unresolved_live;
     Symbol *next;
 };
 
@@ -623,6 +631,7 @@ int pool_workers(void);
 InputFile *input_load_file(const char *path);
 InputFile *input_map_file(const char *path);
 InputFile *input_load_member(const uint8_t *data, size_t size, const char *name);
+uint32_t input_sym_shndx(const InputFile *f, const Elf64_Sym *es);
 Archive *archive_load(const char *path);
 void input_add_ordered(InputFile *f);
 void archive_probe(Archive *ar);
@@ -642,6 +651,7 @@ void sym_ensure_dynsym(Link *l, Symbol *s);
 Symbol *sym_insert(InputFile *f, Elf64_Sym *sym);
 void sym_register_object(InputFile *f);
 void sym_finalize(Link *l);
+void sym_check_undefined(Link *l);
 void sym_finalize_addrs(Link *l);
 void bss_alloc_reserved(Link *l, uint64_t size, uint64_t align, uint64_t *off_out);
 void sym_apply_archive_symbols(InputFile *f, int pull);

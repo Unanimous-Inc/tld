@@ -65,10 +65,11 @@ void symtab_prepare(Link *l) {
                 if (!nlen) continue;
                 uint8_t type = ELF64_ST_TYPE(es->st_info);
                 if (!local_sym_eligible(l, name, nlen, type)) continue;
-                if (es->st_shndx != SHN_ABS) {
-                    if (es->st_shndx == SHN_UNDEF || es->st_shndx == SHN_COMMON) continue;
-                    if (es->st_shndx >= (uint32_t)f->nisec) continue;
-                    InputSection *is = &f->isecs[es->st_shndx];
+                uint32_t shndx = input_sym_shndx(f, es);
+                if (shndx != SHN_ABS) {
+                    if (shndx == SHN_UNDEF || shndx == SHN_COMMON) continue;
+                    if (shndx >= (uint32_t)f->nisec) continue;
+                    InputSection *is = &f->isecs[shndx];
                     if (is->discarded || is->outsec < 0) continue;
                 }
                 strsize += nlen + 1;
@@ -106,10 +107,11 @@ void symtab_prepare(Link *l) {
                 uint8_t type = ELF64_ST_TYPE(es->st_info);
                 if (!local_sym_eligible(l, name, nlen, type)) continue;
                 InputSection *is = NULL;
-                if (es->st_shndx != SHN_ABS) {
-                    if (es->st_shndx == SHN_UNDEF || es->st_shndx == SHN_COMMON) continue;
-                    if (es->st_shndx >= (uint32_t)f->nisec) continue;
-                    is = &f->isecs[es->st_shndx];
+                uint32_t shndx = input_sym_shndx(f, es);
+                if (shndx != SHN_ABS) {
+                    if (shndx == SHN_UNDEF || shndx == SHN_COMMON) continue;
+                    if (shndx >= (uint32_t)f->nisec) continue;
+                    is = &f->isecs[shndx];
                     if (is->discarded || is->outsec < 0) continue;
                 }
                 if (l->nlocal_out_syms == l->cap_local_out_syms) {
@@ -127,7 +129,7 @@ void symtab_prepare(Link *l) {
                 lo->size = es->st_size;
                 lo->type = type;
                 lo->other = es->st_other;
-                lo->is_abs = es->st_shndx == SHN_ABS;
+                lo->is_abs = input_sym_shndx(f, es) == SHN_ABS;
                 memcpy(strp + pos, name, nlen);
                 pos += nlen + 1;
             }

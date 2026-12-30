@@ -71,9 +71,10 @@ static InputSection *isec_of_symidx(InputFile *f, uint32_t idx) {
     if (!f->syms || idx >= f->nsyms) return NULL;
     Elf64_Sym *es = &f->syms[idx];
     if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) {
-        if (es->st_shndx == SHN_ABS || es->st_shndx == SHN_UNDEF) return NULL;
-        if (es->st_shndx >= (uint32_t)f->nisec) return NULL;
-        return &f->isecs[es->st_shndx];
+        uint32_t shndx = input_sym_shndx(f, es);
+        if (shndx == SHN_ABS || shndx == SHN_UNDEF) return NULL;
+        if (shndx >= (uint32_t)f->nisec) return NULL;
+        return &f->isecs[shndx];
     }
     Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
     if (!gs) {
@@ -207,15 +208,16 @@ static Target target_of(InputFile *f, uint32_t symidx) {
     if (!f->syms || symidx >= f->nsyms) return t;
     Elf64_Sym *es = &f->syms[symidx];
     if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) {
-        if (es->st_shndx == SHN_UNDEF) return t;
-        if (es->st_shndx == SHN_ABS) {
+        uint32_t shndx = input_sym_shndx(f, es);
+        if (shndx == SHN_UNDEF) return t;
+        if (shndx == SHN_ABS) {
             t.kind = 0;
             t.value = es->st_value;
             return t;
         }
-        if (es->st_shndx < (uint32_t)f->nisec) {
+        if (shndx < (uint32_t)f->nisec) {
             t.kind = 1;
-            t.isec = &f->isecs[es->st_shndx];
+            t.isec = &f->isecs[shndx];
             t.value = es->st_value;
             return t;
         }
