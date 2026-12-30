@@ -221,6 +221,7 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
     sym_finalize(l);
     reloc_prescan(l);
     layout_size_inputs(l);
+    eh_frame_prepare(l);
     tls_pre_layout(l);
     l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0);
     if (l->has_dynamic) dyn_prepare(l);
@@ -233,6 +234,7 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
     dyn_finalize(l);
     build_outbuf(l);
     reloc_apply(l);
+    eh_frame_finalize(l);
     dyn_apply_relocs(l);
     link_build_image(l);
     return TLD_MEM_OK;
@@ -276,6 +278,7 @@ int tld_link_memory(const TldMemObj *objs, size_t n, unsigned out_flags,
     l->opt.hash_gnu = 1;
     l->opt.relro = 1;
     l->opt.now = (out_flags & TLD_MEM_NOW) != 0;
+    l->opt.eh_frame_hdr = 1;
 
     int rc = mem_link_run(l, objs, n);
     if (rc == TLD_MEM_OK) {

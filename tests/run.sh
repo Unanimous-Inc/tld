@@ -1084,5 +1084,70 @@ check dyn_execute_only_run "$("$OUT/dyn_xonly")" "hello from tld"
 readelf -lW "$OUT/dyn_xonly" > "$OUT/check.out"
 if grep -E '^  LOAD ' "$OUT/check.out" | grep -q '  E '; then check dyn_execute_only_phdr 0 0; else check dyn_execute_only_phdr 0 1; fi
 
+# 37. .eh_frame_hdr: emitted by default, binary-search table matches .eh_frame
+# FDEs, unwinds a backtrace, and --no-eh-frame-hdr drops section and phdr
+cat > "$OUT/eh.c" <<'CEOF'
+#include <stdio.h>
+#include <execinfo.h>
+__attribute__((noinline)) static int eh_callee(int x) { return x + 1; }
+int main(void) {
+    void *b[16];
+    int c = backtrace(b, 16);
+    printf("eh %d %d\n", eh_callee(41), c > 2);
+    return 0;
+}
+CEOF
+"$GCC" -c -fPIE -O1 -fasynchronous-unwind-tables "$OUT/eh.c" -o "$OUT/eh.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/eh" "${CRT_PIE[@]}" "$OUT/eh.o" -lc "${CRT_PIE_END[@]}"
+check eh_frame_hdr_run "$("$OUT/eh")" "eh 42 1"
+readelf -SW "$OUT/eh" > "$OUT/check.out"
+grep -q '\.eh_frame_hdr' "$OUT/check.out"; check eh_frame_hdr_section 0 $?
+readelf -lW "$OUT/eh" > "$OUT/check.out"
+grep -q 'GNU_EH_FRAME' "$OUT/check.out"; check eh_frame_hdr_phdr 0 $?
+python3 - "$OUT/eh" <<'PY'
+import struct, sys, subprocess, re
+path = sys.argv[1]
+data = open(path, 'rb').read()
+def sec(name):
+    out = subprocess.check_output(['readelf', '-SW', path], text=True)
+    for line in out.splitlines():
+        m = re.search(r'\]\s+(\S+)\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)', line)
+        if m and m.group(1) == name:
+            return int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)
+    raise SystemExit('no section ' + name)
+had, hof, hsz = sec('.eh_frame_hdr')
+h = data[hof:hof + hsz]
+assert hsz >= 12
+ver, enc, ce, te = h[0], h[1], h[2], h[3]
+assert (ver, enc, ce, te) == (1, 0x1b, 0x03, 0x3b), (ver, hex(enc), ce, te)
+fp = struct.unpack_from('<i', h, 4)[0]
+cnt = struct.unpack_from('<I', h, 8)[0]
+ead, eof, esz = sec('.eh_frame')
+assert had + 4 + fp == ead, (hex(had + 4 + fp), hex(ead))
+assert hsz == 12 + 8 * cnt, (hsz, cnt)
+out = subprocess.check_output(['readelf', '--debug-dump=frames', path], text=True)
+pcs = sorted(int(m.group(1), 16) for m in re.finditer(r'FDE cie=\w+ pc=([0-9a-f]+)\.\.', out))
+assert cnt == len(pcs) and cnt > 1, (cnt, pcs)
+ents = []
+for i in range(cnt):
+    a, b = struct.unpack_from('<ii', h, 12 + 8 * i)
+    ents.append((had + a, had + b))
+assert [e[0] for e in ents] == pcs, ([hex(e[0]) for e in ents], [hex(p) for p in pcs])
+for pc, fe in ents:
+    assert ead <= fe < ead + esz, (hex(fe), hex(ead))
+print('ok')
+PY
+check eh_frame_hdr_table 0 $?
+"$TLD" -pie --no-eh-frame-hdr --dynamic-linker "$DL" -o "$OUT/eh_nohdr" "${CRT_PIE[@]}" "$OUT/eh.o" -lc "${CRT_PIE_END[@]}"
+check eh_no_hdr_run "$("$OUT/eh_nohdr" | awk '{print $1, $2}')" "eh 42"
+if readelf -SW "$OUT/eh_nohdr" | grep -q '\.eh_frame_hdr' || readelf -lW "$OUT/eh_nohdr" | grep -q GNU_EH_FRAME; then
+    check eh_no_hdr_absent 0 1
+else
+    check eh_no_hdr_absent 0 0
+fi
+"$TLD" -pie --no-eh-frame-hdr --eh-frame-hdr --dynamic-linker "$DL" -o "$OUT/eh_hdr_on" "${CRT_PIE[@]}" "$OUT/eh.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/eh_hdr_on" > "$OUT/check.out"
+grep -q '\.eh_frame_hdr' "$OUT/check.out"; check eh_frame_hdr_reenable 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

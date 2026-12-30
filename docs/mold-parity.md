@@ -49,7 +49,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Copy relocations | `R_X86_64_COPY`, `-z nocopyreloc` | [x] | aliases in one DSO share a copy in `.bss`; non-PIE absolute references promote to copy/canonical PLT (mold copyrel, abs-reloc-promotion) |
 | Symbol tables in output | `.symtab`, `.strtab` | [x] | default on, `-s` strips |
 | Section header control | `-z sectionheader` / `-z nosectionheader` | [x] / [ ] | section headers emitted |
-| `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [ ] | concatenated; `.eh_frame_hdr` generation missing |
+| `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [x] | concatenated; `.eh_frame_hdr` binary-search table emitted by default (CIE/FDE parse, pcrel sdata4 entries, PT_GNU_EH_FRAME), `--no-eh-frame-hdr` drops section and phdr |
 | `.hash` (SysV) | `--hash-style=sysv` | [x] | |
 | `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [x] | gnu default, sysv, both, none |
 | Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [x] | `--version-script`, `.gnu.version`, `.gnu.version_d`; `.symver` aliases |
@@ -134,7 +134,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, preserves relocations |
 | `--repro` | [ ] | |
 | `-T FILE`, `--script FILE` | [x] | library `GROUP`/`INPUT`/`AS_NEEDED` plus SECTIONS/MEMORY placement and assignments |
-| `--eh-frame-hdr`, `--no-eh-frame-hdr` | [ ] | accepted, section not generated |
+| `--eh-frame-hdr`, `--no-eh-frame-hdr` | [x] | emits `.eh_frame_hdr` and PT_GNU_EH_FRAME (default on) or suppresses them |
 | `--hash-style [sysv,gnu,both,none]` | [x] | |
 | `--version-script FILE`, `--undefined-version`, `--no-undefined-version` | [x] | version script parsing, global/local patterns |
 | `--dynamic-linker FILE`/`-I FILE`, `--no-dynamic-linker` | [x]/[x] | PT_INTERP from either spelling; `--no-dynamic-linker` omits PT_INTERP |

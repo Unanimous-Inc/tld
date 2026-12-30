@@ -32,7 +32,8 @@ and keeps relocations), COMDAT groups, common symbols, GNU ld script
 `GROUP`/`INPUT` expansion for `-lc`, and the common x86-64 relocation types,
 including thread-local storage (`.tdata`/`.tbss`, `PT_TLS`, `TPOFF*`/`GOTTPOFF`,
 `DTPMOD*`/`DTPOFF*`, static initial-exec and local-exec). Output supports GNU and SysV hash
-tables (`--hash-style`), `--build-id`, `-z relro`, `-E`/`--export-dynamic`,
+tables (`--hash-style`), `--build-id`, `-z relro`, `.eh_frame_hdr` unwind tables
+(`--eh-frame-hdr`, default on, and `--no-eh-frame-hdr`), `-E`/`--export-dynamic`,
 `-u`/`--require-defined`, `-t`, `-M`/`--Map`, `--stats`, response files
 (`@file`), identical code folding (`--icf=all|safe|none`,
 `--ignore-data-address-equality`), `--help` and `--version`. LLVM LTO is supported through LLVM's

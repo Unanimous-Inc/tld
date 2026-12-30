@@ -591,6 +591,7 @@ int main(int argc, char **argv) {
     l->opt.hash_sysv = 0;
     l->opt.relro = 1;
     l->opt.undefined_version = 1;
+    l->opt.eh_frame_hdr = 1;
     l->opt.enable_new_dtags = 1;
     l->opt.apply_dynamic_relocs = 1;
 
@@ -938,7 +939,11 @@ int main(int argc, char **argv) {
             const char *v = a + 13;
             l->opt.hash_gnu = (strcmp(v, "gnu") == 0 || strcmp(v, "both") == 0);
             l->opt.hash_sysv = (strcmp(v, "sysv") == 0 || strcmp(v, "both") == 0);
-        } else if (strcmp(a, "--eh-frame-hdr") == 0 || strcmp(a, "--as-needed") == 0 ||
+        } else if (strcmp(a, "--eh-frame-hdr") == 0) {
+            l->opt.eh_frame_hdr = 1;
+        } else if (strcmp(a, "--no-eh-frame-hdr") == 0) {
+            l->opt.eh_frame_hdr = 0;
+        } else if (strcmp(a, "--as-needed") == 0 ||
                    strcmp(a, "--no-as-needed") == 0 || strcmp(a, "-Bstatic") == 0 ||
                    strcmp(a, "-Bdynamic") == 0 ||
                    strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
@@ -1136,6 +1141,7 @@ int main(int argc, char **argv) {
 
     icf_fold(l);
     layout_size_inputs(l);
+    eh_frame_prepare(l);
     tls_pre_layout(l);
     l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0) ||
                      l->opt.static_pie;
@@ -1155,6 +1161,7 @@ int main(int argc, char **argv) {
     build_outbuf(l);
     prof_mark("copy");
     reloc_apply(l);
+    eh_frame_finalize(l);
     dyn_apply_relocs(l);
     if (l->opt.rewrite_endbr) rewrite_endbr(l);
     prof_mark("relocate");
