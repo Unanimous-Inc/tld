@@ -204,14 +204,15 @@ void dyn_prepare(Link *l) {
     os[OS_RELA_DYN].size = l->ndynrels * 24;
     os[OS_RELA_PLT].size = l->npltrels * 24;
     os[OS_DYNAMIC].size = count_dynamic_entries(l) * 16;
-    os[OS_GOT].size = l->ngot * 8;
+    if (!os[OS_GOT].nins) os[OS_GOT].size = l->ngot * 8;
     os[OS_GOT_PLT].size = l->nplt ? (3 + l->nplt) * 8 : 0;
     if (l->machine == EM_AARCH64)
         aarch64_dyn_prepare(l);
     else if (l->machine == EM_S390)
         s390x_dyn_prepare(l);
     else if (l->machine == EM_RISCV)
-        riscv_dyn_prepare(l);
+        riscv_dyn_prepare(l);    else if (l->machine == EM_PPC64)
+        ppc64_dyn_prepare(l);
     else
         os[OS_PLT].size = l->nplt ? (1 + l->nplt) * 16 : 0;
 }
@@ -244,7 +245,8 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n) {
     buf_zero(b, n * 24);
     uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE :
                         (l->machine == EM_S390) ? R_390_RELATIVE :
-                        (l->machine == EM_RISCV) ? R_RISCV_RELATIVE : R_X86_64_RELATIVE;
+                        (l->machine == EM_RISCV) ? R_RISCV_RELATIVE :
+                        (l->machine == EM_PPC64) ? R_PPC64_RELATIVE : R_X86_64_RELATIVE;
     uint32_t irel_type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
     for (size_t i = 0; i < n; i++) {
         DynReloc *d = &arr[i];
@@ -416,25 +418,32 @@ void dyn_finalize(Link *l) {
 fill_tables:
     /* .got and .got.plt */
     if (os[OS_GOT].size) {
-        os[OS_GOT].gen.p = xcalloc(1, os[OS_GOT].size);
-        os[OS_GOT].gen.len = os[OS_GOT].size;
-        os[OS_GOT].gen.cap = os[OS_GOT].size;
+        Buf gb = {0};
+        buf_zero(&gb, os[OS_GOT].size);
+        for (size_t i = 0; i < os[OS_GOT].nins; i++) {
+            InputSection *is = os[OS_GOT].ins[i];
+            if (is->type == SHT_NOBITS || !is->data || !is->copy_size) continue;
+            buf_put(&gb, is->out_off, is->data, is->copy_size);
+        }
         for (size_t si = 0; si < l->nsym_all; si++) {
             Symbol *s = l->sym_all[si];
             if (s->got_idx < 0) continue;
             if (s->state == 2) continue; /* loader fills GLOB_DAT */
             uint64_t v = s->final_addr;
             tls_got_value_symbol(l, s, &v);
-            buf_put(&os[OS_GOT].gen, (size_t)s->got_idx * 8, &v, 8);
+            buf_put(&gb, (size_t)s->got_idx * 8, &v, 8);
         }
         for (size_t i = 0; i < l->nlocal_got_refs; i++) {
             LocalGotRef *r = &l->local_got_refs[i];
             uint64_t v = local_sym_addr(r->f, r->symidx);
             tls_got_value_local(l, r->f, r->symidx, &v);
-            buf_put(&os[OS_GOT].gen, (size_t)r->slot * 8, &v, 8);
+            buf_put(&gb, (size_t)r->slot * 8, &v, 8);
         }
+        os[OS_GOT].gen = gb;
     }
-    if (l->machine == EM_AARCH64) {
+    if (l->machine == EM_PPC64) {
+        ppc64_finalize_plt(l);
+    } else if (l->machine == EM_AARCH64) {
         aarch64_finalize_plt(l);
     } else if (l->machine == EM_S390) {
         s390x_finalize_plt(l);
@@ -453,7 +462,7 @@ fill_tables:
         os[OS_GOT_PLT].gen = b;
     }
     if (l->machine != EM_AARCH64 && l->machine != EM_S390 &&
-        l->machine != EM_RISCV && os[OS_PLT].size) {
+        l->machine != EM_RISCV && l->machine != EM_PPC64 && os[OS_PLT].size) {
         Buf b = {0};
         buf_zero(&b, os[OS_PLT].size);
         uint64_t plt = os[OS_PLT].vaddr;

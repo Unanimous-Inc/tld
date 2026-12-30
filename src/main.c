@@ -811,8 +811,7 @@ int main(int argc, char **argv) {
             print_usage(stdout);
             return 0;
         } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
-            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux, s390x-linux, riscv64-linux)\n", TLD_VERSION);
-            return 0;
+            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux, s390x-linux, riscv64-linux, ppc64-linux)\n", TLD_VERSION);            return 0;
         } else if ((strcmp(a, "-h") == 0 || strcmp(a, "--soname") == 0 || strcmp(a, "-soname") == 0) && i + 1 < argc) {
             l->opt.soname = argv[++i];
         } else if (strncmp(a, "--soname=", 9) == 0) {
@@ -1045,8 +1044,16 @@ int main(int argc, char **argv) {
                        strcmp(m, "riscv32") == 0 || strcmp(m, "riscv32linux") == 0) {
                 die("32-bit RISC-V output is not supported yet");
             } else if (strcmp(m, "elf32briscv") == 0 || strcmp(m, "riscv32be") == 0) {
-                die("big-endian RISC-V output is not supported yet");
-            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
+                die("big-endian RISC-V output is not supported yet");            } else if (strcmp(m, "elf64ppc") == 0 || strcmp(m, "ppc64") == 0) {
+                l->machine = EM_PPC64;
+                l->be = 1;
+                l->be_set = 1;
+            } else if (strcmp(m, "elf64lppc") == 0 || strcmp(m, "ppc64le") == 0) {
+                l->machine = EM_PPC64;
+                l->be = 0;
+                l->be_set = 1;
+            } else if (strcmp(m, "elf32ppc") == 0) {
+                die("32-bit PowerPC (elf32ppc) target is not supported yet");            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
                 l->machine = EM_X86_64;
             } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
                 l->machine = EM_S390;
@@ -1069,8 +1076,16 @@ int main(int argc, char **argv) {
                        strcmp(m, "riscv32") == 0 || strcmp(m, "riscv32linux") == 0) {
                 die("32-bit RISC-V output is not supported yet");
             } else if (strcmp(m, "elf32briscv") == 0 || strcmp(m, "riscv32be") == 0) {
-                die("big-endian RISC-V output is not supported yet");
-            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
+                die("big-endian RISC-V output is not supported yet");            } else if (strcmp(m, "elf64ppc") == 0 || strcmp(m, "ppc64") == 0) {
+                l->machine = EM_PPC64;
+                l->be = 1;
+                l->be_set = 1;
+            } else if (strcmp(m, "elf64lppc") == 0 || strcmp(m, "ppc64le") == 0) {
+                l->machine = EM_PPC64;
+                l->be = 0;
+                l->be_set = 1;
+            } else if (strcmp(m, "elf32ppc") == 0) {
+                die("32-bit PowerPC (elf32ppc) target is not supported yet");            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
                 l->machine = EM_X86_64;
             } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
                 l->machine = EM_S390;
@@ -1253,11 +1268,15 @@ int main(int argc, char **argv) {
             else if (f->ehdr->e_machine != machine)
                 die("%s: ELF machine %u does not match target %u",
                     f->path, f->ehdr->e_machine, machine);
+            if (f->ehdr->e_machine == EM_PPC64) {
+                if (l->be_set && f->be != l->be)
+                    die("%s: ELF endianness does not match the target", f->path);
+                if (!l->be_set) { l->be = f->be; l->be_set = 1; }
+            }
         }
         if (!machine) machine = EM_X86_64;
         if (machine != EM_X86_64 && machine != EM_AARCH64 &&
-            machine != EM_S390 && machine != EM_RISCV)
-            die("unsupported ELF machine %d", machine);
+            machine != EM_S390 && machine != EM_RISCV && machine != EM_PPC64)            die("unsupported ELF machine %d", machine);
         l->machine = machine;
     }
     prof_mark("parse");
@@ -1306,6 +1325,8 @@ int main(int argc, char **argv) {
     if (l->script) script_prepare_symbols(l, l->script);
     sym_finalize(l);
     if (l->opt.relocatable) {
+        if (l->machine == EM_PPC64)
+            die("relocatable (-r) output is not supported for PowerPC64");
         for (size_t i = 0; i < l->nrequire_defined; i++) {
             Symbol *s = sym_find(l->require_defined[i]);
             if (!s || s->state != 1)

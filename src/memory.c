@@ -122,7 +122,7 @@ void link_build_image(Link *l) {
     eh.e_ident[EI_MAG2] = ELFMAG2;
     eh.e_ident[EI_MAG3] = ELFMAG3;
     eh.e_ident[EI_CLASS] = ELFCLASS64;
-    eh.e_ident[EI_DATA] = (l->machine == EM_S390) ? ELFDATA2MSB : ELFDATA2LSB;
+    eh.e_ident[EI_DATA] = (l->machine == EM_S390 || l->be) ? ELFDATA2MSB : ELFDATA2LSB;
     eh.e_ident[EI_VERSION] = EV_CURRENT;
     eh.e_ident[EI_OSABI] = ELFOSABI_GNU;
     eh.e_type = (uint16_t)l->output_type;
@@ -131,7 +131,7 @@ void link_build_image(Link *l) {
     eh.e_entry = l->entry_addr;
     eh.e_phoff = sizeof(Elf64_Ehdr);
     eh.e_shoff = l->shoff;
-    eh.e_flags = 0;
+    eh.e_flags = (l->machine == EM_PPC64) ? 2 : 0;
     eh.e_ehsize = sizeof(Elf64_Ehdr);
     eh.e_phentsize = sizeof(Elf64_Phdr);
     eh.e_phnum = (uint16_t)l->nphdr;
@@ -172,6 +172,7 @@ void link_build_image(Link *l) {
     }
     build_id_finalize(l);
     if (l->machine == EM_S390) s390x_bswap_image(l);
+    if (l->machine == EM_PPC64) ppc64_endian_fixup(l);
 }
 
 static void mem_add_ordered(Link *l, InputFile *f) {
@@ -202,9 +203,13 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
         if (!l->machine) l->machine = f->ehdr->e_machine;
         else if (f->ehdr->e_machine != (uint16_t)l->machine)
             die("%s: ELF machine %u does not match %d", f->path, f->ehdr->e_machine, l->machine);
+        if (f->ehdr->e_machine == EM_PPC64) {
+            if (l->be_set && f->be != l->be)
+                die("%s: ELF endianness does not match target", f->path);
+            if (!l->be_set) { l->be = f->be; l->be_set = 1; }
+        }
         if (l->machine != EM_X86_64 && l->machine != EM_AARCH64 &&
-            l->machine != EM_S390 && l->machine != EM_RISCV)
-            die("unsupported ELF machine %d", l->machine);
+            l->machine != EM_S390 && l->machine != EM_RISCV && l->machine != EM_PPC64)            die("unsupported ELF machine %d", l->machine);
         files[i] = f;
         total_syms += f->nsyms;
         total_globals += f->nglobal_entries;

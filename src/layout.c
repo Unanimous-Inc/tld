@@ -63,7 +63,7 @@ void outsec_init(Link *l) {
     int generated[] = { OS_INTERP, OS_NOTE_BUILDID, OS_HASH, OS_GNU_HASH, OS_DYNSYM, OS_DYNSTR,
                         OS_GNU_VERSION, OS_GNU_VERSION_D, OS_RELA_DYN,
                         OS_RELA_PLT, OS_PLT, OS_EH_FRAME_HDR, OS_DYNAMIC,
-                        OS_GOT, OS_GOT_PLT, OS_SYMTAB, OS_STRTAB, OS_SHSTRTAB };
+                        OS_GOT_PLT, OS_SYMTAB, OS_STRTAB, OS_SHSTRTAB };
     for (size_t i = 0; i < ARRAY_SIZE(generated); i++) os[generated[i]].is_input = 0;
 }
 
@@ -114,6 +114,7 @@ static void size_inputs(Link *l) {
             sort_init_fini(o);
         uint64_t off = 0;
         if (id == OS_BSS) off = l->bss_used;
+        else if (id == OS_GOT) off = l->ngot * 8;
         for (size_t i = 0; i < o->nins; i++) {
             InputSection *is = o->ins[i];
             uint64_t align = is->align ? is->align : 1;
@@ -181,7 +182,14 @@ void layout_sections(Link *l) {
     }
     if (l->script && script_layout(l, l->script)) return;
     OutSection *os = l->os;
-    if (l->ngot) { os[OS_GOT].size = l->ngot * 8; os[OS_GOT].present = 1; }
+    if (l->ngot || os[OS_GOT].nins) {
+        if (!os[OS_GOT].nins) os[OS_GOT].size = l->ngot * 8;
+        os[OS_GOT].present = 1;
+    }
+    if (l->machine == EM_PPC64) {
+        os[OS_GOT].present = 1;
+        if (os[OS_GOT].align < 8) os[OS_GOT].align = 8;
+    }
     finalize_present(l);
 
     if (l->opt.shared || l->opt.pie) l->output_type = ET_DYN;

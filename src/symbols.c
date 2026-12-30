@@ -448,7 +448,7 @@ static int is_linker_defined(const char *name) {
         "__init_array_start", "__init_array_end", "__fini_array_start",
         "__fini_array_end", "__preinit_array_start", "__preinit_array_end",
         "__rela_iplt_start", "__rela_iplt_end", "__dso_handle",
-        "__ehdr_start", "__data_start", "data_start",
+        "__ehdr_start", "__data_start", "data_start", ".TOC.",
         NULL
     };
     for (int i = 0; names[i]; i++)
@@ -693,13 +693,16 @@ void sym_finalize_addrs(Link *l) {
                     s->final_addr = l->os[OS_BSS].vaddr + s->common_off;
                     s->final_sec = OS_BSS;
                 } else if (s->plt_idx >= 0) {
-                    s->final_addr = (l->machine == EM_AARCH64)
-                        ? aarch64_plt_entry_addr(l, s->plt_idx)
-                        : (l->machine == EM_S390)
-                        ? s390x_plt_entry_addr(l, s->plt_idx)
-                        : (l->machine == EM_RISCV)
-                        ? riscv_plt_entry_addr(l, s->plt_idx)
-                        : l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
+                    if (l->machine == EM_AARCH64)
+                        s->final_addr = aarch64_plt_entry_addr(l, s->plt_idx);
+                    else if (l->machine == EM_S390)
+                        s->final_addr = s390x_plt_entry_addr(l, s->plt_idx);
+                    else if (l->machine == EM_RISCV)
+                        s->final_addr = riscv_plt_entry_addr(l, s->plt_idx);
+                    else if (l->machine == EM_PPC64)
+                        s->final_addr = ppc64_plt_entry_addr(l, s->plt_idx);
+                    else
+                        s->final_addr = l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
                     s->final_sec = OS_PLT;
                 } else {
                     s->final_addr = 0;
@@ -747,9 +750,10 @@ void sym_finalize_addrs(Link *l) {
                 uint64_t gotbase = l->os[OS_GOT_PLT].present ? l->os[OS_GOT_PLT].vaddr
                                                                : l->os[OS_GOT].vaddr;
                 if ((l->machine == EM_AARCH64 || l->machine == EM_S390 ||
-                     l->machine == EM_RISCV) && l->os[OS_GOT].present)
+                     l->machine == EM_RISCV || l->machine == EM_PPC64) && l->os[OS_GOT].present)
                     gotbase = l->os[OS_GOT].vaddr;
                 if (strcmp(s->name, "_GLOBAL_OFFSET_TABLE_") == 0) s->final_addr = gotbase;
+                else if (strcmp(s->name, ".TOC.") == 0) s->final_addr = l->os[OS_GOT].vaddr;
                 else if (strcmp(s->name, "_DYNAMIC") == 0) s->final_addr = l->os[OS_DYNAMIC].vaddr;
                 else if (strcmp(s->name, "__bss_start") == 0 || strcmp(s->name, "_edata") == 0 ||
                          strcmp(s->name, "edata") == 0 || strcmp(s->name, "data_start") == 0 ||
