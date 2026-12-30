@@ -777,5 +777,22 @@ check output_truncate "$("$OUT/hello_trunc")" "hello from tld"
 [[ "$(stat -c %s "$OUT/hello_trunc")" -lt 200000 ]]
 check output_truncate_size 0 $?
 
+
+# 41. --execute-only: the executable LOAD segment is PF_X without PF_R
+"$TLD" -pie --execute-only --dynamic-linker "$DL" -o "$OUT/xo" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check execute_only_runs "$("$OUT/xo")" "hello from tld"
+readelf -lW "$OUT/xo" > "$OUT/check.out"
+xo_exec_flags=$(awk '$1 == "LOAD" && $0 ~ / E / { print $(NF-1) }' "$OUT/check.out")
+check execute_only_segment "$xo_exec_flags" "E"
+if awk '$1 == "LOAD" && $(NF-1) == "E" && $0 ~ /R/ { found = 1 } END { exit !found }' "$OUT/check.out"; then
+    check execute_only_no_read 0 1
+else
+    check execute_only_no_read 0 0
+fi
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/xo_plain" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+readelf -lW "$OUT/xo_plain" > "$OUT/check.out"
+xo_plain_flags=$(awk '$1 == "LOAD" && $0 ~ / E / { print $(NF-1) }' "$OUT/check.out")
+check execute_only_default_readable "$xo_plain_flags" "R E"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

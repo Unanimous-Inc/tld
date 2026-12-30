@@ -1368,6 +1368,7 @@ int script_layout(Link *l, Script *s) {
         l->seg_filesz[0] = fmax - l->base_addr;
         l->seg_memsz[0] = (max_mem[0] > fmax ? max_mem[0] : fmax) - l->base_addr;
         l->seg_flags[0] = PF_R | (has_exec ? PF_X : 0);
+        if (has_exec && l->opt.execute_only) l->seg_flags[0] = PF_X;
     }
     l->seg_vaddr[1] = l->base_addr;
     l->seg_off[1] = l->seg_filesz[1] = l->seg_memsz[1] = 0;

@@ -540,6 +540,7 @@ static void print_usage(FILE *out) {
         "  --icf=<all|safe|none>         Fold identical sections\n"
         "  --ignore-data-address-equality  Allow folding data sections\n"
         "  --version-script FILE         Control symbol versioning\n"
+        "  --execute-only                Mark the text segment execute-only\n"
         "  -T FILE, --script FILE, --default-script FILE\n"
         "  --version, -V                 Print version\n");
 }
@@ -815,6 +816,8 @@ int main(int argc, char **argv) {
             const char *v = a + 13;
             l->opt.hash_gnu = (strcmp(v, "gnu") == 0 || strcmp(v, "both") == 0);
             l->opt.hash_sysv = (strcmp(v, "sysv") == 0 || strcmp(v, "both") == 0);
+        } else if (strcmp(a, "--execute-only") == 0) {
+            l->opt.execute_only = 1;
         } else if (strcmp(a, "--eh-frame-hdr") == 0 || strcmp(a, "--as-needed") == 0 ||
                    strcmp(a, "--no-as-needed") == 0 || strcmp(a, "-Bstatic") == 0 ||
                    strcmp(a, "-Bdynamic") == 0 ||

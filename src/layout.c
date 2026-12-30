@@ -211,6 +211,7 @@ void layout_sections(Link *l) {
           OS_DYNAMIC, OS_GOT, OS_GOT_PLT, OS_DATA, OS_BSS, OS_TDATA, OS_TBSS, -1 }
     };
     static const uint64_t seg_flags[3] = { PF_R, PF_R | PF_X, PF_R | PF_W };
+    uint64_t text_seg_flags = l->opt.execute_only ? PF_X : seg_flags[1];
 
     uint64_t hdr_end = ALIGN_UP(l->ehdr_size + (uint64_t)l->nphdr * l->phdr_size, 8);
 
@@ -219,7 +220,7 @@ void layout_sections(Link *l) {
         if (s > 0) off = ALIGN_UP(off, PAGE_SIZE);
         l->seg_off[s] = off;
         l->seg_vaddr[s] = l->base_addr + off;
-        l->seg_flags[s] = seg_flags[s];
+        l->seg_flags[s] = (s == 1) ? text_seg_flags : seg_flags[s];
         if (s == 0) off = hdr_end;
         uint64_t file_end = off;
         uint64_t mem_end = off;

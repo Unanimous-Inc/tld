@@ -165,7 +165,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [ ] | |
 | `--warn-textrel`, `--warn-shared-textrel` | [ ] | |
 | `--dc`, `--dp`, `-O NUMBER`, `-Q`, `-Y`, `-z common-page-size=`, `-z muldefs` (aliases) | ignored/not parsed | compatibility aliases to cover |
-| `--execute-only` | [ ] | |
+| `--execute-only` | [x] | executable LOAD segment is PF_X without PF_R |
 
 ## Verification plan
 
