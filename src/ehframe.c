@@ -50,7 +50,7 @@ static int enc_size(uint8_t enc) {
 }
 
 static int skip_encoded(const uint8_t *b, size_t end, size_t *pos, uint8_t enc) {
-    if ((enc & 0x0f) == 0xff) return 0;
+    if (enc == 0xff) return 0;
     switch (enc & 0x0f) {
     case 0x01: read_uleb(b, end, pos); return 0;
     case 0x09: read_sleb(b, end, pos); return 0;
@@ -65,7 +65,7 @@ static int skip_encoded(const uint8_t *b, size_t end, size_t *pos, uint8_t enc) 
 
 static int read_encoded(const uint8_t *b, size_t end, size_t *pos, uint8_t enc,
                         uint64_t field_vaddr, int64_t *out) {
-    if ((enc & 0x0f) == 0xff) return -1;
+    if (enc == 0xff) return -1;
     size_t s = *pos;
     int64_t v = 0;
     switch (enc & 0x0f) {
