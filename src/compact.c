@@ -71,10 +71,7 @@ static void compact_pool(Link *l, const char *secname, DbgSecs *ds) {
     Buf pool = { 0 };
     buf_append_u8(&pool, 0); /* offset 0 is always the empty string */
     StrTable tab = { 0 };
-    map[0] = 0;
     size_t off = 0;
-    size_t empty_off = 0;
-    (void)empty_off;
     while (off < oldlen) {
         const char *s = (const char *)old + off;
         size_t n = strnlen(s, oldlen - off);
