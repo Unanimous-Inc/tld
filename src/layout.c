@@ -700,9 +700,10 @@ void extra_sections_prepare(Link *l) {
                 is->outsec = -1;
                 continue;
             }
-            int found = outsec_hash_find(&hash, l, is->name, is->type, is->flags);
+            uint64_t key_flags = is->flags & ~(uint64_t)SHF_GROUP;
+            int found = outsec_hash_find(&hash, l, is->name, is->type, key_flags);
             if (found < 0) {
-                found = outsec_add(l, is->name, is->type, is->flags,
+                found = outsec_add(l, is->name, is->type, key_flags,
                                    is->align, is->entsize);
                 outsec_hash_insert(&hash, l, found);
             } else {
