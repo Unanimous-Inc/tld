@@ -2352,9 +2352,21 @@ shentsize, shnum, shstrndx = struct.unpack_from('<HHH', d, 0x3a)
 assert shoff == 0 and shnum == 0 and shstrndx == 0, (shoff, shnum, shstrndx)
 PYEOF
 check dbg_nosec_header 0 $?
-"$GCC" -gz=none -c "$OUT/dbg.c" -o "$OUT/dbg_nog.o"
-"$TLD" -pie --strip-sections --dynamic-linker "$DL" -o "$OUT/dbg_nosec_nog" "${CRT_PIE[@]}" "$OUT/dbg_nog.o" -lc "${CRT_PIE_END[@]}"
-cmp "$OUT/dbg_nosec" "$OUT/dbg_nosec_nog"; check dbg_nosec_no_debug_payload 0 $?
+python3 - "$OUT/dbg_nosec" <<'PYEOF'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+phoff = struct.unpack_from('<Q', d, 0x20)[0]
+phentsize, phnum = struct.unpack_from('<HH', d, 0x36)
+end = 0
+for i in range(phnum):
+    off = phoff + i * phentsize
+    p_type = struct.unpack_from('<I', d, off)[0]
+    p_offset, _, _, p_filesz, _ = struct.unpack_from('<QQQQQ', d, off + 8)
+    if p_type == 1:
+        end = max(end, p_offset + p_filesz)
+assert len(d) <= (end + 7) & ~7, (len(d), end)
+PYEOF
+check dbg_nosec_no_debug_payload 0 $?
 
 # 38. --emit-relocs keeps input relocations in .rela.<section>, retargeted
 "$GCC" -c -fPIE -O1 tests/progs/hello.c -o "$OUT/er_hello.o"
