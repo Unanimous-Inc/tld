@@ -456,6 +456,39 @@ static int is_linker_defined(const char *name) {
     return 0;
 }
 
+static int is_c_identifier_name(const char *s) {
+    if (!s || !*s) return 0;
+    if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || *s == '_')) return 0;
+    for (s++; *s; s++)
+        if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
+              (*s >= '0' && *s <= '9') || *s == '_')) return 0;
+    return 1;
+}
+
+static int input_has_section(Link *l, const char *name) {
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs) continue;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (is->discarded || is->folded || is->outsec < 0) continue;
+            if (strcmp(is->name, name) == 0) return 1;
+        }
+    }
+    return 0;
+}
+
+static int bsymbolic_protected(Link *l, Symbol *s) {
+    int is_func = s->type == STT_FUNC || s->type == STT_GNU_IFUNC;
+    switch (l->opt.symbolic_kind) {
+    case 1: return 1;
+    case 2: return is_func;
+    case 3: return s->binding != STB_WEAK;
+    case 4: return s->binding != STB_WEAK && is_func;
+    default: return 0;
+    }
+}
+
 static void common_alloc(Link *l) {
     for (size_t ai = 0; ai < l->nsym_all; ai++) {
         Symbol *s = l->sym_all[ai];
@@ -515,6 +548,22 @@ void sym_finalize(Link *l) {
             s->state = 5;
             continue;
         }
+        if (strncmp(s->name, "__start_", 8) == 0 &&
+            is_c_identifier_name(s->name + 8) && input_has_section(l, s->name + 8)) {
+            s->state = 5;
+            s->start_stop = 1;
+            s->ss_name = s->name + 8;
+            s->visibility = l->opt.start_stop_protected ? STV_PROTECTED : STV_HIDDEN;
+            continue;
+        }
+        if (strncmp(s->name, "__stop_", 7) == 0 &&
+            is_c_identifier_name(s->name + 7) && input_has_section(l, s->name + 7)) {
+            s->state = 5;
+            s->start_stop = 2;
+            s->ss_name = s->name + 7;
+            s->visibility = l->opt.start_stop_protected ? STV_PROTECTED : STV_HIDDEN;
+            continue;
+        }
         DsoHit hit;
         if (dso_lookup(l, s->name, strlen(s->name), &hit)) {
             InputFile *dso = hit.dso;
@@ -538,18 +587,23 @@ void sym_finalize(Link *l) {
     if (l->opt.shared) {
         for (size_t ai = 0; ai < nall; ai++) {
             Symbol *s = all[ai];
-            if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
+            if ((s->state == 1 || (s->state == 5 && s->start_stop)) &&
+                s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
                 !s->ver_local &&
                 (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
                 sym_ensure_dynsym(l, s);
                 s->is_exported = 1;
+                if (s->state == 1 && l->machine == EM_X86_64 &&
+                    !bsymbolic_protected(l, s))
+                    s->preemptible = 1;
             }
         }
     }
     if (l->opt.export_dynamic) {
         for (size_t ai = 0; ai < nall; ai++) {
             Symbol *s = all[ai];
-            if (s->state == 1 && s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
+            if ((s->state == 1 || (s->state == 5 && s->start_stop)) &&
+                s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
                 !s->ver_local &&
                 (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
                 sym_ensure_dynsym(l, s);
@@ -630,6 +684,39 @@ void sym_finalize_addrs(Link *l) {
                 s->final_sec = -1;
                 break;
             case 5: {
+                if (s->start_stop && s->ss_name) {
+                    uint64_t lo = UINT64_MAX, hi = 0;
+                    int found = 0;
+                    for (size_t oi = 0; oi < l->nordered; oi++) {
+                        InputFile *f = l->ordered[oi];
+                        if (!f->is_obj || !f->isecs) continue;
+                        for (int i = 0; i < f->nisec; i++) {
+                            InputSection *is = &f->isecs[i];
+                            if (is->discarded || is->outsec < 0) continue;
+                            if (strcmp(is->name, s->ss_name) != 0) continue;
+                            OutSection *o = &l->os[is->outsec];
+                            uint64_t a = o->vaddr + is->out_off;
+                            if (a < lo) lo = a;
+                            if (a + is->size > hi) hi = a + is->size;
+                            found = 1;
+                        }
+                    }
+                    s->final_addr = found ? (s->start_stop == 1 ? lo : hi) : 0;
+                    s->final_sec = -1;
+                    for (size_t oi = 0; oi < l->nordered && found; oi++) {
+                        InputFile *f = l->ordered[oi];
+                        if (!f->is_obj || !f->isecs) continue;
+                        for (int i = 0; i < f->nisec; i++) {
+                            InputSection *is = &f->isecs[i];
+                            if (is->discarded || is->outsec < 0) continue;
+                            if (strcmp(is->name, s->ss_name) == 0) {
+                                s->final_sec = is->outsec;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
                 uint64_t gotbase = l->os[OS_GOT_PLT].present ? l->os[OS_GOT_PLT].vaddr
                                                                : l->os[OS_GOT].vaddr;
                 if ((l->machine == EM_AARCH64 || l->machine == EM_S390) &&

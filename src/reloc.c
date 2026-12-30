@@ -97,6 +97,9 @@ static void mark_copy_symbol(Link *l, Symbol *s, uint64_t off) {
 
 static void ensure_copy_reloc(Link *l, Symbol *gs) {
     if (gs->is_copy) return;
+    if (l->opt.nocopyreloc)
+        die("-z nocopyreloc: cannot create a copy relocation for symbol '%s'; recompile with -fPIC",
+            gs->name);
     for (size_t si = 0; si < l->nsym_all; si++) {
         Symbol *s = l->sym_all[si];
         if (s->is_copy && s->dso == gs->dso && s->dso_value == gs->dso_value) {
@@ -226,7 +229,7 @@ static void prescan_task(void *arg, size_t idx) {
                     if (gs->got_idx < 0) {
                         int got = (int)l->ngot++;
                         gs->got_idx = got;
-                        if (gs->state == 2) {
+                        if (gs->state == 2 || (gs->state == 1 && gs->preemptible)) {
                             sym_ensure_dynsym(l, gs);
                             DynReloc *d = add_dynrel(l, 0);
                             memset(d, 0, sizeof(*d));
@@ -234,7 +237,8 @@ static void prescan_task(void *arg, size_t idx) {
                             d->sym = gs;
                             d->got_kind = 1;
                             d->got_off = 8 * (uint64_t)got;
-                        } else if ((gs->state == 1 || gs->state == 3) && dynamic) {
+                        } else if ((gs->state == 1 || gs->state == 3 ||
+                                    (gs->state == 5 && gs->start_stop)) && dynamic) {
                             DynReloc *d = add_dynrel(l, 0);
                             memset(d, 0, sizeof(*d));
                             d->type = R_X86_64_RELATIVE;
@@ -250,13 +254,13 @@ static void prescan_task(void *arg, size_t idx) {
         }
         switch (type) {
         case R_X86_64_PLT32:
-            if (!sr.is_local && sr.gs->state == 2 &&
+            if (!sr.is_local && (sr.gs->state == 2 || (sr.gs->state == 1 && sr.gs->preemptible)) &&
                 !__atomic_load_n(&sr.gs->is_copy, __ATOMIC_ACQUIRE)) {
                 need_plt_parallel(l, sr.gs);
             }
             break;
         case R_X86_64_PC32:
-            if (!sr.is_local && sr.gs->state == 2 &&
+            if (!sr.is_local && (sr.gs->state == 2 || (sr.gs->state == 1 && sr.gs->preemptible)) &&
                 !__atomic_load_n(&sr.gs->is_copy, __ATOMIC_ACQUIRE)) {
                 if (sr.gs->type == STT_FUNC || sr.gs->type == STT_NOTYPE) {
                     need_plt_parallel(l, sr.gs);
@@ -284,7 +288,7 @@ static void prescan_task(void *arg, size_t idx) {
                     }
                 } else {
                     Symbol *gs = sr.gs;
-                    if (gs->state == 2) {
+                    if (gs->state == 2 || (gs->state == 1 && gs->preemptible)) {
                         pthread_mutex_lock(&prescan_mu);
                         sym_ensure_dynsym(l, gs);
                         pthread_mutex_unlock(&prescan_mu);
@@ -296,7 +300,8 @@ static void prescan_task(void *arg, size_t idx) {
                         d.off = r->r_offset;
                         d.addend = (uint64_t)r->r_addend;
                         local_dyn_add(&ld, &d);
-                    } else if (gs->state == 1 || gs->state == 3) {
+                    } else if (gs->state == 1 || gs->state == 3 ||
+                               (gs->state == 5 && gs->start_stop)) {
                         DynReloc d;
                         memset(&d, 0, sizeof(d));
                         d.type = R_X86_64_RELATIVE;
@@ -433,6 +438,9 @@ static void reloc_apply_task(void *arg, size_t idx) {
         } else {
             Symbol *gs = sr.gs;
             S = gs->final_addr;
+            if ((type == R_X86_64_PLT32 || type == R_X86_64_PC32) &&
+                gs->state == 1 && gs->plt_idx >= 0)
+                S = l->os[OS_PLT].vaddr + 16 * (uint64_t)(gs->plt_idx + 1);
         }
 
         if (is_got_reloc(type)) {

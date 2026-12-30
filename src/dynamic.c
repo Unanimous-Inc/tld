@@ -32,18 +32,26 @@ static size_t count_dynamic_entries(Link *l) {
     size_t n = 0;
     n += l->nneeded;
     if (l->opt.soname) n += 1;
+    if (l->opt.rpath && *l->opt.rpath) n += 1;
+    n += l->opt.nfilters;
+    n += l->opt.nauxiliaries;
+    if (l->opt.audit && *l->opt.audit) n += 1;
+    if (l->opt.depaudit && *l->opt.depaudit) n += 1;
+    if (l->opt.init_sym) n += 1;
+    if (l->opt.fini_sym) n += 1;
     if (l->opt.hash_sysv) n += 1; /* HASH */
     if (l->opt.hash_gnu) n += 1; /* GNU_HASH */
     n += 4; /* STRTAB, SYMTAB, STRSZ, SYMENT */
     if (l->ndynrels) n += 3; /* RELA, RELASZ, RELAENT */
     if (l->npltrels) n += 4; /* PLTGOT, PLTRELSZ, PLTREL, JMPREL */
-    if (l->os[OS_INIT].present) n += 1;
-    if (l->os[OS_FINI].present) n += 1;
+    if (l->os[OS_INIT].present && !l->opt.init_sym) n += 1;
+    if (l->os[OS_FINI].present && !l->opt.fini_sym) n += 1;
     if (l->os[OS_INIT_ARRAY].present) n += 2;
     if (l->os[OS_FINI_ARRAY].present) n += 2;
     if (l->os[OS_PREINIT_ARRAY].present) n += 2;
-    if (l->opt.pie || l->opt.shared) n += 1; /* FLAGS_1 */
-    if (l->opt.now) n += 1; /* FLAGS */
+    if ((l->opt.pie && !l->opt.shared) || l->opt.flags1_extra || l->opt.now ||
+        l->opt.z_origin || l->opt.z_nodefaultlib) n += 1; /* FLAGS_1 */
+    if (l->opt.now || l->opt.z_origin) n += 1; /* FLAGS */
     if (l->verdef_count) n += 3; /* VERSYM, VERDEF, VERDEFNUM */
     n += 1; /* NULL */
     return n;
@@ -107,6 +115,7 @@ static void gnu_hash_build(Link *l) {
 
 void dyn_prepare(Link *l) {
     OutSection *os = l->os;
+    if (l->opt.rodynamic) os[OS_DYNAMIC].flags &= ~(uint64_t)SHF_WRITE;
     size_t n = l->ndynsyms;
     l->needed_off = thread_alloc((l->nneeded ? l->nneeded : 1) * sizeof(uint64_t));
 
@@ -126,6 +135,37 @@ void dyn_prepare(Link *l) {
     for (size_t i = 0; i < l->nneeded; i++) {
         l->needed_off[i] = str.len;
         buf_append_str(&str, l->needed[i]);
+        buf_append_u8(&str, 0);
+    }
+    if (l->opt.rpath && *l->opt.rpath) {
+        l->rpath_off = (uint32_t)str.len;
+        buf_append_str(&str, l->opt.rpath);
+        buf_append_u8(&str, 0);
+    }
+    if (l->opt.nfilters) {
+        l->filter_offs = thread_alloc(l->opt.nfilters * sizeof(uint32_t));
+        for (size_t i = 0; i < l->opt.nfilters; i++) {
+            l->filter_offs[i] = (uint32_t)str.len;
+            buf_append_str(&str, l->opt.filters[i]);
+            buf_append_u8(&str, 0);
+        }
+    }
+    if (l->opt.nauxiliaries) {
+        l->aux_offs = thread_alloc(l->opt.nauxiliaries * sizeof(uint32_t));
+        for (size_t i = 0; i < l->opt.nauxiliaries; i++) {
+            l->aux_offs[i] = (uint32_t)str.len;
+            buf_append_str(&str, l->opt.auxiliaries[i]);
+            buf_append_u8(&str, 0);
+        }
+    }
+    if (l->opt.audit && *l->opt.audit) {
+        l->audit_off = (uint32_t)str.len;
+        buf_append_str(&str, l->opt.audit);
+        buf_append_u8(&str, 0);
+    }
+    if (l->opt.depaudit && *l->opt.depaudit) {
+        l->depaudit_off = (uint32_t)str.len;
+        buf_append_str(&str, l->opt.depaudit);
         buf_append_u8(&str, 0);
     }
     for (size_t i = 0; i < l->ndynsyms; i++) {
@@ -284,6 +324,14 @@ void dyn_finalize(Link *l) {
     if (l->opt.soname) dyn_emit(&dyn, DT_SONAME, l->soname_off);
     for (size_t i = 0; i < l->nneeded; i++)
         dyn_emit(&dyn, DT_NEEDED, l->needed_off[i]);
+    if (l->opt.rpath && *l->opt.rpath)
+        dyn_emit(&dyn, l->opt.enable_new_dtags ? DT_RUNPATH : DT_RPATH, l->rpath_off);
+    for (size_t i = 0; i < l->opt.nauxiliaries; i++)
+        dyn_emit(&dyn, DT_AUXILIARY, l->aux_offs[i]);
+    if (l->opt.audit && *l->opt.audit) dyn_emit(&dyn, DT_AUDIT, l->audit_off);
+    if (l->opt.depaudit && *l->opt.depaudit) dyn_emit(&dyn, DT_DEPAUDIT, l->depaudit_off);
+    for (size_t i = 0; i < l->opt.nfilters; i++)
+        dyn_emit(&dyn, DT_FILTER, l->filter_offs[i]);
     if (l->opt.hash_sysv) dyn_emit(&dyn, DT_HASH, os[OS_HASH].vaddr);
     if (l->opt.hash_gnu) dyn_emit(&dyn, DT_GNU_HASH, os[OS_GNU_HASH].vaddr);
     dyn_emit(&dyn, DT_STRTAB, os[OS_DYNSTR].vaddr);
@@ -301,8 +349,22 @@ void dyn_finalize(Link *l) {
         dyn_emit(&dyn, DT_PLTREL, DT_RELA);
         dyn_emit(&dyn, DT_JMPREL, os[OS_RELA_PLT].vaddr);
     }
-    if (os[OS_INIT].present) dyn_emit(&dyn, DT_INIT, os[OS_INIT].vaddr);
-    if (os[OS_FINI].present) dyn_emit(&dyn, DT_FINI, os[OS_FINI].vaddr);
+    if (l->opt.init_sym) {
+        Symbol *s = sym_find(l->opt.init_sym);
+        if (!s || s->state != 1)
+            die("--init symbol '%s' is not defined", l->opt.init_sym);
+        dyn_emit(&dyn, DT_INIT, s->final_addr);
+    } else if (os[OS_INIT].present) {
+        dyn_emit(&dyn, DT_INIT, os[OS_INIT].vaddr);
+    }
+    if (l->opt.fini_sym) {
+        Symbol *s = sym_find(l->opt.fini_sym);
+        if (!s || s->state != 1)
+            die("--fini symbol '%s' is not defined", l->opt.fini_sym);
+        dyn_emit(&dyn, DT_FINI, s->final_addr);
+    } else if (os[OS_FINI].present) {
+        dyn_emit(&dyn, DT_FINI, os[OS_FINI].vaddr);
+    }
     if (os[OS_INIT_ARRAY].present) {
         dyn_emit(&dyn, DT_INIT_ARRAY, os[OS_INIT_ARRAY].vaddr);
         dyn_emit(&dyn, DT_INIT_ARRAYSZ, os[OS_INIT_ARRAY].size);
@@ -320,13 +382,17 @@ void dyn_finalize(Link *l) {
         dyn_emit(&dyn, DT_VERDEF, os[OS_GNU_VERSION_D].vaddr);
         dyn_emit(&dyn, DT_VERDEFNUM, (uint64_t)l->verdef_count);
     }
-    if (l->opt.now)
-        dyn_emit(&dyn, DT_FLAGS, DF_BIND_NOW);
-    if (l->opt.pie || l->opt.shared) {
+    {
+        uint32_t fl = 0;
         uint64_t f1 = 0;
-        if (l->opt.now) f1 |= DF_1_NOW;
-        if (l->output_type == ET_DYN && !l->opt.shared) f1 |= DF_1_PIE;
-        dyn_emit(&dyn, DT_FLAGS_1, f1);
+        if (l->opt.now) { fl |= DF_BIND_NOW; f1 |= DF_1_NOW; }
+        if (l->opt.z_origin) { fl |= DF_ORIGIN; f1 |= DF_1_ORIGIN; }
+        f1 |= l->opt.flags1_extra;
+        if (l->opt.z_nodefaultlib) f1 |= 0x00000800u;
+        if (l->output_type == ET_DYN && !l->opt.shared && (l->opt.pie || l->opt.shared))
+            f1 |= DF_1_PIE;
+        if (fl) dyn_emit(&dyn, DT_FLAGS, fl);
+        if (f1) dyn_emit(&dyn, DT_FLAGS_1, f1);
     }
     dyn_emit(&dyn, DT_NULL, 0);
     if (dyn.len != os[OS_DYNAMIC].size)
@@ -406,4 +472,42 @@ fill_tables:
 
     /* .interp */
     if (!l->has_dynamic) return;
+}
+
+
+void dyn_apply_relocs(Link *l) {
+    if (!l->outbuf) return;
+    uint64_t file_limit = l->seg_off[2] + l->seg_filesz[2];
+    for (size_t i = 0; i < l->ndynrels; i++) {
+        DynReloc *d = &l->dynrels[i];
+        if (!d->isec) continue;
+        uint64_t target = dynrel_target(l, d);
+        if (target < l->base_addr) continue;
+        uint64_t off = target - l->base_addr;
+        if (off + 8 > l->outbuf_size || off + 8 > file_limit) continue;
+        if (!l->opt.apply_dynamic_relocs) {
+            uint64_t zero = 0;
+            memcpy(l->outbuf + off, &zero, 8);
+            continue;
+        }
+        uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
+        uint64_t val = 0;
+        if (d->type == rel_type) {
+            uint64_t S = 0;
+            if (d->sym) S = d->sym->final_addr;
+            if (d->is_local && d->local_isec) {
+                OutSection *o = &l->os[d->local_isec->outsec];
+                S = o->vaddr + d->local_isec->out_off + d->local_value;
+            }
+            if (!d->sym && !d->is_local && d->got_kind == 2 && d->got_off == 0)
+                S = l->os[OS_DYNAMIC].vaddr;
+            val = S + d->addend;
+        } else if (d->type == R_X86_64_64 ||
+                   (l->machine == EM_AARCH64 && d->type == R_AARCH64_ABS64)) {
+            val = (d->sym ? d->sym->final_addr : 0) + d->addend;
+        } else {
+            val = d->addend;
+        }
+        memcpy(l->outbuf + off, &val, 8);
+    }
 }

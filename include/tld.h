@@ -102,6 +102,26 @@ typedef struct {
     int verbose;
     const char *lto_plugin;
     const char *version_script;
+    const char *init_sym;
+    const char *fini_sym;
+    char **filters;
+    size_t nfilters;
+    char **auxiliaries;
+    size_t nauxiliaries;
+    char *audit;
+    char *depaudit;
+    char *rpath;
+    int enable_new_dtags;
+    int nocopyreloc;
+    int rodynamic;
+    int start_stop_protected;
+    int rewrite_endbr;
+    int symbolic_kind;    /* 0=none 1=all 2=functions 3=non-weak 4=non-weak-functions */
+    int apply_dynamic_relocs;
+    int execute_only;
+    unsigned flags1_extra;
+    int z_nodefaultlib;
+    int z_origin;
     int undefined_version;
     int machine;      /* ELF e_machine target (0 = detect from inputs) */
     char **libdirs;
@@ -267,6 +287,9 @@ struct Symbol {
     int ver_local;        /* excluded by version script local pattern */
     uint64_t final_addr;
     int final_sec;        /* output section id */
+    int preemptible;      /* shared-lib export that can be interposed */
+    int start_stop;       /* 0=none 1=__start_ 2=__stop_ */
+    const char *ss_name;
     int undefined_refs;
     Symbol *next;
 };
@@ -392,6 +415,11 @@ typedef struct Link {
     char **export_patterns;
     size_t nexport_patterns;
     uint32_t soname_off;
+    uint32_t rpath_off;
+    uint32_t audit_off;
+    uint32_t depaudit_off;
+    uint32_t *filter_offs;
+    uint32_t *aux_offs;
     char **require_defined;
     size_t nrequire_defined;
     char **undefined_syms;
@@ -492,6 +520,8 @@ void build_id_finalize(Link *l);
 void symtab_finalize(Link *l);
 void dyn_finalize(Link *l);
 void dyn_emit_sizes(Link *l);
+void dyn_apply_relocs(Link *l);
+void rewrite_endbr(Link *l);
 
 /* gc.c */
 void gc_sections(Link *l);

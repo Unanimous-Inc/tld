@@ -137,23 +137,23 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | [ ] | accepted, section not generated |
 | `--hash-style [sysv,gnu,both,none]` | [x] | |
 | `--version-script FILE`, `--undefined-version`, `--no-undefined-version` | [x] | version script parsing, global/local patterns |
-| `--dynamic-linker FILE`/`-I FILE`, `--no-dynamic-linker` | [x]/[ ] | parsed |
+| `--dynamic-linker FILE`/`-I FILE`, `--no-dynamic-linker` | [x]/[x] | PT_INTERP from either spelling; `--no-dynamic-linker` omits PT_INTERP |
 | `-e SYMBOL`/`--entry SYMBOL` | [x] | |
-| `--init SYMBOL`, `--fini SYMBOL` | [ ] | |
+| `--init SYMBOL`, `--fini SYMBOL` | [x] | DT_INIT and DT_FINI point at the named symbols |
 | `-h LIBNAME`/`--soname LIBNAME` | [x] | |
-| `-F LIBNAME`/`--filter`, `-f SHLIB`/`--auxiliary`, `-P AUDITLIB`/`--depaudit`, `--audit LIBNAME` | [ ] | |
-| `--rpath DIR`, `--rpath-link DIR`, `--enable-new-dtags`, `--disable-new-dtags`, `-z nodefaultlib`, `-z nodefaultlib` | [ ] | |
+| `-F LIBNAME`/`--filter`, `-f SHLIB`/`--auxiliary`, `-P AUDITLIB`/`--depaudit`, `--audit LIBNAME` | [x] | DT_FILTER, DT_AUXILIARY, DT_DEPAUDIT and DT_AUDIT emitted |
+| `--rpath DIR`, `--rpath-link DIR`, `--enable-new-dtags`, `--disable-new-dtags`, `-z nodefaultlib`, `-z nodefaultlib` | [x] | DT_RUNPATH by default, DT_RPATH with `--disable-new-dtags`; `--rpath-link` accepted; `-z nodefaultlib` sets DF_1_NODEFLIB |
 | `-z now`, `-z lazy` | [x] | |
-| `-z relro`, `-z norelro`, `-z rodynamic` | [x]/[ ] | relro/norelro supported |
-| `-z global`, `-z initfirst`, `-z interpose`, `-z nodelete`, `-z nodlopen`, `-z nodump`, `-z origin` | [ ] | |
+| `-z relro`, `-z norelro`, `-z rodynamic` | [x]/[x] | relro/norelro and read-only `.dynamic` (`-z rodynamic`) |
+| `-z global`, `-z initfirst`, `-z interpose`, `-z nodelete`, `-z nodlopen`, `-z nodump`, `-z origin` | [x] | DF_1_{GLOBAL,INITFIRST,INTERPOSE,NODELETE,NOOPEN,NODUMP,ORIGIN} and DF_ORIGIN |
 | `-z keep-text-section-prefix`, `-z nokeep-text-section-prefix` | [ ] | |
-| `-z start-stop-visibility=[hidden,protected]` | [ ] | |
-| `-z nocopyreloc` | [ ] | |
-| `-z rewrite-endbr`, `-z norewrite-endbr` | [ ] | |
+| `-z start-stop-visibility=[hidden,protected]` | [x] | `__start_SECNAME`/`__stop_SECNAME` markers created, hidden by default, exported as protected with `=protected` |
+| `-z nocopyreloc` | [x] | refuses copy relocation with an error asking for -fPIC |
+| `-z rewrite-endbr`, `-z norewrite-endbr` | [x] | x86-64 landing pads replaced with NOPs unless the function address is taken or exported; `-z norewrite-endbr` keeps them |
 | `-z sectionheader`, `-z nosectionheader` | [x]/[ ] | |
 | `-z execstack*`, `-z text*` | [ ] | |
-| `--Bsymbolic`, `--Bsymbolic-functions`, `--Bsymbolic-non-weak`, `--Bsymbolic-non-weak-functions`, `--Bno-symbolic` | [ ] | |
-| `--apply-dynamic-relocs`, `--no-apply-dynamic-relocs` | [ ] | |
+| `--Bsymbolic`, `--Bsymbolic-functions`, `--Bsymbolic-non-weak`, `--Bsymbolic-non-weak-functions`, `--Bno-symbolic` | [x] | shared-library definitions bind locally (no PLT/dynamic preemption) per selected symbol class; `--Bno-symbolic` restores preemptible exports |
+| `--apply-dynamic-relocs`, `--no-apply-dynamic-relocs` | [x] | link-time values written to dynamic relocation targets by default; `--no-apply-dynamic-relocs` leaves them zero |
 | `--pack-dyn-relocs=...`, `-z pack-relative-relocs`, `-z nopack-relative-relocs` | [ ] | |
 | `--section-start`, `--Ttext`, `--Tdata`, `--Tbss`, `--Ttext-segment` | [ ] | |
 | `--icf=...`, `--no-icf`, `--ignore-data-address-equality` | [x] | `--icf=all|safe|none` |
@@ -165,7 +165,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [ ] | |
 | `--warn-textrel`, `--warn-shared-textrel` | [ ] | |
 | `--dc`, `--dp`, `-O NUMBER`, `-Q`, `-Y`, `-z common-page-size=`, `-z muldefs` (aliases) | ignored/not parsed | compatibility aliases to cover |
-| `--execute-only` | [ ] | |
+| `--execute-only` | [x] | executable PT_LOAD segment gets PF_X without PF_R |
 
 ## Verification plan
 
