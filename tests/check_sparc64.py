@@ -405,7 +405,7 @@ def check_exe(tld, tmp):
     disp = sext(w0 & 0x3fffffff, 30) << 2
     assert text["addr"] + disp == stub, (hex(text["addr"] + disp), hex(stub))
 
-    # GOT slot header holds .dynamic, slot 1 is GLOB_DAT for ext_data
+    # GOT slot header holds .dynamic; slot 1 is the copied ext_data address
     assert e.u64(got["addr"]) == dyn["addr"]
     slot = got["addr"] + 8
     assert e.u32(text["addr"] + 4) == 0x03000000 | ((slot >> 10) & 0x3fffff)
@@ -419,15 +419,17 @@ def check_exe(tld, tmp):
 
     rdyn = e.rela(".rela.dyn")
     glob = [r for r in rdyn if r["type"] == R_SPARC_GLOB_DAT]
-    assert len(glob) == 1 and glob[0]["offset"] == slot
-    assert e.dyn_sym_name(glob[0]["sym"]) == "ext_data"
+    assert len(glob) == 0, glob
     copies = [r for r in rdyn if r["type"] == R_SPARC_COPY]
     assert len(copies) == 1
     assert e.dyn_sym_name(copies[0]["sym"]) == "ext_data"
-    # The local data pointer and .data need RELATIVE relocations
+    copy_addr = copies[0]["offset"]
+    assert e.u64(slot) == copy_addr, (hex(e.u64(slot)), hex(copy_addr))
     my_data = symval(e, "my_data")
     assert e.u32(text["addr"] + 12) == 0x03000000 | ((my_data >> 10) & 0x3fffff)
-    assert e.u64(e.sections[".data"]["addr"]) == my_data
+    data_addr = e.sections[".data"]["addr"]
+    assert e.u64(data_addr) == my_data
+    assert e.u64(data_addr + 8) == copy_addr
     print("sparc exe/PLT ok")
 
 
