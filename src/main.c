@@ -952,6 +952,7 @@ int main(int argc, char **argv) {
     l->opt.apply_dynamic_relocs = 1;
     l->opt.relax = 1;
     l->opt.rwx_warn = 1;
+    if (getenv("TLD_REPRO") && *getenv("TLD_REPRO")) l->opt.repro = 1;
 
     InputSpec *specs = NULL;
     size_t nspecs = 0, capspecs = 0;
@@ -1394,6 +1395,8 @@ int main(int argc, char **argv) {
             l->opt.mmap_output_mode = 1;
         } else if (strcmp(a, "--no-mmap-output-file") == 0) {
             l->opt.mmap_output_mode = 2;
+        } else if (strcmp(a, "--repro") == 0) {
+            l->opt.repro = 1;
         } else if (strcmp(a, "--image-base") == 0 && i + 1 < argc) {
             l->opt.image_base = parse_addr_value(argv[++i], "--image-base");
             l->opt.image_base_set = 1;
@@ -1719,6 +1722,16 @@ int main(int argc, char **argv) {
         if (!mapitems[i].ok)
             die("cannot open %s: %s", mapitems[i].path, strerror(mapitems[i].err));
     }
+    if (l->opt.repro) {
+        l->repro_inputs = xcalloc(nspecs ? nspecs : 1, sizeof(char *));
+        for (size_t i = 0; i < nspecs; i++) {
+            if (!mapitems[i].path) continue;
+            l->repro_inputs[l->nrepro_inputs++] = xstrdup(mapitems[i].path);
+        }
+        l->repro_argc = exp_argc;
+        l->repro_argv = xmalloc((size_t)exp_argc * sizeof(char *));
+        for (int i = 0; i < exp_argc; i++) l->repro_argv[i] = xstrdup(exp_argv[i]);
+    }
     if (l->opt.dependency_file) {
         for (size_t i = 0; i < nspecs; i++)
             if (mapitems[i].path) dep_add_file(l, mapitems[i].path);
@@ -1872,6 +1885,7 @@ int main(int argc, char **argv) {
                 die("required symbol '%s' is not defined", l->require_defined[i]);
         }
         relocout_run(l);
+        if (l->opt.repro) repro_write(l);
         pool_shutdown();
         if (l->opt.quick_exit) { fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
         return l->opt.had_errors ? 1 : 0;
@@ -1925,6 +1939,7 @@ int main(int argc, char **argv) {
     prof_mark("relocate");
     link_write(l);
     flush_outbuf(l);
+    if (l->opt.repro) repro_write(l);
     lto_cleanup();
     if (l->opt.dependency_file) write_dependency_file(l);
     if (l->opt.print_map) print_link_map(l, stdout);
