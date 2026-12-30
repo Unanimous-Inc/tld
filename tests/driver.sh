@@ -48,6 +48,13 @@ rc=$?
 set -e
 check run_exit_status 7 "$rc"
 
+# 2b. --run long spelling behaves like -run.
+set +e
+"$TLD" --run sh -c 'exit 5'
+rc=$?
+set -e
+check run_long_flag_status 5 "$rc"
+
 # 3. temp wrapper directory cleaned up after the child exits.
 left=$(find "$OUT/tmp" -maxdepth 1 -name 'tld-run-*' | wc -l)
 check run_cleanup 0 "$left"

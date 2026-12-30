@@ -137,7 +137,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--demangle`, `--no-demangle` | [x] | Itanium C++ names demangled in diagnostics and trace output (tests: demangle_on, demangle_off) |
 | `-t`, `--trace`, `--trace-symbol SYMBOL`/`-y SYMBOL` | [x] | `-t`/`--trace` lists input files/archive members; `-y`/`--trace-symbol` reports definitions and references of a symbol (tests: trace_*, trace_symbol_*) |
 | `--chroot DIR`, `--sysroot DIR` | [x] | `--chroot` chroots before opening inputs; `--sysroot` prefixes absolute input and library search paths (tests: chroot_link, chroot_runs, sysroot_input, sysroot_eq_form) |
-| `--run COMMAND ARG...` | [ ] | |
+| `--run COMMAND ARG...` | [x] | `-run` and `--run` create a temp wrapper dir (`ld`, `ld.bfd`, `ld.gold`, `ld.lld`, `ld.mold`) on `PATH` and `LD`, run COMMAND ARG..., propagate its exit status, and remove the dir afterwards (tests: run_link, run_long_flag_status, run_exit_status, run_cleanup) |
 | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, preserves relocations |
 | `--repro` | [ ] | |
 | `-T FILE`, `--script FILE` | [x] | library `GROUP`/`INPUT`/`AS_NEEDED` plus SECTIONS/MEMORY placement and assignments |
