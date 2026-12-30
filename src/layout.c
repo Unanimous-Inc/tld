@@ -321,7 +321,7 @@ void layout_sections(Link *l) {
             if (!o->present) continue;
             uint64_t align = o->align ? o->align : 1;
             if (align > PAGE_SIZE) align = PAGE_SIZE;
-            if (l->sec_start[id]) {
+            if (id < OS_COUNT && l->sec_start[id]) {
                 if (l->sec_start[id] < l->base_addr ||
                     l->sec_start[id] - l->base_addr < l->seg_off[s])
                     die("--section-start address for %s overlaps an earlier section", o->name);
