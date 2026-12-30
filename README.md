@@ -99,6 +99,10 @@ benchmark/bench.py clickhouse-release --linkers tld=/path/to/tld,mold --settle
 `~/.capy/work/mold-bench/suite/bench/firefox-release`) and exits non-zero when
 tld's median wall time exceeds twice mold's.
 
+`bench/smoke.sh [workload ...]` links the large mold benchmark workloads
+(`firefox-release`, `blender-release`, `chrome-release-x86_64`) and checks each
+linked binary starts (`--version`), exiting nonzero when one does not.
+
 ## Benchmark snapshot
 
 tld on `beasted` (loadavg 3.25 during the run), medians over repeated runs,
