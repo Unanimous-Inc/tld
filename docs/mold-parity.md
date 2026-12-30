@@ -105,16 +105,23 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--retain-symbols-file FILE` | [x] | `.symtab` keeps only listed symbol names (locals dropped) |
 | `-s`, `--strip-all`, `-S`, `--strip-debug`, `-X`, `--discard-locals`, `-x`, `--discard-all`, `--discard-none`, `--strip-discarded` | [x] | `-s` drops `.symtab`/`.strtab`; `-S` keeps `.symtab` (debug sections are not emitted); locals are emitted in `.symtab`, temporary `.L*` locals discarded by default and by `-X`, `-x` drops all locals, `--discard-none` keeps temporaries; `--strip-discarded` drops symbols in discarded sections |
 | `--unique PATTERN` | [x] | each matching input section gets its own output section (glob patterns, fnmatch) |
-| `-n`/`--nmagic`, `--no-nmagic`, `-N`/`--omagic`, `--no-omagic` | [ ] | |
+| `-n`/`--nmagic`, `--no-nmagic`, `-N`/`--omagic`, `--no-omagic` | [x] | no page alignment (single load segment, p_align 1); `-N` also makes text writable (RWE) |
+| `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [x]/[ ] | first four supported; list pending |
+| `--dynamic-list=FILE`, `--dynamic-list-data` | [ ] | |
+| `--exclude-libs LIB,...` | [ ] | |
+| `--retain-symbols-file FILE` | [ ] | |
+| `-s`, `--strip-all`, `-S`, `--strip-debug`, `-X`, `--discard-locals`, `--discard-none` | [x]/[ ] | `-s` drops `.symtab`; debug stripping not done |
+| `--unique PATTERN` | [ ] | |
+| `-n`/`--nmagic`, `--no-nmagic`, `-N`/`--omagic`, `--no-omagic` | [x] | no page alignment (single load segment, p_align 1); `-N` also makes text writable (RWE) |
 | `--oformat=binary` | [x] | flat binary, no headers |
-| `--mmap-output-file`, `--no-mmap-output-file` | [x]/[ ] | output file mmap'd MAP_SHARED and prefaulted in parallel; flag accepted |
-| `--image-base ADDR`, `--section-start=SECTION=ADDR`, `--Ttext=ADDR`, `--Tdata=ADDR`, `--Tbss=ADDR`, `--Ttext-segment=ADDR` | [ ] | |
-| `--spare-dynamic-tags NUMBER`, `--spare-program-headers NUMBER` | [ ] | |
-| `--rosegment`, `--no-rosegment` | [x]/[ ] | separate R and RX segments |
-| `-z separate-loadable-segments`, `-z separate-code`, `-z noseparate-code` | [x]/[ ] | 3 LOAD segments |
-| `-z max-page-size=VALUE`, `-z common-page-size=VALUE`, `-z stack-size=VALUE` | [ ] | page size fixed 4096 |
+| `--mmap-output-file`, `--no-mmap-output-file` | [x]/[x] | output file mmap'd MAP_SHARED and prefaulted in parallel; `--no-mmap-output-file` forces the buffered single-write path, overriding the filesystem heuristic |
+| `--image-base ADDR`, `--section-start=SECTION=ADDR`, `--Ttext=ADDR`, `--Tdata=ADDR`, `--Tbss=ADDR`, `--Ttext-segment=ADDR` | [x] | base address and fixed output-section addresses honoured in layout |
+| `--spare-dynamic-tags NUMBER`, `--spare-program-headers NUMBER` | [x] | extra DT_NULL slots in .dynamic and PT_NULL slots in the program header table |
+| `--rosegment`, `--no-rosegment` | [x]/[x] | separate R and RX segments; `--no-rosegment` merges them into one RX segment |
+| `-z separate-loadable-segments`, `-z separate-code`, `-z noseparate-code` | [x]/[x]/[x] | separate 3 LOAD segments; `noseparate-code` merges RO and code into 2 LOAD segments |
+| `-z max-page-size=VALUE`, `-z common-page-size=VALUE`, `-z stack-size=VALUE` | [x] | max page size sets LOAD p_align and alignment, common page size sets segment spacing, stack size fills PT_GNU_STACK p_memsz |
 | `--build-id[=...]`, `--no-build-id` | [x] | fast digest emitted |
-| `--package-metadata=...` | [ ] | |
+| `--package-metadata=...` | [x] | percent-decoded JSON embedded in a `.note.package` section (FDO, type 0x70000001) |
 | `--insert-timestamp` (Windows) | n/a | |
 | `--shuffle-sections[=SEED]`, `--reverse-sections` | [ ] | |
 | `--zero-to-bss` | [ ] | |
@@ -156,7 +163,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--Bsymbolic`, `--Bsymbolic-functions`, `--Bsymbolic-non-weak`, `--Bsymbolic-non-weak-functions`, `--Bno-symbolic` | [x] | shared-library definitions bind locally (no PLT/dynamic preemption) per selected symbol class; `--Bno-symbolic` restores preemptible exports |
 | `--apply-dynamic-relocs`, `--no-apply-dynamic-relocs` | [x] | link-time values written to dynamic relocation targets by default; `--no-apply-dynamic-relocs` leaves them zero |
 | `--pack-dyn-relocs=...`, `-z pack-relative-relocs`, `-z nopack-relative-relocs` | [x] | relr/none via `--pack-dyn-relocs=`, `-z pack-relative-relocs` / `-z nopack-relative-relocs` |
-| `--section-start`, `--Ttext`, `--Tdata`, `--Tbss`, `--Ttext-segment` | [ ] | |
+| `--section-start`, `--Ttext`, `--Tdata`, `--Tbss`, `--Ttext-segment` | [x] | fixed output-section addresses and text-segment base |
 | `--icf=...`, `--no-icf`, `--ignore-data-address-equality` | [x] | `--icf=all|safe|none` |
 | `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |
 | `--relax`, `--no-relax` | [x] | x86-64 GOTPCRELX relaxation |

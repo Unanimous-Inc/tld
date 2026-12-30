@@ -44,8 +44,11 @@ void link_build_image(Link *l) {
     }
 
     /* program headers */
-    Elf64_Phdr ph[16];
+    Elf64_Phdr *ph = xcalloc(l->nphdr ? (size_t)l->nphdr : 1, sizeof(Elf64_Phdr));
     int np = 0;
+    int single = (l->opt.nmagic || l->opt.omagic) != 0;
+    uint64_t pmax = single ? 1
+                    : (l->opt.max_page_size ? l->opt.max_page_size : PAGE_SIZE);
     {
         Elf64_Phdr *p = &ph[np++];
         memset(p, 0, sizeof(*p));
@@ -59,6 +62,8 @@ void link_build_image(Link *l) {
         p->p_align = 8;
     }
     for (int s = 0; s < l->nsegs; s++) {
+        if (single && s > 0 && s < 3) continue;
+        if (l->opt.noseparate_code && s == 1) continue;
         Elf64_Phdr *p = &ph[np++];
         memset(p, 0, sizeof(*p));
         p->p_type = PT_LOAD;
@@ -68,7 +73,7 @@ void link_build_image(Link *l) {
         p->p_paddr = l->seg_vaddr[s];
         p->p_filesz = l->seg_filesz[s];
         p->p_memsz = l->seg_memsz[s];
-        p->p_align = PAGE_SIZE;
+        p->p_align = pmax;
     }
     if (os[OS_INTERP].present) {
         Elf64_Phdr *p = &ph[np++];
@@ -111,9 +116,17 @@ void link_build_image(Link *l) {
     }
     if (l->opt.relro) {
         uint64_t start = l->seg_vaddr[2];
-        uint64_t end = l->base_addr + (os[OS_DATA].present ? os[OS_DATA].offset
-                        : (os[OS_BSS].present ? os[OS_BSS].offset
-                           : l->seg_off[2] + l->seg_filesz[2]));
+        uint64_t end = start;
+        static const int relro_ids[] = {
+            OS_DATA_REL_RO, OS_PREINIT_ARRAY, OS_INIT_ARRAY, OS_FINI_ARRAY,
+            OS_DYNAMIC, OS_GOT, OS_GOT_PLT
+        };
+        for (size_t ri = 0; ri < ARRAY_SIZE(relro_ids); ri++) {
+            OutSection *ro = &os[relro_ids[ri]];
+            if (!ro->present) continue;
+            uint64_t e = ro->vaddr + ro->size;
+            if (e > end) end = e;
+        }
         Elf64_Phdr *p = &ph[np++];
         memset(p, 0, sizeof(*p));
         p->p_type = PT_GNU_RELRO;
@@ -130,7 +143,13 @@ void link_build_image(Link *l) {
         memset(p, 0, sizeof(*p));
         p->p_type = PT_GNU_STACK;
         p->p_flags = PF_R | PF_W | (stack_wants_exec(l) ? PF_X : 0);
+        p->p_memsz = l->opt.stack_size;
         p->p_align = 16;
+    }
+    while (np < l->nphdr) {
+        Elf64_Phdr *p = &ph[np++];
+        memset(p, 0, sizeof(*p));
+        p->p_type = PT_NULL;
     }
     if (np != l->nphdr) die("internal: phdr count mismatch %d vs %d", np, l->nphdr);
 
@@ -160,6 +179,7 @@ void link_build_image(Link *l) {
 
     memcpy(l->outbuf, &eh, sizeof(eh));
     memcpy(l->outbuf + sizeof(eh), ph, (size_t)np * sizeof(Elf64_Phdr));
+    free(ph);
 
     /* section headers */
     Elf64_Shdr *sh = (Elf64_Shdr *)(l->outbuf + l->shoff);
@@ -250,6 +270,7 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
     if (l->has_dynamic) dyn_prepare(l);
     symtab_prepare(l);
     build_id_prepare(l);
+    package_metadata_prepare(l);
     layout_sections(l);
     sym_finalize_addrs(l);
     tls_prepare(l);

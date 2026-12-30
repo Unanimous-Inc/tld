@@ -254,3 +254,39 @@ void build_id_finalize(Link *l) {
     }
     memcpy(dst, digest, MIN(descsz, dlen));
 }
+
+static int pkg_hex(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+void package_metadata_prepare(Link *l) {
+    if (!l->opt.package_metadata) return;
+    const char *in = l->opt.package_metadata;
+    size_t n = strlen(in);
+    Buf desc = {0};
+    for (size_t i = 0; i < n; i++) {
+        if (in[i] == '%' && i + 2 < n) {
+            int hi = pkg_hex(in[i + 1]), lo = pkg_hex(in[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                buf_append_u8(&desc, (uint8_t)((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        buf_append_u8(&desc, (uint8_t)in[i]);
+    }
+    Buf b = {0};
+    uint32_t hdr[3] = { 4, (uint32_t)desc.len, 0x70000001 };
+    buf_append(&b, hdr, sizeof(hdr));
+    buf_append(&b, "FDO\0", 4);
+    buf_append(&b, desc.p, desc.len);
+    while (b.len % 4) buf_append_u8(&b, 0);
+    free(desc.p);
+    OutSection *o = &l->os[OS_NOTE_PACKAGE];
+    o->gen = b;
+    o->size = b.len;
+    o->present = 1;
+}

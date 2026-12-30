@@ -899,6 +899,35 @@ static void absolutize_before_chdir(Link *l, InputSpec *specs, size_t nspecs,
     if (script_path && *script_path && (*script_path)[0] != '/')
         *script_path = abs_dup(*script_path);
 }
+static uint64_t parse_addr_value(const char *v, const char *opt) {
+    if (!v || !*v) die("%s: missing address", opt);
+    char *end = NULL;
+    errno = 0;
+    uint64_t x = strtoull(v, &end, 0);
+    if (errno || !end || *end != 0) die("%s: invalid address '%s'", opt, v);
+    return x;
+}
+
+static int outsec_id_by_name(Link *l, const char *name) {
+    for (int id = 0; id < OS_COUNT; id++)
+        if (l->os[id].name && strcmp(l->os[id].name, name) == 0) return id;
+    return -1;
+}
+
+static void set_section_start(Link *l, const char *name, uint64_t addr, const char *opt) {
+    int id = outsec_id_by_name(l, name);
+    if (id < 0) die("%s: unknown output section '%s'", opt, name);
+    l->sec_start[id] = addr;
+}
+
+static void parse_section_start(Link *l, const char *spec, const char *opt) {
+    const char *eq = strchr(spec, '=');
+    if (!eq) die("%s: expected SECTION=ADDR", opt);
+    char *name = xstrndup(spec, (size_t)(eq - spec));
+    uint64_t addr = parse_addr_value(eq + 1, opt);
+    set_section_start(l, name, addr, opt);
+    free(name);
+}
 
 int main(int argc, char **argv) {
     if (elf32_target_requested(argc, argv)) return elf32_target_main(argc, argv);
@@ -1352,6 +1381,62 @@ int main(int argc, char **argv) {
             whole_archive = 1;
         } else if (strcmp(a, "--no-whole-archive") == 0) {
             whole_archive = 0;
+        } else if (strcmp(a, "-n") == 0 || strcmp(a, "--nmagic") == 0) {
+            l->opt.nmagic = 1;
+        } else if (strcmp(a, "--no-nmagic") == 0) {
+            l->opt.nmagic = 0;
+        } else if (strcmp(a, "-N") == 0 || strcmp(a, "--omagic") == 0) {
+            l->opt.omagic = 1;
+        } else if (strcmp(a, "--no-omagic") == 0) {
+            l->opt.omagic = 0;
+        } else if (strcmp(a, "--mmap-output-file") == 0) {
+            l->opt.mmap_output_mode = 1;
+        } else if (strcmp(a, "--no-mmap-output-file") == 0) {
+            l->opt.mmap_output_mode = 2;
+        } else if (strcmp(a, "--image-base") == 0 && i + 1 < argc) {
+            l->opt.image_base = parse_addr_value(argv[++i], "--image-base");
+            l->opt.image_base_set = 1;
+        } else if (strncmp(a, "--image-base=", 13) == 0) {
+            l->opt.image_base = parse_addr_value(a + 13, "--image-base");
+            l->opt.image_base_set = 1;
+        } else if ((strcmp(a, "--section-start") == 0) && i + 1 < argc) {
+            parse_section_start(l, argv[++i], "--section-start");
+        } else if (strncmp(a, "--section-start=", 16) == 0) {
+            parse_section_start(l, a + 16, "--section-start");
+        } else if (strcmp(a, "--Ttext") == 0 && i + 1 < argc) {
+            set_section_start(l, ".text", parse_addr_value(argv[++i], "--Ttext"), "--Ttext");
+        } else if (strncmp(a, "--Ttext=", 8) == 0) {
+            set_section_start(l, ".text", parse_addr_value(a + 8, "--Ttext"), "--Ttext");
+        } else if (strcmp(a, "--Tdata") == 0 && i + 1 < argc) {
+            set_section_start(l, ".data", parse_addr_value(argv[++i], "--Tdata"), "--Tdata");
+        } else if (strncmp(a, "--Tdata=", 8) == 0) {
+            set_section_start(l, ".data", parse_addr_value(a + 8, "--Tdata"), "--Tdata");
+        } else if (strcmp(a, "--Tbss") == 0 && i + 1 < argc) {
+            set_section_start(l, ".bss", parse_addr_value(argv[++i], "--Tbss"), "--Tbss");
+        } else if (strncmp(a, "--Tbss=", 7) == 0) {
+            set_section_start(l, ".bss", parse_addr_value(a + 7, "--Tbss"), "--Tbss");
+        } else if (strcmp(a, "--Ttext-segment") == 0 && i + 1 < argc) {
+            l->opt.image_base = parse_addr_value(argv[++i], "--Ttext-segment");
+            l->opt.image_base_set = 1;
+        } else if (strncmp(a, "--Ttext-segment=", 16) == 0) {
+            l->opt.image_base = parse_addr_value(a + 16, "--Ttext-segment");
+            l->opt.image_base_set = 1;
+        } else if (strcmp(a, "--spare-dynamic-tags") == 0 && i + 1 < argc) {
+            l->opt.spare_dynamic_tags = (size_t)parse_addr_value(argv[++i], "--spare-dynamic-tags");
+        } else if (strncmp(a, "--spare-dynamic-tags=", 21) == 0) {
+            l->opt.spare_dynamic_tags = (size_t)parse_addr_value(a + 21, "--spare-dynamic-tags");
+        } else if (strcmp(a, "--spare-program-headers") == 0 && i + 1 < argc) {
+            l->opt.spare_program_headers = (size_t)parse_addr_value(argv[++i], "--spare-program-headers");
+        } else if (strncmp(a, "--spare-program-headers=", 24) == 0) {
+            l->opt.spare_program_headers = (size_t)parse_addr_value(a + 24, "--spare-program-headers");
+        } else if (strcmp(a, "--rosegment") == 0) {
+            l->opt.noseparate_code = 0;
+        } else if (strcmp(a, "--no-rosegment") == 0) {
+            l->opt.noseparate_code = 1;
+        } else if (strcmp(a, "--package-metadata") == 0 && i + 1 < argc) {
+            l->opt.package_metadata = argv[++i];
+        } else if (strncmp(a, "--package-metadata=", 19) == 0) {
+            l->opt.package_metadata = a + 19;
         } else if (strcmp(a, "-T") == 0 && i + 1 < argc) {
             script_path = argv[++i];
         } else if (strncmp(a, "-T", 2) == 0 && a[2]) {
@@ -1425,6 +1510,20 @@ int main(int argc, char **argv) {
             else if (strcmp(z, "execstack-if-needed") == 0) l->opt.execstack = 2;
             else if (strcmp(z, "defs") == 0) l->opt.undefined_ok = 0;
             else if (strcmp(z, "undefs") == 0) l->opt.undefined_ok = 1;
+            else if (strcmp(z, "separate-loadable-segments") == 0 ||
+                     strcmp(z, "separate-code") == 0) l->opt.noseparate_code = 0;
+            else if (strcmp(z, "noseparate-code") == 0) l->opt.noseparate_code = 1;
+            else if (strncmp(z, "max-page-size=", 14) == 0) {
+                uint64_t v = parse_addr_value(z + 14, "-z max-page-size");
+                if (!v || (v & (v - 1))) die("-z max-page-size: not a power of two");
+                l->opt.max_page_size = v;
+            } else if (strncmp(z, "common-page-size=", 17) == 0) {
+                uint64_t v = parse_addr_value(z + 17, "-z common-page-size");
+                if (!v || (v & (v - 1))) die("-z common-page-size: not a power of two");
+                l->opt.common_page_size = v;
+            } else if (strncmp(z, "stack-size=", 11) == 0) {
+                l->opt.stack_size = parse_addr_value(z + 11, "-z stack-size");
+            }
         } else if (strcmp(a, "-m") == 0 && i + 1 < argc) {
             const char *m = argv[++i];
             if (strcmp(m, "aarch64linux") == 0 || strcmp(m, "aarch64elf") == 0 ||
@@ -1785,6 +1884,7 @@ int main(int argc, char **argv) {
     if (l->has_dynamic) dyn_prepare(l);
     symtab_prepare(l);
     build_id_prepare(l);
+    package_metadata_prepare(l);
     prof_mark("prepare");
 
     layout_sections(l);
