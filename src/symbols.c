@@ -650,9 +650,10 @@ void sym_finalize_addrs(Link *l) {
                     s->final_addr = s->value;
                     s->final_sec = -1;
                 } else if (s->isec) {
-                    OutSection *os = &l->os[s->isec->outsec];
-                    s->final_addr = os->vaddr + s->isec->out_off + s->value;
-                    s->final_sec = s->isec->outsec;
+                    s->final_addr = isec_addr(l, s->isec, s->value);
+                    s->final_sec = s->isec->merge_carrier
+                                       ? s->isec->merge_carrier->outsec
+                                       : s->isec->outsec;
                 }
                 break;
             case 3:

@@ -71,7 +71,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [ ] | |
 | Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | |
 | RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [x] | writable+executable input sections land in a `.rwx` section and its own RWE LOAD segment; warns by default, `--error-rwx-segments` refuses, `--no-warn-rwx-segments` / `--no-error-rwx-segments` turn each off |
-| SHF_MERGE string merging | `.rodata.str*` | [ ] | concatenated today |
+| SHF_MERGE string merging | `.rodata.str*` | [x] | SHF_STRINGS `.rodata.str*` and fixed-size SHF_MERGE sections are deduplicated and shared; symbols and relocations into merged sections are remapped (`tests/run.sh` shf_merge) |
 | Note sections | `.note.*` | [x] | concatenated into `.note.gnu.property` / build-id |
 | Init/fini arrays | `.init_array`, `.fini_array`, `.preinit_array` | [x] | relative relocations emitted; priority-suffixed sections sorted ascending before plain sections (mold init-array-priorities) |
 

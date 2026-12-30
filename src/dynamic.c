@@ -237,8 +237,7 @@ static uint64_t local_sym_addr(InputFile *f, uint32_t idx) {
     if (es->st_shndx == SHN_ABS) return es->st_value;
     if (es->st_shndx >= (uint32_t)f->nisec) return 0;
     InputSection *is = &f->isecs[es->st_shndx];
-    OutSection *o = &L->os[is->outsec];
-    return o->vaddr + is->out_off + es->st_value;
+    return isec_addr(L, is, es->st_value);
 }
 
 static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n) {
@@ -257,8 +256,13 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n) {
             if (d->sym) S = d->sym->final_addr;
             if (d->is_local) {
                 if (d->local_isec) {
-                    OutSection *o = &l->os[d->local_isec->outsec];
-                    S = o->vaddr + d->local_isec->out_off + d->local_value;
+                    if (d->local_isec->merge_map && d->addend >= 0) {
+                        S = isec_addr(l, d->local_isec, d->local_value + d->addend);
+                        d->addend = 0;
+                    } else {
+                        OutSection *o = &l->os[d->local_isec->outsec];
+                        S = o->vaddr + d->local_isec->out_off + d->local_value;
+                    }
                 } else if (d->local_isec == NULL && d->local_value == 0 && d->sym == NULL) {
                     /* GOTPLT[0] special */
                 }

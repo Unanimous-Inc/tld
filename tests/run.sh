@@ -1177,5 +1177,29 @@ check rwx_no_error_ok 0 $?
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/rwx_normal" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2>"$OUT/rwx_normal.err"
 if grep -q 'RWX' "$OUT/rwx_normal.err"; then check rwx_normal_no_warning 0 1; else check rwx_normal_no_warning 0 0; fi
 
+# 41. SHF_MERGE string merging: identical strings from two objects share bytes
+cat > "$OUT/merge_a.c" <<'CEOF'
+const char *merge_a(void) { return "merged-string-alpha"; }
+CEOF
+cat > "$OUT/merge_b.c" <<'CEOF'
+const char *merge_b(void) { return "merged-string-alpha"; }
+CEOF
+cat > "$OUT/merge_main.c" <<'CEOF'
+extern const char *merge_a(void);
+extern const char *merge_b(void);
+int main(void) { return (merge_a() == merge_b()) ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O2 "$OUT/merge_a.c" -o "$OUT/merge_a.o"
+"$GCC" -c -fPIE -O2 "$OUT/merge_b.c" -o "$OUT/merge_b.o"
+"$GCC" -c -fPIE -O2 "$OUT/merge_main.c" -o "$OUT/merge_main.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/merge_prog" "${CRT_PIE[@]}" "$OUT/merge_main.o" "$OUT/merge_a.o" "$OUT/merge_b.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/merge_prog"; check shf_merge_run 0 $?
+python3 - "$OUT/merge_prog" <<'PYEOF2'
+import sys
+d = open(sys.argv[1], 'rb').read()
+assert d.count(b'merged-string-alpha') == 1, d.count(b'merged-string-alpha')
+PYEOF2
+check shf_merge_dedup 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
