@@ -312,9 +312,39 @@ static void sparc_prescan_task(void *arg, size_t idx) {
     }
 }
 
+static void sparc_prescan_copies(Link *l) {
+    if (l->opt.pie || l->opt.shared) return;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->shdrs) continue;
+        for (int si = 0; si < f->nisec; si++) {
+            Elf64_Shdr *rsh = &f->shdrs[si];
+            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
+            uint32_t ti = rsh->sh_info;
+            if (ti >= (uint32_t)f->nisec) continue;
+            InputSection *target = &f->isecs[ti];
+            if (target->discarded || target->outsec < 0) continue;
+            const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
+            size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+            for (size_t ri = 0; ri < n; ri++) {
+                uint32_t type = ELF64_R_TYPE(rels[ri].r_info);
+                if (type != R_SPARC_64 && type != R_SPARC_UA64 &&
+                    type != R_SPARC_32 && type != R_SPARC_UA32)
+                    continue;
+                SparcRef sr;
+                sparc_get_symref(f, ELF64_R_SYM(rels[ri].r_info), &sr);
+                if (sr.is_local || sr.is_zero || sr.weak_undef) continue;
+                if (sr.gs->state == 2 && !sr.gs->is_copy)
+                    sparc_ensure_copy_reloc(l, sr.gs);
+            }
+        }
+    }
+}
+
 void sparc64_prescan(Link *l) {
     /* Slot 0 of the GOT holds the address of .dynamic in the SPARC v9 ABI. */
     l->ngot = 1;
+    sparc_prescan_copies(l);
     size_t ntasks = 0, cap = 0;
     SparcTask *tasks = NULL;
     for (size_t oi = 0; oi < l->nordered; oi++) {
