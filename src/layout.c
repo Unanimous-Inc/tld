@@ -344,7 +344,7 @@ void layout_sections(Link *l) {
         if (s != 3) {
             for (int id = OS_COUNT; id < l->nos; id++) {
                 OutSection *o = &os[id];
-                if (!o->present) continue;
+                if (!o->present || o->detached) continue;
                 int logseg = (o->flags & SHF_WRITE) ? 2 :
                              ((o->flags & SHF_EXECINSTR) ? 1 : 0);
                 int target = single ? 0 : (merged ? (logseg == 2 ? 2 : 0) : logseg);
