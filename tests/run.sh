@@ -2266,5 +2266,25 @@ if grep -qE '\.text\.helper_a[[:space:]]+PROGBITS' "$OUT/check.out"; then check 
 readelf -SW "$OUT/ktsp_off" > "$OUT/check.out"
 if grep -qE '\.text\.helper_a[[:space:]]+PROGBITS' "$OUT/check.out"; then check keep_text_prefix_off 0 1; else check keep_text_prefix_off 0 0; fi
 
+# 37. --zero-to-bss converts an all-zero data section into BSS
+cat > "$OUT/ztb.c" <<'CEOF'
+#include <stdio.h>
+__attribute__((section(".sectzero"))) int ztb_vec[4096];
+int ztb_seed = 5;
+int main(void) {
+    ztb_vec[7] = 3;
+    printf("ztb %d %d\n", ztb_seed, ztb_vec[7]);
+    return 0;
+}
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/ztb.c" -o "$OUT/ztb.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/ztb_plain" "${CRT_PIE[@]}" "$OUT/ztb.o" -lc "${CRT_PIE_END[@]}"
+check zero_to_bss_plain "$("$OUT/ztb_plain")" "ztb 5 3"
+"$TLD" -pie --zero-to-bss --dynamic-linker "$DL" -o "$OUT/ztb_bss" "${CRT_PIE[@]}" "$OUT/ztb.o" -lc "${CRT_PIE_END[@]}"
+check zero_to_bss_run "$("$OUT/ztb_bss")" "ztb 5 3"
+s_plain=$(stat -c %s "$OUT/ztb_plain"); s_bss=$(stat -c %s "$OUT/ztb_bss")
+[[ $((s_plain - s_bss)) -ge 8192 ]]
+check zero_to_bss_size 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

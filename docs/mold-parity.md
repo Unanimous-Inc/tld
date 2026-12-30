@@ -64,7 +64,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [x] | mark-and-sweep over sections via relocations; entry/`-u`/`--gc-keep-exported` roots; removed sections printed by `--print-gc-sections` and reported under `--stats` |
 | Section shuffling / reordering | `--shuffle-sections[=SEED]`, `--reverse-sections`, `--sort-section`, `--sort-common` | [ ] | |
 | Emit relocations | `--emit-relocs`, `-q` | [x] | emits `.rela.<section>` for every relocated output section, retargeted to the output `.symtab` (section symbols for local targets, addends folded) |
-| Zero-to-bss | `--zero-to-bss` | [ ] | |
+| Zero-to-bss | `--zero-to-bss` | [x] | all-zero allocatable writable data sections with no relocations become `SHT_NOBITS` and leave the file image (mold zero-to-bss) |
 | LTO (LLVM plugin, modern LTO) | plugin interface | [x] | LLVM gold plugin (`LLVMgold.so` / `liblto_plugin.so`) loaded via `-plugin`, `TLD_LTO_PLUGIN`, or search; full LTO from raw LLVM bitcode and ELF `.llvm.lto` (`SHT_LLVM_LTO`) sections; GCC LTO bytecode and ThinLTO index not supported |
 | Relocation relaxation | `--relax` / `--no-relax` | [x] | x86-64 GOTPCRELX/REX_GOTPCRELX: mov from GOT becomes `lea`, indirect call becomes direct call, for local definitions; on by default, `--no-relax` keeps the GOT path |
 | Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
@@ -124,7 +124,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--package-metadata=...` | [x] | percent-decoded JSON embedded in a `.note.package` section (FDO, type 0x70000001) |
 | `--insert-timestamp` (Windows) | n/a | |
 | `--shuffle-sections[=SEED]`, `--reverse-sections` | [ ] | |
-| `--zero-to-bss` | [ ] | |
+| `--zero-to-bss` | [x] | converts all-zero data sections to BSS; `--no-zero-to-bss` restores |
 | `--sort-section`, `--sort-common`, `--warn-common`, `--warn-once` | [ ] | |
 | `--print-map`, `-M`, `--Map FILE` | [x] | basic section table |
 | `--print-gc-sections[=FILE]`, `--print-icf-sections[=FILE]` | [x] | removed GC sections and ICF-folded sections printed to stderr or FILE (tests: gc_print_sections, print_icf_sections_file, print_icf_sections_stderr) |

@@ -1538,6 +1538,10 @@ int main(int argc, char **argv) {
             l->opt.pack_dyn_relocs = 1;
         } else if (strcmp(a, "--emit-relocs") == 0 || strcmp(a, "-q") == 0) {
             l->opt.emit_relocs = 1;
+        } else if (strcmp(a, "--zero-to-bss") == 0) {
+            l->opt.zero_to_bss = 1;
+        } else if (strcmp(a, "--no-zero-to-bss") == 0) {
+            l->opt.zero_to_bss = 0;
         } else if ((strcmp(a, "-z") == 0 && i + 1 < argc) ||
                    (strncmp(a, "-z", 2) == 0 && a[2])) {
             const char *z = a[2] ? a + 2 : argv[++i];
@@ -1979,6 +1983,7 @@ int main(int argc, char **argv) {
             die("required symbol '%s' is not defined", l->require_defined[i]);
     }
     gc_sections(l);
+    zero_to_bss_sections(l);
     merge_sections(l);
     prof_mark("resolve");
     reloc_prescan(l);

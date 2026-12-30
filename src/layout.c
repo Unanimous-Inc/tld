@@ -480,6 +480,41 @@ void layout_nonalloc_tail(Link *l) {
     l->file_size = l->shoff + l->shnum * sizeof(Elf64_Shdr);
 }
 
+/* --zero-to-bss: turn allocatable, writable, relocation-free input data
+ * sections whose contents are all zero into BSS so they take no file space. */
+void zero_to_bss_sections(Link *l) {
+    if (!l->opt.zero_to_bss) return;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs || !f->shdrs) continue;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (is->discarded || is->folded || is->outsec < 0) continue;
+            if (is->type == SHT_NOBITS || is->type == SHT_NULL) continue;
+            if (!(is->flags & SHF_ALLOC) || !(is->flags & SHF_WRITE)) continue;
+            if (is->flags & (SHF_EXECINSTR | SHF_TLS)) continue;
+            if (is->outsec != OS_DATA && is->outsec != OS_DATA_REL_RO) continue;
+            if (!is->data || !is->size) continue;
+            int all_zero = 1;
+            for (uint64_t k = 0; k < is->size; k++) {
+                if (is->data[k]) { all_zero = 0; break; }
+            }
+            if (!all_zero) continue;
+            int relocated = 0;
+            for (int si = 0; si < f->nisec && !relocated; si++) {
+                Elf64_Shdr *rsh = &f->shdrs[si];
+                if (rsh->sh_type != SHT_RELA) continue;
+                if (rsh->sh_info != (uint32_t)i) continue;
+                if (rsh->sh_size) relocated = 1;
+            }
+            if (relocated) continue;
+            is->type = SHT_NOBITS;
+            is->data = NULL;
+            is->outsec = OS_BSS;
+        }
+    }
+}
+
 void layout_size_inputs(Link *l) { size_inputs(l); }
 
 void rwx_segment_check(Link *l) {
