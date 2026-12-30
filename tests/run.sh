@@ -759,7 +759,7 @@ check script_data_addr 0 $?
 readelf -sW "$OUT/script_place" > "$OUT/check.out"
 grep -qE '0000000000000042 .* ABS script_const' "$OUT/check.out"
 check script_const 0 $?
-grep -qE '0000000000410000 .* 4 script_var' "$OUT/check.out"
+grep -qE '0000000000410000 +[0-9]+ +NOTYPE +GLOBAL +DEFAULT +[0-9]+ +script_var' "$OUT/check.out"
 check script_provide_no_override 0 $?
 grep -qE '0000000000401014 .* ABS script_text_end' "$OUT/check.out"
 check script_provide_referenced 0 $?
