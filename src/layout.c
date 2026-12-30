@@ -393,7 +393,12 @@ void layout_sections(Link *l) {
 
 void layout_nonalloc_tail(Link *l) {
     OutSection *os = l->os;
-    uint64_t file_end = ALIGN_UP(l->seg_off[2] + l->seg_filesz[2], 8);
+    uint64_t file_end = 0;
+    for (int s = 0; s < l->nsegs; s++) {
+        uint64_t e = l->seg_off[s] + l->seg_filesz[s];
+        if (e > file_end) file_end = e;
+    }
+    file_end = ALIGN_UP(file_end, 8);
     uint64_t noff = file_end;
     for (int phase = 0; phase < 4; phase++) {
         int lo = 0, hi = 0;
