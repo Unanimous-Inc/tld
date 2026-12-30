@@ -172,7 +172,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--compact-debug`, `--compress-debug-sections=...` | [x] | `--compress-debug-sections=none,zlib,zlib-gabi,zlib:N,zstd,zstd:N` and `-z compress-debug-sections=...` supported; `--compact-debug` deduplicates `.debug_str` and patches `DW_FORM_strp` in `.debug_info`; compressed input debug sections are decompressed before relocation |
 | `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [x] | separate debug file plus `.gnu_debuglink` and detach flags supported (synchronous); `--gdb-index` emits a version 7 index (CU list, address ranges, name table) into the output or the separate debug file |
 | `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [x] | RWX LOAD segment diagnostics |
-| `--warn-textrel`, `--warn-shared-textrel` | [ ] | |
+| `--warn-textrel`, `--warn-shared-textrel`, `--no-warn-textrel` | [x] | text relocation diagnostics |
 | `--dc`, `--dp`, `-O NUMBER`, `-Q`, `-Y`, `-z common-page-size=`, `-z muldefs` (aliases) | ignored/not parsed | compatibility aliases to cover |
 | `--execute-only` | [x] | executable PT_LOAD segment gets PF_X without PF_R |
 
