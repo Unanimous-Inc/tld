@@ -231,7 +231,7 @@ int parse_elf_file(InputFile *f) {
         die("%s: only little-endian ELF is supported", f->path);
     }
     if (eh->e_machine != EM_X86_64 && eh->e_machine != EM_AARCH64 &&
-        eh->e_machine != EM_S390)
+        eh->e_machine != EM_S390 && eh->e_machine != EM_RISCV)
         die("%s: unsupported ELF machine %u", f->path, eh->e_machine);
     f->ehdr = (Elf64_Ehdr *)eh;
 

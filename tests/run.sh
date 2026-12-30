@@ -714,11 +714,63 @@ if [[ -n "$CLANG" ]]; then
     fi
 fi
 
+# RISC-V 64/32 (LE): static, PIE/shared, relocations, PLT/GOT, range checks
+if [[ -n "$CLANG" ]]; then
+    "$CLANG" --target=riscv64-linux-gnu -c tests/progs/rv64_static.s -o "$OUT/rv64_static.o"
+    "$TLD" -m elf64lriscv -no-pie -o "$OUT/rv64_static" "$OUT/rv64_static.o"
+    runcheck riscv64_static python3 tests/check_riscv.py static "$OUT/rv64_static"
+
+    "$CLANG" --target=riscv64-linux-gnu -c tests/progs/rv64_lib.s -o "$OUT/rv64_lib.o"
+    "$CLANG" --target=riscv64-linux-gnu -c tests/progs/rv64_pie.s -o "$OUT/rv64_pie.o"
+    "$TLD" -m elf64lriscv -shared -soname librvext.so -o "$OUT/librvext.so" "$OUT/rv64_lib.o"
+    "$TLD" -m riscv64 -pie --dynamic-linker /lib/ld-linux-riscv64-lp64d.so.1 -o "$OUT/rv64_pie" "$OUT/rv64_pie.o" "$OUT/librvext.so"
+    runcheck riscv64_pie python3 tests/check_riscv.py pie "$OUT/rv64_pie"
+
+    "$CLANG" --target=riscv32-linux-gnu -c tests/progs/rv32_static.s -o "$OUT/rv32_static.o"
+    "$TLD" -m elf32lriscv -no-pie -o "$OUT/rv32_static" "$OUT/rv32_static.o"
+    runcheck riscv32_static python3 tests/check_riscv32.py static "$OUT/rv32_static"
+
+    "$CLANG" --target=riscv32-linux-gnu -c tests/progs/rv32_lib.s -o "$OUT/rv32_lib.o"
+    "$CLANG" --target=riscv32-linux-gnu -c tests/progs/rv32_pie.s -o "$OUT/rv32_pie.o"
+    "$TLD" -m elf32lriscv -shared -soname librv32ext.so -o "$OUT/librv32ext.so" "$OUT/rv32_lib.o"
+    "$TLD" -m elf32lriscv -pie --dynamic-linker /lib/ld-linux-riscv32-ilp32d.so.1 -o "$OUT/rv32_pie" "$OUT/rv32_pie.o" "$OUT/librv32ext.so"
+    runcheck riscv32_pie python3 tests/check_riscv32.py pie "$OUT/rv32_pie"
+
+    cat > "$OUT/rv64_bad_call.s" <<'AEOF'
+.text
+.globl _start
+_start:
+    call far3
+    ret
+.bss
+.space 0x90000000
+.globl far3
+far3:
+    .skip 8
+AEOF
+    "$CLANG" --target=riscv64-linux-gnu -c "$OUT/rv64_bad_call.s" -o "$OUT/rv64_bad_call.o"
+    if "$TLD" -m elf64lriscv -no-pie -o "$OUT/rv64_bad_call" "$OUT/rv64_bad_call.o" 2>"$OUT/rv64_bad_call.err"; then
+        check riscv_range_call 1 0
+    else
+        if grep -q "out of range" "$OUT/rv64_bad_call.err"; then check riscv_range_call 1 1; else check riscv_range_call 1 0; fi
+    fi
+    if "$TLD" -m elf64briscv -no-pie -o "$OUT/rv64be" "$OUT/rv64_static.o" 2>"$OUT/rv64be.err"; then
+        check riscv_be_reject 1 0
+    else
+        if grep -q "big-endian RISC-V" "$OUT/rv64be.err"; then check riscv_be_reject 1 1; else check riscv_be_reject 1 0; fi
+    fi
+fi
+
 # 33. Target machine mismatch is rejected
 if "$TLD" -m aarch64linux -no-pie -o "$OUT/mismatch" "$OUT/start.o" 2>"$OUT/mismatch.err"; then
     check aarch64_machine_mismatch 1 0
 else
     check aarch64_machine_mismatch 1 1
+fi
+if "$TLD" -m elf64lriscv -no-pie -o "$OUT/mismatch_rv" "$OUT/start.o" 2>"$OUT/mismatch_rv.err"; then
+    check riscv_machine_mismatch 1 0
+else
+    check riscv_machine_mismatch 1 1
 fi
 
 # 34. linker scripts: GROUP/INPUT/OUTPUT expansion from mold's own tests

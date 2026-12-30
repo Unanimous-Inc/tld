@@ -203,7 +203,7 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
         else if (f->ehdr->e_machine != (uint16_t)l->machine)
             die("%s: ELF machine %u does not match %d", f->path, f->ehdr->e_machine, l->machine);
         if (l->machine != EM_X86_64 && l->machine != EM_AARCH64 &&
-            l->machine != EM_S390)
+            l->machine != EM_S390 && l->machine != EM_RISCV)
             die("unsupported ELF machine %d", l->machine);
         files[i] = f;
         total_syms += f->nsyms;
