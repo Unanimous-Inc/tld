@@ -2336,6 +2336,10 @@ CEOF
 for dw in 4 5; do
     "$GCC" -g -gdwarf-$dw -gz=none -ffunction-sections -c "$OUT/dbg.c" -o "$OUT/dbg_a$dw.o"
     "$GCC" -g -gdwarf-$dw -gz=none -ffunction-sections -c "$OUT/dbg_second.c" -o "$OUT/dbg_b$dw.o"
+    # Drop SHF_MERGE on .debug_str so the duplicate strings reach the linker;
+    # the SHF_MERGE pass already deduplicates mergeable .debug_str on its own.
+    objcopy --set-section-flags .debug_str=readonly "$OUT/dbg_a$dw.o" "$OUT/dbg_a$dw.o"
+    objcopy --set-section-flags .debug_str=readonly "$OUT/dbg_b$dw.o" "$OUT/dbg_b$dw.o"
     "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/dbg_plain$dw" "${CRT_PIE[@]}" "$OUT/dbg_a$dw.o" "$OUT/dbg_b$dw.o" -lc "${CRT_PIE_END[@]}"
     "$TLD" -pie --compact-debug --dynamic-linker "$DL" -o "$OUT/dbg_cmp$dw" "${CRT_PIE[@]}" "$OUT/dbg_a$dw.o" "$OUT/dbg_b$dw.o" -lc "${CRT_PIE_END[@]}"
     check "dbg_cmp${dw}_run" "$("$OUT/dbg_cmp$dw")" "dbg 5"
