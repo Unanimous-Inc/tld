@@ -58,6 +58,9 @@ a wrapper directory for `CC="gcc -B DIR"` or `-DCMAKE_LINKER=DIR/ld`, and
 replayable as `tld @command`) and every input file for a bit-identical rebuild.
 The full mold parity checklist and the remaining gaps are in `docs/mold-parity.md`.
 
+Set `TLD_PROFILE=1` to print per-phase link timings to stderr; the phase
+names, boundaries and measurement recipe are in `docs/profiling.md`.
+
 ## Test
 
 ```sh
@@ -135,6 +138,10 @@ the linker cannot avoid.
 | relocate (parallel) | 0.27 |
 | write (single buffered write on btrfs) | 1.93 |
 | **internal total** | **5.88** |
+
+Those finer rows were measured with an earlier instrument. `TLD_PROFILE=1` now
+reports the canonical phases in `docs/profiling.md` (map, parse, resolve, gc,
+merge, reloc, write, close, committed).
 
 ### 6 ms target
 
