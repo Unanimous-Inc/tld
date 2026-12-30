@@ -820,7 +820,7 @@ static void be_swap_rela(uint8_t *p) {
     raw_swap64(p); raw_swap64(p + 8); raw_swap64(p + 16);
 }
 
-void ppc64_normalize_be(InputFile *f) {
+void elf64_be_normalize(InputFile *f) {
     uint8_t *d = f->data;
     be_swap_ehdr(d);
     Elf64_Ehdr *eh = (Elf64_Ehdr *)d;
@@ -892,6 +892,10 @@ void ppc64_normalize_be(InputFile *f) {
     }
 }
 
+void ppc64_normalize_be(InputFile *f) {
+    elf64_be_normalize(f);
+}
+
 /*
  * Big-endian output fix-up: convert all machine-independent ELF structures
  * and generated tables in the output image from host order to big-endian.
@@ -908,8 +912,8 @@ static void be_out_relas(uint8_t *p, uint64_t size) {
         be_swap_rela(p + off);
 }
 
-void ppc64_endian_fixup(Link *l) {
-    if (!l || l->machine != EM_PPC64 || !l->be || !l->outbuf) return;
+void elf64_be_endian_fixup(Link *l) {
+    if (!l || !l->be || !l->outbuf) return;
     uint8_t *buf = l->outbuf;
     uint64_t fsz = l->outbuf_size;
     if (fsz >= sizeof(Elf64_Ehdr)) be_swap_ehdr(buf);
@@ -1008,4 +1012,9 @@ void ppc64_endian_fixup(Link *l) {
             break;
         }
     }
+}
+
+void ppc64_endian_fixup(Link *l) {
+    if (!l || l->machine != EM_PPC64) return;
+    elf64_be_endian_fixup(l);
 }

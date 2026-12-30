@@ -714,6 +714,14 @@ void ppc64_finalize_plt(Link *l);
 uint64_t ppc64_plt_entry_addr(Link *l, int plt_idx);
 void ppc64_endian_fixup(Link *l);
 void ppc64_normalize_be(InputFile *f);
+void elf64_be_endian_fixup(Link *l);
+void elf64_be_normalize(InputFile *f);
+/* sparc64.c */
+void sparc64_prescan(Link *l);
+void sparc64_apply(Link *l);
+void sparc64_dyn_prepare(Link *l);
+void sparc64_finalize_plt(Link *l);
+uint64_t sparc64_plt_entry_addr(Link *l, int plt_idx);
 /* main.c */
 void link_enable_dynamic(Link *l, int shared, int pie);
 int link_write(Link *l);

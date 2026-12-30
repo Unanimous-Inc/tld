@@ -1142,7 +1142,7 @@ int main(int argc, char **argv) {
             print_usage(stdout);
             return 0;
         } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
-            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux, s390x-linux, riscv64-linux, ppc64-linux, loongarch64-linux)\n", TLD_VERSION);
+            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux, s390x-linux, riscv64-linux, ppc64-linux, loongarch64-linux, sparc64-linux)\n", TLD_VERSION);
             return 0;
         } else if ((strcmp(a, "-h") == 0 || strcmp(a, "--soname") == 0 || strcmp(a, "-soname") == 0) && i + 1 < argc) {
             l->opt.soname = argv[++i];
@@ -1553,7 +1553,12 @@ int main(int argc, char **argv) {
                 l->be = 0;
                 l->be_set = 1;
             } else if (strcmp(m, "elf32ppc") == 0) {
-                die("32-bit PowerPC (elf32ppc) target is not supported yet");            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
+                die("32-bit PowerPC (elf32ppc) target is not supported yet");            } else if (strcmp(m, "elf64_sparc") == 0 || strcmp(m, "sparc64") == 0 || strcmp(m, "sparcv9") == 0) {
+                l->machine = EM_SPARCV9;
+                l->be = 1;
+                l->be_set = 1;
+            } else if (strcmp(m, "elf32_sparc") == 0) {
+                die("32-bit SPARC (elf32_sparc) target is not supported yet");            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
                 l->machine = EM_X86_64;
             } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
                 l->machine = EM_S390;
@@ -1589,7 +1594,12 @@ int main(int argc, char **argv) {
                 l->be = 0;
                 l->be_set = 1;
             } else if (strcmp(m, "elf32ppc") == 0) {
-                die("32-bit PowerPC (elf32ppc) target is not supported yet");            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
+                die("32-bit PowerPC (elf32ppc) target is not supported yet");            } else if (strcmp(m, "elf64_sparc") == 0 || strcmp(m, "sparc64") == 0 || strcmp(m, "sparcv9") == 0) {
+                l->machine = EM_SPARCV9;
+                l->be = 1;
+                l->be_set = 1;
+            } else if (strcmp(m, "elf32_sparc") == 0) {
+                die("32-bit SPARC (elf32_sparc) target is not supported yet");            } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
                 l->machine = EM_X86_64;
             } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
                 l->machine = EM_S390;
@@ -1813,7 +1823,7 @@ int main(int argc, char **argv) {
             else if (f->ehdr->e_machine != machine)
                 die("%s: ELF machine %u does not match target %u",
                     f->path, f->ehdr->e_machine, machine);
-            if (f->ehdr->e_machine == EM_PPC64) {
+            if (f->ehdr->e_machine == EM_PPC64 || f->ehdr->e_machine == EM_SPARCV9) {
                 if (l->be_set && f->be != l->be)
                     die("%s: ELF endianness does not match the target", f->path);
                 if (!l->be_set) { l->be = f->be; l->be_set = 1; }
@@ -1822,7 +1832,7 @@ int main(int argc, char **argv) {
         if (!machine) machine = EM_X86_64;
         if (machine != EM_X86_64 && machine != EM_AARCH64 &&
             machine != EM_LOONGARCH && machine != EM_S390 && machine != EM_RISCV &&
-            machine != EM_PPC64)
+            machine != EM_PPC64 && machine != EM_SPARCV9)
             die("unsupported ELF machine %d", machine);
         l->machine = machine;
     }
@@ -1879,6 +1889,8 @@ int main(int argc, char **argv) {
     if (l->opt.relocatable) {
         if (l->machine == EM_PPC64)
             die("relocatable (-r) output is not supported for PowerPC64");
+        if (l->machine == EM_SPARCV9)
+            die("relocatable (-r) output is not supported for SPARC64");
         for (size_t i = 0; i < l->nrequire_defined; i++) {
             Symbol *s = sym_find(l->require_defined[i]);
             if (!s || s->state != 1)

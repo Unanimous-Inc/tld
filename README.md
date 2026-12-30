@@ -36,7 +36,8 @@ including thread-local storage (`.tdata`/`.tbss`, `PT_TLS`, `TPOFF*`/`GOTTPOFF`,
 `DTPMOD*`/`DTPOFF*`, static initial-exec and local-exec). Cross-target output is
 implemented for AArch64 little-endian (`-m aarch64linux`/`aarch64elf`) and for
 PowerPC64 under the ELFv2 ABI (`-m elf64lppc` little-endian, `-m elf64ppc`
-big-endian with `-mabi=elfv2` objects); 32-bit PowerPC is not supported. Output supports GNU and SysV hash
+big-endian with `-mabi=elfv2` objects) and SPARC64 (`-m elf64_sparc`, EM_SPARCV9
+big-endian ELF64); 32-bit PowerPC and 32-bit SPARC are not supported. Output supports GNU and SysV hash
 tables (`--hash-style`), `--build-id`, `-z relro`, `-E`/`--export-dynamic`,
 `-u`/`--require-defined`, `-t`, `-M`/`--Map`, `--stats`, response files
 (`@file`), identical code folding (`--icf=all|safe|none`,
@@ -165,7 +166,7 @@ bake-off are tracked under **Roadmap**.
 - copy relocations and full non-PIE dynamic data references.
 - `--gc-sections` and ICF.
 - linker-script output layouts beyond library `GROUP`/`INPUT` expansion.
-- the remaining SPARC64/m68k/SH and 32-bit PowerPC targets in `docs/mold-parity.md`.
+- the remaining 32-bit PowerPC and SPARC targets in `docs/mold-parity.md`.
 - RISC-V big-endian output (`elf64briscv`, `elf32briscv`) is rejected; little-endian
   RV64/RV32 are supported via `-m elf64lriscv` and `-m elf32lriscv`.
 - PowerPC64 big-endian output requires ELFv2 objects (`-mabi=elfv2`); ELFv1
