@@ -112,6 +112,7 @@ typedef struct {
     int relax;        /* --relax / --no-relax (default on) */
     int rwx_warn;     /* --warn-rwx-segments (default on) */
     int rwx_error;    /* --error-rwx-segments */
+    int execstack;    /* 0=noexecstack (default), 1=execstack, 2=if-needed */
     int allow_multiple_defs;
     int verbose;
     const char *lto_plugin;

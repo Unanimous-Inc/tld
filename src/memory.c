@@ -1,6 +1,25 @@
 #include "tld.h"
 #include "tld_mem.h"
 
+/* Whether the output asks for an executable stack: forced by -z execstack,
+ * or (for -z execstack-if-needed) any input object that marks its
+ * .note.GNU-stack section executable. */
+static int stack_wants_exec(Link *l) {
+    if (l->opt.execstack == 1) return 1;
+    if (l->opt.execstack != 2) return 0;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs) continue;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (strcmp(is->name, ".note.GNU-stack") == 0 &&
+                (is->flags & SHF_EXECINSTR))
+                return 1;
+        }
+    }
+    return 0;
+}
+
 static uint64_t mem_resolve_entry(Link *l, const char *entry) {
     Symbol *s = sym_find(entry);
     if (s) return s->final_addr;
@@ -110,7 +129,7 @@ void link_build_image(Link *l) {
         Elf64_Phdr *p = &ph[np++];
         memset(p, 0, sizeof(*p));
         p->p_type = PT_GNU_STACK;
-        p->p_flags = PF_R | PF_W;
+        p->p_flags = PF_R | PF_W | (stack_wants_exec(l) ? PF_X : 0);
         p->p_align = 16;
     }
     if (np != l->nphdr) die("internal: phdr count mismatch %d vs %d", np, l->nphdr);

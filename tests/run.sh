@@ -1646,5 +1646,43 @@ check relr_z_tags 0 $?
 readelf -dW "$OUT/relr_none" > "$OUT/check.out"
 if grep -q '(RELR)' "$OUT/check.out"; then check relr_nopack 0 1; else check relr_nopack 0 0; fi
 
+# 45. executable stack control: -z execstack, -z execstack-noerror, -z noexecstack,
+# -z execstack-if-needed
+"$TLD" -pie --dynamic-linker "$DL" -z execstack -o "$OUT/stack_exec" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+readelf -lW "$OUT/stack_exec" > "$OUT/check.out"
+grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RWE'
+check stack_execstack 0 $?
+check stack_execstack_runs "$("$OUT/stack_exec")" "hello from tld"
+"$TLD" -pie --dynamic-linker "$DL" -z execstack-noerror -o "$OUT/stack_exec_ne" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+readelf -lW "$OUT/stack_exec_ne" > "$OUT/check.out"
+grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RWE'
+check stack_execstack_noerror 0 $?
+"$TLD" -pie --dynamic-linker "$DL" -z noexecstack -o "$OUT/stack_noexec" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+readelf -lW "$OUT/stack_noexec" > "$OUT/check.out"
+grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RW ' && ! grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RWE'
+check stack_noexecstack 0 $?
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/stack_default" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+readelf -lW "$OUT/stack_default" > "$OUT/check.out"
+grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RW ' && ! grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RWE'
+check stack_default_noexec 0 $?
+cat > "$OUT/stack_note.s" <<'AEOF'
+    .text
+    .globl _start
+_start:
+    mov $60, %eax
+    xor %edi, %edi
+    syscall
+    .section .note.GNU-stack,"x",@progbits
+AEOF
+"$GCC" -c "$OUT/stack_note.s" -o "$OUT/stack_note.o"
+"$TLD" -z execstack-if-needed -o "$OUT/stack_ifneeded" "$OUT/stack_note.o"
+readelf -lW "$OUT/stack_ifneeded" > "$OUT/check.out"
+grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RWE'
+check stack_if_needed_exec 0 $?
+"$TLD" -z execstack-if-needed -o "$OUT/stack_ifneeded_plain" "$OUT/start.o"
+readelf -lW "$OUT/stack_ifneeded_plain" > "$OUT/check.out"
+grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RW ' && ! grep 'GNU_STACK' "$OUT/check.out" | grep -q 'RWE'
+check stack_if_needed_plain 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

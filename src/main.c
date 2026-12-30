@@ -648,6 +648,8 @@ static void print_usage(FILE *out) {
         "  --hash-style=<gnu|sysv|both|none>\n"
         "  --build-id[=STYLE]            Emit .note.gnu.build-id\n"
         "  -z now, -z relro, -z norelro  Dynamic linking flags\n"
+        "  -z execstack, -z noexecstack, -z execstack-if-needed\n"
+        "                                Stack executability (also -z execstack-noerror)\n"
         "  -t, --trace                   Trace input files\n"
         "  -M, --print-map, --Map FILE   Print section map\n"
         "  -u SYMBOL, --undefined SYMBOL Add an undefined symbol root\n"
@@ -1144,8 +1146,9 @@ int main(int argc, char **argv) {
             else die("--pack-dyn-relocs=%s is not supported (only relr and none)", v);
         } else if (strcmp(a, "--pack-dyn-relocs") == 0) {
             l->opt.pack_dyn_relocs = 1;
-        } else if (strcmp(a, "-z") == 0 && i + 1 < argc) {
-            const char *z = argv[++i];
+        } else if ((strcmp(a, "-z") == 0 && i + 1 < argc) ||
+                   (strncmp(a, "-z", 2) == 0 && a[2])) {
+            const char *z = a[2] ? a + 2 : argv[++i];
             if (strcmp(z, "now") == 0) l->opt.now = 1;
             else if (strcmp(z, "relro") == 0) l->opt.relro = 1;
             else if (strcmp(z, "norelro") == 0) l->opt.relro = 0;
@@ -1166,6 +1169,10 @@ int main(int argc, char **argv) {
             else if (strcmp(z, "start-stop-visibility=hidden") == 0) l->opt.start_stop_protected = 0;
             else if (strcmp(z, "pack-relative-relocs") == 0) l->opt.pack_dyn_relocs = 1;
             else if (strcmp(z, "nopack-relative-relocs") == 0) l->opt.pack_dyn_relocs = 0;
+            else if (strcmp(z, "execstack") == 0 ||
+                     strcmp(z, "execstack-noerror") == 0) l->opt.execstack = 1;
+            else if (strcmp(z, "noexecstack") == 0) l->opt.execstack = 0;
+            else if (strcmp(z, "execstack-if-needed") == 0) l->opt.execstack = 2;
         } else if (strcmp(a, "-m") == 0 && i + 1 < argc) {
             const char *m = argv[++i];
             if (strcmp(m, "aarch64linux") == 0 || strcmp(m, "aarch64elf") == 0 ||
