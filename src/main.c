@@ -1148,6 +1148,7 @@ int main(int argc, char **argv) {
             die("required symbol '%s' is not defined", l->require_defined[i]);
     }
     gc_sections(l);
+    merge_sections(l);
     prof_mark("resolve");
     reloc_prescan(l);
     prof_mark("prescan");

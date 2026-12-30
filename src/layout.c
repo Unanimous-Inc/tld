@@ -103,6 +103,7 @@ static void size_inputs(Link *l) {
             InputSection *is = &f->isecs[i];
             if (is->discarded || is->folded || is->outsec < 0) continue;
             if (is->outsec == OS_COMMENT || is->outsec == OS_SYMTAB) continue;
+            if (is->merge_carrier && is->merge_carrier != is) continue;
             add_insec(&os[is->outsec], is);
         }
     }

@@ -55,8 +55,7 @@ uint64_t sym_addr(Symbol *s) {
 static uint64_t local_addr(InputSection *isec, uint64_t value) {
     if (!isec) return 0;
     if (isec->discarded) return 0;
-    OutSection *os = &L->os[isec->outsec];
-    return os->vaddr + isec->out_off + value;
+    return isec_addr(L, isec, value);
 }
 
 void bss_alloc_reserved(Link *l, uint64_t size, uint64_t align, uint64_t *off_out);
@@ -465,7 +464,10 @@ static void reloc_apply_task(void *arg, size_t idx) {
 
         if (sr.is_local) {
             if (sr.is_abs) S = sr.value;
-            else S = local_addr(sr.isec, sr.value);
+            else if (sr.isec && sr.isec->merge_map && A >= 0) {
+                S = isec_addr(l, sr.isec, sr.value + (uint64_t)A);
+                A = 0;
+            } else S = local_addr(sr.isec, sr.value);
         } else if (sr.is_zero || sr.weak_undef) {
             S = 0;
         } else {

@@ -58,8 +58,7 @@ static uint64_t a64_local_addr(InputSection *isec, uint64_t value) {
     if (!isec) return 0;
     if (isec->discarded)
         die("relocation against discarded section %s", isec->name);
-    OutSection *os = &L->os[isec->outsec];
-    return os->vaddr + isec->out_off + value;
+    return isec_addr(L, isec, value);
 }
 
 static pthread_mutex_t a64_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -465,7 +464,10 @@ static void a64_apply_task(void *arg, size_t idx) {
         uint64_t S = 0;
         if (sr.is_local) {
             if (sr.is_abs) S = sr.value;
-            else S = a64_local_addr(sr.isec, sr.value);
+            else if (sr.isec && sr.isec->merge_map && A >= 0) {
+                S = isec_addr(l, sr.isec, sr.value + (uint64_t)A);
+                A = 0;
+            } else S = a64_local_addr(sr.isec, sr.value);
         } else if (sr.is_zero || sr.weak_undef) {
             S = 0;
         } else {

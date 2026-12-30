@@ -947,10 +947,8 @@ static ScriptRegion *find_region(Script *s, const char *name) {
 static uint64_t symbol_value(Link *l, Symbol *s) {
     if (!s) return 0;
     if (s->abs_sec == SHN_ABS) return s->value;
-    if (s->isec && s->isec->outsec >= 0) {
-        OutSection *o = &l->os[s->isec->outsec];
-        return o->vaddr + s->isec->out_off + s->value;
-    }
+    if (s->isec && s->isec->outsec >= 0)
+        return isec_addr(l, s->isec, s->value);
     if (s->state == 3 || s->state == 4)
         return l->os[OS_BSS].vaddr + s->common_off;
     return s->final_addr ? s->final_addr : s->value;

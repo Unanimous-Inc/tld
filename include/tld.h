@@ -198,6 +198,10 @@ typedef struct InputSection {
     uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
     int reloc_count;
     uint32_t *reloc_sec;  /* not used yet */
+    uint32_t *merge_map;  /* SHF_MERGE original offset -> carrier offset */
+    uint64_t merge_n;
+    uint32_t merge_entsize;
+    struct InputSection *merge_carrier;
 } InputSection;
 
 struct InputFile {
@@ -618,6 +622,10 @@ int tls_reloc_apply(Link *l, InputFile *f, InputSection *target, const Elf64_Rel
                     Symbol *gs, InputSection *sym_isec, uint64_t sym_value,
                     int is_local, int is_abs, int is_zero, int weak_undef,
                     uint64_t P, int64_t A);
+
+/* merge.c */
+void merge_sections(Link *l);
+uint64_t isec_addr(Link *l, InputSection *isec, uint64_t value);
 
 /* script.c */
 Script *script_load(Link *l, const char *path, int is_default);
