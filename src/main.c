@@ -497,6 +497,26 @@ static void expand_response_files(int argc, char **argv, int *out_argc, char ***
     *out_argv = args;
 }
 
+
+static void opt_join(char **dst, const char *val) {
+    if (!*dst || !**dst) {
+        *dst = xstrdup(val);
+        return;
+    }
+    size_t a = strlen(*dst), b = strlen(val);
+    char *n = xmalloc(a + 1 + b + 1);
+    memcpy(n, *dst, a);
+    n[a] = ':';
+    memcpy(n + a + 1, val, b + 1);
+    free(*dst);
+    *dst = n;
+}
+
+static void opt_add_str(char ***arr, size_t *n, const char *val) {
+    *arr = xrealloc(*arr, (*n + 1) * sizeof(char *));
+    (*arr)[(*n)++] = xstrdup(val);
+}
+
 static void print_link_map(Link *l, FILE *out) {
     fprintf(out, "Sections:\n");
     for (int id = 0; id < OS_COUNT; id++) {
@@ -571,6 +591,8 @@ int main(int argc, char **argv) {
     l->opt.hash_sysv = 0;
     l->opt.relro = 1;
     l->opt.undefined_version = 1;
+    l->opt.enable_new_dtags = 1;
+    l->opt.apply_dynamic_relocs = 1;
 
     InputSpec *specs = NULL;
     size_t nspecs = 0, capspecs = 0;
@@ -586,6 +608,66 @@ int main(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "-o") == 0 && i + 1 < argc) {
             l->opt.output = argv[++i];
+        } else if ((strcmp(a, "-I") == 0 || strcmp(a, "--dynamic-linker") == 0 || strcmp(a, "-dynamic-linker") == 0) && i + 1 < argc) {
+            l->opt.dynamic_linker = argv[++i];
+            l->opt.no_dynamic_linker = 0;
+        } else if (strncmp(a, "-I", 2) == 0 && a[2] && strcmp(a, "-I") != 0) {
+            l->opt.dynamic_linker = (char *)a + 2;
+            l->opt.no_dynamic_linker = 0;
+        } else if ((strcmp(a, "--init") == 0) && i + 1 < argc) {
+            l->opt.init_sym = argv[++i];
+        } else if (strncmp(a, "--init=", 7) == 0) {
+            l->opt.init_sym = (char *)a + 7;
+        } else if ((strcmp(a, "--fini") == 0) && i + 1 < argc) {
+            l->opt.fini_sym = argv[++i];
+        } else if (strncmp(a, "--fini=", 7) == 0) {
+            l->opt.fini_sym = (char *)a + 7;
+        } else if ((strcmp(a, "-F") == 0 || strcmp(a, "--filter") == 0) && i + 1 < argc) {
+            opt_add_str(&l->opt.filters, &l->opt.nfilters, argv[++i]);
+        } else if (strncmp(a, "--filter=", 9) == 0) {
+            opt_add_str(&l->opt.filters, &l->opt.nfilters, (char *)a + 9);
+        } else if ((strcmp(a, "-f") == 0 || strcmp(a, "--auxiliary") == 0) && i + 1 < argc) {
+            opt_add_str(&l->opt.auxiliaries, &l->opt.nauxiliaries, argv[++i]);
+        } else if (strncmp(a, "--auxiliary=", 12) == 0) {
+            opt_add_str(&l->opt.auxiliaries, &l->opt.nauxiliaries, (char *)a + 12);
+        } else if ((strcmp(a, "-P") == 0 || strcmp(a, "--depaudit") == 0 || strcmp(a, "--patchelf") == 0) && i + 1 < argc) {
+            opt_join(&l->opt.depaudit, argv[++i]);
+        } else if (strncmp(a, "--depaudit=", 11) == 0) {
+            opt_join(&l->opt.depaudit, (char *)a + 11);
+        } else if (strncmp(a, "--patchelf=", 11) == 0) {
+            opt_join(&l->opt.depaudit, (char *)a + 11);
+        } else if (strcmp(a, "--audit") == 0 && i + 1 < argc) {
+            opt_join(&l->opt.audit, argv[++i]);
+        } else if (strncmp(a, "--audit=", 8) == 0) {
+            opt_join(&l->opt.audit, (char *)a + 8);
+        } else if ((strcmp(a, "--rpath") == 0 || strcmp(a, "-R") == 0) && i + 1 < argc) {
+            opt_join(&l->opt.rpath, argv[++i]);
+        } else if (strncmp(a, "--rpath=", 8) == 0) {
+            opt_join(&l->opt.rpath, (char *)a + 8);
+        } else if (strcmp(a, "--rpath-link") == 0 && i + 1 < argc) {
+            i++;
+        } else if (strncmp(a, "--rpath-link=", 13) == 0) {
+            /* accepted for compatibility; search path for indirect deps */
+        } else if (strcmp(a, "--enable-new-dtags") == 0) {
+            l->opt.enable_new_dtags = 1;
+        } else if (strcmp(a, "--disable-new-dtags") == 0) {
+            l->opt.enable_new_dtags = 0;
+        } else if (strcmp(a, "--execute-only") == 0) {
+            l->opt.execute_only = 1;
+        } else if (strcmp(a, "--apply-dynamic-relocs") == 0) {
+            l->opt.apply_dynamic_relocs = 1;
+        } else if (strcmp(a, "--no-apply-dynamic-relocs") == 0) {
+            l->opt.apply_dynamic_relocs = 0;
+        } else if (strcmp(a, "--Bsymbolic") == 0) {
+            l->opt.symbolic_kind = 1;
+        } else if (strcmp(a, "--Bsymbolic-functions") == 0) {
+            l->opt.symbolic_kind = 2;
+        } else if (strcmp(a, "--Bsymbolic-non-weak") == 0) {
+            l->opt.symbolic_kind = 3;
+        } else if (strcmp(a, "--Bsymbolic-non-weak-functions") == 0) {
+            l->opt.symbolic_kind = 4;
+        } else if (strcmp(a, "--Bno-symbolic") == 0) {
+            l->opt.symbolic_kind = 0;
         } else if (strcmp(a, "-L") == 0 && i + 1 < argc) {
             l->opt.libdirs = xrealloc(l->opt.libdirs, (l->opt.nlibdirs + 1) * sizeof(char *));
             l->opt.libdirs[l->opt.nlibdirs++] = argv[++i];
@@ -784,6 +866,20 @@ int main(int argc, char **argv) {
             else if (strcmp(z, "relro") == 0) l->opt.relro = 1;
             else if (strcmp(z, "norelro") == 0) l->opt.relro = 0;
             else if (strcmp(z, "lazy") == 0) l->opt.now = 0;
+            else if (strcmp(z, "rodynamic") == 0) l->opt.rodynamic = 1;
+            else if (strcmp(z, "global") == 0) l->opt.flags1_extra |= 0x00000002u;
+            else if (strcmp(z, "initfirst") == 0) l->opt.flags1_extra |= 0x00000020u;
+            else if (strcmp(z, "interpose") == 0) l->opt.flags1_extra |= 0x00000400u;
+            else if (strcmp(z, "nodelete") == 0) l->opt.flags1_extra |= 0x00000008u;
+            else if (strcmp(z, "nodlopen") == 0) l->opt.flags1_extra |= 0x00000040u;
+            else if (strcmp(z, "nodump") == 0) l->opt.flags1_extra |= 0x00001000u;
+            else if (strcmp(z, "origin") == 0) l->opt.z_origin = 1;
+            else if (strcmp(z, "nodefaultlib") == 0) l->opt.z_nodefaultlib = 1;
+            else if (strcmp(z, "nocopyreloc") == 0) l->opt.nocopyreloc = 1;
+            else if (strcmp(z, "rewrite-endbr") == 0) l->opt.rewrite_endbr = 1;
+            else if (strcmp(z, "norewrite-endbr") == 0) l->opt.rewrite_endbr = 0;
+            else if (strcmp(z, "start-stop-visibility=protected") == 0) l->opt.start_stop_protected = 1;
+            else if (strcmp(z, "start-stop-visibility=hidden") == 0) l->opt.start_stop_protected = 0;
         } else if (strcmp(a, "-m") == 0 && i + 1 < argc) {
             const char *m = argv[++i];
             if (strcmp(m, "aarch64linux") == 0 || strcmp(m, "aarch64elf") == 0 ||
@@ -1059,6 +1155,8 @@ int main(int argc, char **argv) {
     build_outbuf(l);
     prof_mark("copy");
     reloc_apply(l);
+    dyn_apply_relocs(l);
+    if (l->opt.rewrite_endbr) rewrite_endbr(l);
     prof_mark("relocate");
     link_write(l);
     flush_outbuf(l);

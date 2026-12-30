@@ -865,5 +865,224 @@ else
     check elf32_targets 0 1
 fi
 
+
+
+# 39. dynamic linking option family (mold parity group 4)
+# 39a. -I / --dynamic-linker / --no-dynamic-linker
+"$TLD" -pie -I "$DL" -o "$OUT/dyn_interp" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check dyn_interp_run "$("$OUT/dyn_interp")" "hello from tld"
+readelf -lW "$OUT/dyn_interp" > "$OUT/check.out"
+grep -q "Requesting program interpreter: $DL" "$OUT/check.out"
+check dyn_interp_phdr 0 $?
+"$TLD" -pie --no-dynamic-linker -o "$OUT/dyn_nointerp" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+readelf -lW "$OUT/dyn_nointerp" > "$OUT/check.out"
+if grep -q "INTERP" "$OUT/check.out"; then check dyn_no_interp 1 0; else check dyn_no_interp 1 1; fi
+
+# 39b. --init / --fini
+cat > "$OUT/dyn_if.c" <<'CEOF'
+#include <stdio.h>
+void my_init(void) { puts("my_init"); }
+void my_fini(void) { puts("my_fini"); }
+int main(void) { puts("main"); return 0; }
+CEOF
+"$GCC" -c -fPIE "$OUT/dyn_if.c" -o "$OUT/dyn_if.o"
+"$TLD" -pie -I "$DL" --init=my_init --fini=my_fini -o "$OUT/dyn_if" \
+    "${CRT_PIE[@]}" "$OUT/dyn_if.o" -lc "${CRT_PIE_END[@]}"
+check dyn_init_fini_order "$("$OUT/dyn_if" | tr '\n' ' ')" "my_init main my_fini "
+readelf -dW "$OUT/dyn_if" > "$OUT/check.out"
+grep -q '(INIT)' "$OUT/check.out" && grep -q '(FINI)' "$OUT/check.out"
+check dyn_init_fini_tags 0 $?
+
+# 39c. filter, auxiliary, depaudit, audit
+"$TLD" -shared -soname libdynfoo.so -F libfilter.so -f libaux.so -P libdep.so \
+    --audit libaudit.so -o "$OUT/libdynfoo.so" "$OUT/foo.o"
+readelf -dW "$OUT/libdynfoo.so" > "$OUT/check.out"
+for tag in FILTER AUXILIARY DEPAUDIT AUDIT; do
+    if grep -q "($tag)" "$OUT/check.out"; then check "dyn_tag_$tag" 0 0; else check "dyn_tag_$tag" 0 1; fi
+done
+grep -q 'libfilter.so' "$OUT/check.out" && grep -q 'libaux.so' "$OUT/check.out" \
+    && grep -q 'libdep.so' "$OUT/check.out" && grep -q 'libaudit.so' "$OUT/check.out"
+check dyn_audit_strings 0 $?
+
+# 39d. rpath / rpath-link / enable-new-dtags / disable-new-dtags
+"$TLD" -shared --rpath /opt/one --rpath /opt/two --rpath-link "$OUT" \
+    -o "$OUT/libdynrpath.so" "$OUT/foo.o"
+readelf -dW "$OUT/libdynrpath.so" > "$OUT/check.out"
+grep -q 'RUNPATH.*\[/opt/one:/opt/two\]' "$OUT/check.out"
+check dyn_rpath_runpath 0 $?
+"$TLD" -shared --disable-new-dtags --rpath /opt/one -o "$OUT/libdynrpath2.so" "$OUT/foo.o"
+readelf -dW "$OUT/libdynrpath2.so" > "$OUT/check.out"
+if grep -q '(RPATH).*\[/opt/one\]' "$OUT/check.out" && ! grep -q RUNPATH "$OUT/check.out"; then
+    check dyn_rpath_disable_new 0 0
+else
+    check dyn_rpath_disable_new 0 1
+fi
+"$TLD" -shared --disable-new-dtags --enable-new-dtags --rpath /opt/one -o "$OUT/libdynrpath3.so" "$OUT/foo.o"
+readelf -dW "$OUT/libdynrpath3.so" > "$OUT/check.out"
+grep -q '(RUNPATH)' "$OUT/check.out"
+check dyn_rpath_enable_new 0 $?
+
+# 39e. -z relro/norelro/rodynamic and DT_FLAGS_1 flags
+"$TLD" -shared -z global -z initfirst -z interpose -z nodelete -z nodlopen -z nodump \
+    -z origin -z nodefaultlib -o "$OUT/libdynflags.so" "$OUT/foo.o"
+readelf -dW "$OUT/libdynflags.so" > "$OUT/check.out"
+grep -q '(FLAGS).*ORIGIN' "$OUT/check.out"
+check dyn_flags_origin 0 $?
+for tok in GLOBAL NODELETE INITFIRST NOOPEN ORIGIN INTERPOSE NODEFLIB NODUMP; do
+    if grep -q "(FLAGS_1).*$tok" "$OUT/check.out"; then check "dyn_flags1_$tok" 0 0; else check "dyn_flags1_$tok" 0 1; fi
+done
+"$TLD" -shared -z rodynamic -o "$OUT/libdynrod.so" "$OUT/foo.o"
+readelf -SW "$OUT/libdynrod.so" > "$OUT/check.out"
+line=$(grep ' \.dynamic ' "$OUT/check.out")
+if printf '%s\n' "$line" | grep -q 'A'; then
+    if printf '%s\n' "$line" | grep -q 'W'; then check dyn_rodynamic_section 0 1; else check dyn_rodynamic_section 0 0; fi
+else
+    check dyn_rodynamic_section 0 1
+fi
+readelf -lW "$OUT/libdynrod.so" > "$OUT/check.out"
+grep -E '^  DYNAMIC ' "$OUT/check.out" | grep -q ' R ' 
+check dyn_rodynamic_phdr 0 $?
+"$TLD" -shared -z norelro -o "$OUT/libdynnorelro.so" "$OUT/foo.o"
+readelf -lW "$OUT/libdynnorelro.so" > "$OUT/check.out"
+if grep -q GNU_RELRO "$OUT/check.out"; then check dyn_norelro 0 1; else check dyn_norelro 0 0; fi
+
+# 39f. -z start-stop-visibility=hidden|protected and __start_/__stop_
+cat > "$OUT/dyn_sect.s" <<'SEOF'
+.section mysection,"a"
+.globl mysection_sym
+mysection_sym:
+.byte 1,2,3,4,5,6,7,8
+.text
+.globl get_start
+get_start:
+ lea __start_mysection(%rip), %rax
+ ret
+.globl get_stop
+get_stop:
+ lea __stop_mysection(%rip), %rax
+ ret
+SEOF
+cat > "$OUT/dyn_sect_main.c" <<'CEOF'
+#include <stdio.h>
+char *get_start(void);
+char *get_stop(void);
+int main(void) { printf("%ld\n", (long)(get_stop() - get_start())); return 0; }
+CEOF
+"$GCC" -c "$OUT/dyn_sect.s" -o "$OUT/dyn_sect.o"
+"$GCC" -c -fPIE "$OUT/dyn_sect_main.c" -o "$OUT/dyn_sect_main.o"
+"$TLD" -shared -z start-stop-visibility=hidden -soname libdynsect.so -o "$OUT/libdynsect.so" "$OUT/dyn_sect.o"
+"$TLD" -pie -I "$DL" -o "$OUT/dyn_sect_hidden" "${CRT_PIE[@]}" "$OUT/dyn_sect_main.o" \
+    -L"$OUT" -ldynsect -lc "${CRT_PIE_END[@]}"
+check dyn_start_stop_hidden_run "$(LD_LIBRARY_PATH="$OUT" "$OUT/dyn_sect_hidden")" "8"
+readelf --dyn-syms "$OUT/libdynsect.so" > "$OUT/check.out"
+if grep -q '__start_mysection' "$OUT/check.out"; then check dyn_start_stop_hidden_dynsym 1 0; else check dyn_start_stop_hidden_dynsym 1 1; fi
+"$TLD" -shared -z start-stop-visibility=protected -soname libdynsect.so -o "$OUT/libdynsect.so" "$OUT/dyn_sect.o"
+readelf --dyn-syms "$OUT/libdynsect.so" > "$OUT/check.out"
+if grep -q 'PROTECTED.*__start_mysection' "$OUT/check.out" && grep -q 'PROTECTED.*__stop_mysection' "$OUT/check.out"; then
+    check dyn_start_stop_protected_dynsym 0 0
+else
+    check dyn_start_stop_protected_dynsym 0 1
+fi
+check dyn_start_stop_protected_run "$(LD_LIBRARY_PATH="$OUT" "$OUT/dyn_sect_hidden")" "8"
+
+# 39g. -z nocopyreloc
+cat > "$OUT/dyn_data.c" <<'CEOF'
+int dyn_data_val = 42;
+CEOF
+cat > "$OUT/dyn_data_main.c" <<'CEOF'
+#include <stdio.h>
+extern int dyn_data_val;
+int main(void) { printf("%d\n", dyn_data_val); return 0; }
+CEOF
+"$GCC" -fPIC -shared "$OUT/dyn_data.c" -o "$OUT/libdyndata.so"
+"$GCC" -fno-pic -c "$OUT/dyn_data_main.c" -o "$OUT/dyn_data_main_np.o"
+"$TLD" -no-pie -I "$DL" -o "$OUT/dyn_copy" "${CRT_NOPIE[@]}" "$OUT/dyn_data_main_np.o" \
+    "$OUT/libdyndata.so" -lc "${CRT_NOPIE_END[@]}"
+check dyn_copyreloc_run "$(LD_LIBRARY_PATH="$OUT" "$OUT/dyn_copy")" "42"
+if "$TLD" -no-pie -z nocopyreloc -I "$DL" -o "$OUT/dyn_copy_nc" "${CRT_NOPIE[@]}" \
+    "$OUT/dyn_data_main_np.o" "$OUT/libdyndata.so" -lc "${CRT_NOPIE_END[@]}" 2>"$OUT/nocopy.err"; then
+    check dyn_nocopyreloc_refused 1 0
+else
+    grep -q 'nocopyreloc' "$OUT/nocopy.err"
+    check dyn_nocopyreloc_refused 0 $?
+fi
+
+# 39h. -z rewrite-endbr / -z norewrite-endbr
+cat > "$OUT/dyn_endbr.c" <<'CEOF'
+int dyn_helper(void) { return 7; }
+int main(void) { return dyn_helper() == 7 ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O1 -fcf-protection=branch "$OUT/dyn_endbr.c" -o "$OUT/dyn_endbr.o"
+"$TLD" -pie -I "$DL" -z norewrite-endbr -o "$OUT/dyn_endbr_no" "${CRT_PIE[@]}" "$OUT/dyn_endbr.o" -lc "${CRT_PIE_END[@]}"
+"$TLD" -pie -I "$DL" -z rewrite-endbr -o "$OUT/dyn_endbr_rw" "${CRT_PIE[@]}" "$OUT/dyn_endbr.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/dyn_endbr_rw"; check dyn_endbr_rw_run 0 $?
+objdump -d "$OUT/dyn_endbr_no" > "$OUT/check.out"
+line=$(grep -A2 '<dyn_helper>:' "$OUT/check.out" | head -2 | tail -1)
+if printf '%s\n' "$line" | grep -q 'endbr64'; then check dyn_norewrite_endbr_kept 0 0; else check dyn_norewrite_endbr_kept 0 1; fi
+objdump -d "$OUT/dyn_endbr_rw" > "$OUT/check.out"
+line=$(grep -A2 '<dyn_helper>:' "$OUT/check.out" | head -2 | tail -1)
+if printf '%s\n' "$line" | grep -q 'nopl'; then check dyn_rewrite_endbr_nop 0 0; else check dyn_rewrite_endbr_nop 0 1; fi
+
+# 39i. --Bsymbolic family
+cat > "$OUT/dyn_top.c" <<'CEOF'
+int dyn_base(void) { return 2; }
+int dyn_top(void) { return dyn_base(); }
+CEOF
+cat > "$OUT/dyn_top_main.c" <<'CEOF'
+#include <stdio.h>
+int dyn_top(void);
+int dyn_base(void) { return 3; }
+int main(void) { printf("%d\n", dyn_top()); return 0; }
+CEOF
+"$GCC" -fPIC -c "$OUT/dyn_top.c" -o "$OUT/dyn_top.o"
+"$GCC" -fPIC -c "$OUT/dyn_top_main.c" -o "$OUT/dyn_top_main.o"
+"$TLD" -shared -soname libdyntop.so -o "$OUT/libdyntop.so" "$OUT/dyn_top.o"
+"$TLD" -pie -E -I "$DL" -o "$OUT/dyn_top_exe" "${CRT_PIE[@]}" "$OUT/dyn_top_main.o" \
+    -L"$OUT" -ldyntop -lc "${CRT_PIE_END[@]}"
+check dyn_bsymbolic_default "$(LD_LIBRARY_PATH="$OUT" "$OUT/dyn_top_exe")" "3"
+for opt in --Bsymbolic --Bsymbolic-functions --Bsymbolic-non-weak --Bsymbolic-non-weak-functions; do
+    "$TLD" -shared "$opt" -soname libdyntop.so -o "$OUT/libdyntop.so" "$OUT/dyn_top.o"
+    name=$(printf '%s' "$opt" | tr -d '-' | tr 'A-Z' 'a-z')
+    check "dyn_$name" "$(LD_LIBRARY_PATH="$OUT" "$OUT/dyn_top_exe")" "2"
+done
+"$TLD" -shared --Bsymbolic --Bno-symbolic -soname libdyntop.so -o "$OUT/libdyntop.so" "$OUT/dyn_top.o"
+check dyn_bno_symbolic "$(LD_LIBRARY_PATH="$OUT" "$OUT/dyn_top_exe")" "3"
+
+# 39j. --apply-dynamic-relocs / --no-apply-dynamic-relocs
+cat > "$OUT/dyn_apply.c" <<'CEOF'
+int dyn_apply_val = 5;
+int *dyn_apply_ptr = &dyn_apply_val;
+int main(void) { return *dyn_apply_ptr == 5 ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/dyn_apply.c" -o "$OUT/dyn_apply.o"
+"$TLD" -pie -I "$DL" --apply-dynamic-relocs -o "$OUT/dyn_apply" "${CRT_PIE[@]}" "$OUT/dyn_apply.o" -lc "${CRT_PIE_END[@]}"
+"$TLD" -pie -I "$DL" --no-apply-dynamic-relocs -o "$OUT/dyn_noapply" "${CRT_PIE[@]}" "$OUT/dyn_apply.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/dyn_apply"; check dyn_apply_run 0 $?
+"$OUT/dyn_noapply"; check dyn_noapply_run 0 $?
+runcheck dyn_apply_bytes python3 - "$OUT/dyn_apply" "$OUT/dyn_noapply" <<'PYEOF'
+import re, struct, subprocess, sys
+def target(path):
+    out = subprocess.check_output(['readelf', '-rW', path], text=True)
+    sh = subprocess.check_output(['readelf', '-SW', path], text=True)
+    m = re.search(r'\.data\s+PROGBITS\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)', sh)
+    dstart, dsize = int(m.group(1), 16), int(m.group(2), 16)
+    data = open(path, 'rb').read()
+    for m in re.finditer(r'^([0-9a-f]+)\s+0000000000000008\s+R_X86_64_RELATIVE\s+([0-9a-f]+)', out, re.M):
+        off, add = int(m.group(1), 16), int(m.group(2), 16)
+        if dstart <= off < dstart + dsize:
+            return struct.unpack('<Q', data[off:off + 8])[0], add
+    raise SystemExit('no relative relocation in .data')
+applied, addend = target(sys.argv[1])
+unapplied, _ = target(sys.argv[2])
+assert applied == addend, (applied, addend)
+assert unapplied == 0, unapplied
+PYEOF
+
+# 39k. --execute-only
+"$TLD" -pie -I "$DL" --execute-only -o "$OUT/dyn_xonly" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check dyn_execute_only_run "$("$OUT/dyn_xonly")" "hello from tld"
+readelf -lW "$OUT/dyn_xonly" > "$OUT/check.out"
+if grep -E '^  LOAD ' "$OUT/check.out" | grep -q '  E '; then check dyn_execute_only_phdr 0 0; else check dyn_execute_only_phdr 0 1; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

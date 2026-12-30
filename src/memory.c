@@ -67,7 +67,7 @@ void link_build_image(Link *l) {
         Elf64_Phdr *p = &ph[np++];
         memset(p, 0, sizeof(*p));
         p->p_type = PT_DYNAMIC;
-        p->p_flags = PF_R | PF_W;
+        p->p_flags = l->opt.rodynamic ? PF_R : (PF_R | PF_W);
         p->p_offset = os[OS_DYNAMIC].offset;
         p->p_vaddr = os[OS_DYNAMIC].vaddr;
         p->p_paddr = os[OS_DYNAMIC].vaddr;
@@ -233,6 +233,7 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
     dyn_finalize(l);
     build_outbuf(l);
     reloc_apply(l);
+    dyn_apply_relocs(l);
     link_build_image(l);
     return TLD_MEM_OK;
 }

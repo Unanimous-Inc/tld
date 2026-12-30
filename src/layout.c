@@ -210,7 +210,7 @@ void layout_sections(Link *l) {
         { OS_DATA_REL_RO, OS_PREINIT_ARRAY, OS_INIT_ARRAY, OS_FINI_ARRAY,
           OS_DYNAMIC, OS_GOT, OS_GOT_PLT, OS_DATA, OS_BSS, OS_TDATA, OS_TBSS, -1 }
     };
-    static const uint64_t seg_flags[3] = { PF_R, PF_R | PF_X, PF_R | PF_W };
+    uint64_t seg_flags[3] = { PF_R, l->opt.execute_only ? PF_X : (PF_R | PF_X), PF_R | PF_W };
 
     uint64_t hdr_end = ALIGN_UP(l->ehdr_size + (uint64_t)l->nphdr * l->phdr_size, 8);
 
