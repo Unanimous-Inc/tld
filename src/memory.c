@@ -145,7 +145,7 @@ void link_build_image(Link *l) {
     /* section headers */
     Elf64_Shdr *sh = (Elf64_Shdr *)(l->outbuf + l->shoff);
     memset(sh, 0, l->shnum * sizeof(Elf64_Shdr));
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
         if (o->shndx <= 0) continue;
         Elf64_Shdr *s = &sh[o->shndx];
@@ -232,6 +232,7 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
     tls_prepare(l);
     symtab_finalize(l);
     dyn_finalize(l);
+    debug_finalize(l);
     build_outbuf(l);
     reloc_apply(l);
     eh_frame_finalize(l);

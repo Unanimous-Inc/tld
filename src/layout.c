@@ -12,8 +12,11 @@ static void add_insec(OutSection *os, InputSection *is) {
 }
 
 void outsec_init(Link *l) {
+    l->os_cap = OS_COUNT + 32;
+    l->os = xcalloc((size_t)l->os_cap, sizeof(OutSection));
+    l->nos = OS_COUNT;
     OutSection *os = l->os;
-    memset(os, 0, sizeof(l->os));
+    memset(os, 0, (size_t)l->os_cap * sizeof(OutSection));
     struct { int id; const char *name; uint32_t type; uint64_t flags; uint64_t align; uint64_t entsize; } defs[] = {
         { OS_INTERP,          ".interp",             SHT_PROGBITS,    SHF_ALLOC,                       1,  0 },
         { OS_NOTE_BUILDID,    ".note.gnu.build-id",  SHT_NOTE,        SHF_ALLOC,                       4,  0 },
@@ -105,7 +108,7 @@ static void size_inputs(Link *l) {
             add_insec(&os[is->outsec], is);
         }
     }
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
         if (!o->is_input) continue;
         if (id == OS_INIT_ARRAY || id == OS_FINI_ARRAY || id == OS_PREINIT_ARRAY)
@@ -254,7 +257,7 @@ void layout_sections(Link *l) {
     Buf shstr = {0};
     buf_append_u8(&shstr, 0);
     int shndx = 1;
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
         if (!o->present) continue;
         if (id == OS_COMMENT) continue;
@@ -265,24 +268,81 @@ void layout_sections(Link *l) {
     }
     os[OS_SHSTRTAB].gen = shstr;
     os[OS_SHSTRTAB].size = shstr.len;
-    /* non-alloc sections placed after segments */
+    l->shnum = (uint64_t)shndx; /* includes null section */
+    (void)file_end;
+    layout_nonalloc_tail(l);
+}
+
+void layout_nonalloc_tail(Link *l) {
+    OutSection *os = l->os;
+    uint64_t file_end = ALIGN_UP(l->seg_off[2] + l->seg_filesz[2], 8);
     uint64_t noff = file_end;
-    int nonalloc_ids[] = { OS_SYMTAB, OS_STRTAB, OS_SHSTRTAB };
-    for (size_t i = 0; i < ARRAY_SIZE(nonalloc_ids); i++) {
-        int id = nonalloc_ids[i];
-        OutSection *o = &os[id];
-        if (!o->present) continue;
-        noff = ALIGN_UP(noff, o->align ? o->align : 1);
-        o->offset = noff;
-        o->vaddr = 0;
-        noff += o->size;
+    for (int phase = 0; phase < 4; phase++) {
+        int lo = 0, hi = 0;
+        if (phase == 0) { lo = OS_SYMTAB; hi = OS_SYMTAB + 1; }
+        else if (phase == 1) { lo = OS_STRTAB; hi = OS_STRTAB + 1; }
+        else if (phase == 2) { lo = OS_COUNT; hi = l->nos; }
+        else { lo = OS_SHSTRTAB; hi = OS_SHSTRTAB + 1; }
+        for (int id = lo; id < hi; id++) {
+            OutSection *o = &os[id];
+            if (!o->present) continue;
+            noff = ALIGN_UP(noff, o->align ? o->align : 1);
+            o->offset = noff;
+            o->vaddr = 0;
+            noff += o->size;
+        }
     }
     l->shoff = ALIGN_UP(noff, 8);
-    l->shnum = (uint64_t)shndx; /* includes null section */
     l->file_size = l->shoff + l->shnum * sizeof(Elf64_Shdr);
 }
 
 void layout_size_inputs(Link *l) { size_inputs(l); }
+
+int outsec_add(Link *l, const char *name, uint32_t type, uint64_t flags,
+               uint64_t align, uint64_t entsize) {
+    if (l->nos == l->os_cap) {
+        int ncap = l->os_cap * 2;
+        l->os = xrealloc(l->os, (size_t)ncap * sizeof(OutSection));
+        memset(&l->os[l->os_cap], 0, (size_t)(ncap - l->os_cap) * sizeof(OutSection));
+        l->os_cap = ncap;
+    }
+    int id = l->nos++;
+    OutSection *o = &l->os[id];
+    memset(o, 0, sizeof(*o));
+    o->name = name;
+    o->type = type;
+    o->flags = flags;
+    o->align = align ? align : 1;
+    o->entsize = entsize;
+    o->shndx = -1;
+    o->is_input = 1;
+    return id;
+}
+
+void extra_sections_prepare(Link *l) {
+    if (l->script) return;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs) continue;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (is->outsec != -2) continue;
+            int found = -1;
+            for (int id = OS_COUNT; id < l->nos; id++) {
+                if (strcmp(l->os[id].name, is->name) == 0) { found = id; break; }
+            }
+            if (found < 0) {
+                found = outsec_add(l, is->name, is->type, is->flags,
+                                   is->align, is->entsize);
+            } else {
+                OutSection *o = &l->os[found];
+                if (is->align > o->align) o->align = is->align;
+                o->flags |= (is->flags & SHF_COMPRESSED);
+            }
+            is->outsec = found;
+        }
+    }
+}
 
 typedef struct {
     int sec_id;
@@ -360,7 +420,7 @@ void build_outbuf(Link *l) {
     size_t workers = (size_t)pool_workers();
     size_t cap = 0, n = 0;
     CopyTask *tasks = NULL;
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &l->os[id];
         if (!o->present) continue;
         if (o->nins > 0) {

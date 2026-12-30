@@ -280,9 +280,14 @@ int parse_elf_file(InputFile *f) {
             }
             if (sh->sh_type != SHT_NULL && sh->sh_type != SHT_SYMTAB &&
                 sh->sh_type != SHT_STRTAB && sh->sh_type != SHT_RELA &&
-                sh->sh_type != SHT_REL && sh->sh_type != SHT_GROUP &&
-                (sh->sh_flags & SHF_ALLOC)) {
-                is->outsec = outsec_for_input(is->name, is->flags, is->type);
+                sh->sh_type != SHT_REL && sh->sh_type != SHT_GROUP) {
+                if (sh->sh_flags & SHF_ALLOC) {
+                    is->outsec = outsec_for_input(is->name, is->flags, is->type);
+                } else if (strncmp(is->name, ".debug", 6) == 0 ||
+                           strncmp(is->name, ".zdebug", 7) == 0 ||
+                           (sh->sh_flags & SHF_COMPRESSED)) {
+                    is->outsec = -2;
+                }
             }
         }
         if (!f->syms && f->nisec > 0) {

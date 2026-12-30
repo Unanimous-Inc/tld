@@ -68,7 +68,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | LTO (LLVM plugin, modern LTO) | plugin interface | [x] | LLVM gold plugin (`LLVMgold.so` / `liblto_plugin.so`) loaded via `-plugin`, `TLD_LTO_PLUGIN`, or search; full LTO from raw LLVM bitcode and ELF `.llvm.lto` (`SHT_LLVM_LTO`) sections; GCC LTO bytecode and ThinLTO index not supported |
 | Relocation relaxation | `--relax` / `--no-relax` | [ ] | GOTPCRELX left unrelaxed |
 | Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
-| Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [ ] | |
+| Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [x] | `.debug_*` sections passed through with relocations applied; `--compress-debug-sections=none,zlib,zlib:N,zstd,zstd:N` (and `-z compress-debug-sections=...`) emits gABI `SHF_COMPRESSED` zlib/zstd sections; `--compact-debug` DWARF compaction not implemented |
 | Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | |
 | RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [ ] | |
 | SHF_MERGE string merging | `.rodata.str*` | [ ] | concatenated today |
@@ -160,7 +160,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |
 | `--relax`, `--no-relax` | [ ] | |
 | `--fat-lto-objects`, `--no-fat-lto-objects` | [ ] | |
-| `--compact-debug`, `--compress-debug-sections=...` | [ ] | |
+| `--compact-debug`, `--compress-debug-sections=...` | [ ] | `--compress-debug-sections=none,zlib,zlib-gabi,zlib:N,zstd,zstd:N` and `-z compress-debug-sections=...` supported; `--compact-debug` (DWARF compaction) still missing |
 | `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | |
 | `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [ ] | |
 | `--warn-textrel`, `--warn-shared-textrel` | [ ] | |

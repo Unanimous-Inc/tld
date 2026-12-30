@@ -364,6 +364,7 @@ void reloc_prescan(Link *l) {
             if (ti >= (uint32_t)f->nisec) continue;
             InputSection *target = &f->isecs[ti];
             if (target->discarded || target->folded || target->outsec < 0) continue;
+            if (!(target->flags & SHF_ALLOC)) continue;
             if (ntasks == cap) {
                 cap = cap ? cap * 2 : 64;
                 tasks = xrealloc(tasks, cap * sizeof(PrescanTask));
@@ -559,6 +560,7 @@ void reloc_apply(Link *l) {
             if (ti >= (uint32_t)f->nisec) continue;
             InputSection *target = &f->isecs[ti];
             if (target->discarded || target->folded || target->outsec < 0) continue;
+            if (!(target->flags & SHF_ALLOC)) continue;
             if (ntasks == cap) {
                 cap = cap ? cap * 2 : 64;
                 tasks = xrealloc(tasks, cap * sizeof(RelaTask));
@@ -568,4 +570,61 @@ void reloc_apply(Link *l) {
     }
     if (ntasks) pool_parallel(reloc_apply_task, tasks, ntasks);
     free(tasks);
+}
+
+
+void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, size_t bufsize) {
+    if (!f->shdrs) return;
+    for (int si = 0; si < f->nisec; si++) {
+        Elf64_Shdr *rsh = &f->shdrs[si];
+        if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
+        if (rsh->sh_info != (uint32_t)is->index) continue;
+        if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
+        const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
+        size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+        for (size_t ri = 0; ri < n; ri++) {
+            const Elf64_Rela *r = &rels[ri];
+            uint32_t type = ELF64_R_TYPE(r->r_info);
+            uint32_t symidx = ELF64_R_SYM(r->r_info);
+            if (type == R_X86_64_NONE) continue;
+            SymRef sr;
+            get_symref(f, symidx, &sr);
+            uint64_t P = is->out_off + r->r_offset;
+            int64_t A = r->r_addend;
+            uint64_t S = 0;
+            if (sr.is_local) {
+                if (sr.is_abs) S = sr.value;
+                else if (sr.isec) S = local_addr(sr.isec, sr.value);
+            } else if (sr.is_zero || sr.weak_undef) {
+                S = 0;
+            } else if (sr.gs) {
+                S = sr.gs->final_addr;
+            }
+            size_t wsize = 0;
+            uint64_t val = 0;
+            int64_t sval = 0;
+            switch (type) {
+            case R_X86_64_64: wsize = 8; val = S + (uint64_t)A; break;
+            case R_X86_64_PC64: wsize = 8; val = S + (uint64_t)A - P; break;
+            case R_X86_64_32: wsize = 4; val = S + (uint64_t)A; break;
+            case R_X86_64_32S: wsize = 4; sval = (int64_t)(S + (uint64_t)A); val = (uint64_t)(int32_t)sval; break;
+            case R_X86_64_PC32:
+            case R_X86_64_PLT32: wsize = 4; sval = (int64_t)(S + (uint64_t)A - P); val = (uint64_t)(int32_t)sval; break;
+            case R_X86_64_16: wsize = 2; val = S + (uint64_t)A; break;
+            case R_X86_64_PC16: wsize = 2; val = S + (uint64_t)A - P; break;
+            case R_X86_64_8: wsize = 1; val = S + (uint64_t)A; break;
+            case R_X86_64_PC8: wsize = 1; val = S + (uint64_t)A - P; break;
+            case R_AARCH64_ABS64: wsize = 8; val = S + (uint64_t)A; break;
+            case R_AARCH64_PREL64: wsize = 8; val = S + (uint64_t)A - P; break;
+            case R_AARCH64_ABS32: wsize = 4; val = S + (uint64_t)A; break;
+            case R_AARCH64_PREL32: wsize = 4; val = S + (uint64_t)A - P; break;
+            case R_AARCH64_PREL16: wsize = 2; val = S + (uint64_t)A - P; break;
+            default:
+                die("%s: unsupported relocation type %u in debug section %s",
+                    f->path, type, is->name);
+            }
+            if (P + wsize > bufsize) continue;
+            memcpy(buf + P, &val, wsize);
+        }
+    }
 }

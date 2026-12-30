@@ -205,6 +205,7 @@ static void a64_prescan_task(void *arg, size_t idx) {
     if (ti >= (uint32_t)f->nisec) return;
     InputSection *target = &f->isecs[ti];
     if (target->discarded || target->outsec < 0) return;
+    if (!(target->flags & SHF_ALLOC)) return;
     const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
     size_t n = rsh->sh_size / sizeof(Elf64_Rela);
     int dynamic = l->opt.pie || l->opt.shared;
@@ -321,6 +322,7 @@ void aarch64_prescan(Link *l) {
             if (ti >= (uint32_t)f->nisec) continue;
             InputSection *target = &f->isecs[ti];
             if (target->discarded || target->outsec < 0) continue;
+            if (!(target->flags & SHF_ALLOC)) continue;
             if (ntasks == cap) {
                 cap = cap ? cap * 2 : 64;
                 tasks = xrealloc(tasks, cap * sizeof(A64Task));
@@ -446,6 +448,7 @@ static void a64_apply_task(void *arg, size_t idx) {
     if (ti >= (uint32_t)f->nisec) return;
     InputSection *target = &f->isecs[ti];
     if (target->discarded || target->outsec < 0) return;
+    if (!(target->flags & SHF_ALLOC)) return;
     OutSection *tos = &l->os[target->outsec];
     const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
     size_t n = rsh->sh_size / sizeof(Elf64_Rela);
@@ -643,6 +646,7 @@ void aarch64_apply(Link *l) {
             if (ti >= (uint32_t)f->nisec) continue;
             InputSection *target = &f->isecs[ti];
             if (target->discarded || target->outsec < 0) continue;
+            if (!(target->flags & SHF_ALLOC)) continue;
             if (ntasks == cap) {
                 cap = cap ? cap * 2 : 64;
                 tasks = xrealloc(tasks, cap * sizeof(A64ApplyTask));

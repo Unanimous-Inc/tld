@@ -1149,5 +1149,40 @@ fi
 readelf -SW "$OUT/eh_hdr_on" > "$OUT/check.out"
 grep -q '\.eh_frame_hdr' "$OUT/check.out"; check eh_frame_hdr_reenable 0 $?
 
+# 38. debug sections are kept, and --compress-debug-sections=zlib/zstd writes
+# gABI SHF_COMPRESSED sections whose DWARF still reads back
+cat > "$OUT/dbg.c" <<'CEOF'
+#include <stdio.h>
+int dbg_add(int a, int b) { return a + b; }
+int main(void) { printf("dbg %d\n", dbg_add(2, 3)); return 0; }
+CEOF
+"$GCC" -g -gz=none -c "$OUT/dbg.c" -o "$OUT/dbg.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/dbg" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_plain_run "$("$OUT/dbg")" "dbg 5"
+readelf -SW "$OUT/dbg" > "$OUT/check.out"
+grep -q '\.debug_info' "$OUT/check.out"; check dbg_plain_info 0 $?
+if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_plain_uncompressed 0 1; else check dbg_plain_uncompressed 0 0; fi
+readelf --debug-dump=info "$OUT/dbg" > "$OUT/dbg.info"
+grep -q 'DW_AT_name.*dbg_add' "$OUT/dbg.info"; check dbg_plain_dwarf 0 $?
+for algo in zlib zstd; do
+    if [ "$algo" = zlib ]; then magic=01000000; else magic=02000000; fi
+    "$TLD" -pie --compress-debug-sections=$algo --dynamic-linker "$DL" -o "$OUT/dbg_$algo" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+    check "dbg_${algo}_run" "$("$OUT/dbg_$algo")" "dbg 5"
+    readelf -SW "$OUT/dbg_$algo" > "$OUT/check.out"
+    if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check "dbg_${algo}_compressed" 0 0; else check "dbg_${algo}_compressed" 0 1; fi
+    info_off=$(grep '\.debug_info' "$OUT/check.out" | awk '{print $5}')
+    magic_got=$(dd if="$OUT/dbg_$algo" bs=1 skip=$((16#$info_off)) count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    check "dbg_${algo}_chdr" "$magic" "$magic_got"
+    readelf --debug-dump=info "$OUT/dbg_$algo" > "$OUT/dbg.info"
+    grep -q 'DW_AT_name.*dbg_add' "$OUT/dbg.info"; check "dbg_${algo}_dwarf" 0 $?
+done
+"$TLD" -pie -z compress-debug-sections=zlib --dynamic-linker "$DL" -o "$OUT/dbg_z" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_z_flag_run "$("$OUT/dbg_z")" "dbg 5"
+readelf -SW "$OUT/dbg_z" > "$OUT/check.out"
+if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_z_flag_compressed 0 0; else check dbg_z_flag_compressed 0 1; fi
+"$TLD" -pie --compress-debug-sections=zlib --compress-debug-sections=none --dynamic-linker "$DL" -o "$OUT/dbg_none" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/dbg_none" > "$OUT/check.out"
+if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_none_uncompressed 0 1; else check dbg_none_uncompressed 0 0; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
