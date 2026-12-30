@@ -2324,7 +2324,7 @@ k1=$(order_key "$OUT/order_shuf1")
 k2=$(order_key "$OUT/order_shuf1b")
 if [[ "$k1" == "$k2" ]]; then check shuffle_deterministic 0 0; else check shuffle_deterministic 0 1; fi
 seen_diff=0
-for seed in 1 2 3 4 5 6 7 8 11 13 17; do
+for seed in $(seq 1 64); do
     link_order "order_shuf_$seed" --shuffle-sections=$seed
     k=$(order_key "$OUT/order_shuf_$seed")
     if [[ "$k" != "$k1" ]]; then seen_diff=1; break; fi
