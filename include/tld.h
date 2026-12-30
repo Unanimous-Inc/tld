@@ -247,6 +247,7 @@ struct InputFile {
     Symbol **symmap;      /* per-symtab global symbol */
     int *local_got;       /* per-symtab index, -1 unset */
     int *local_plt;
+    Symbol **local_ifunc; /* per-symtab index, lazily created IFUNC symbols */
     /* dynamic (DSO) symbols */
     Elf64_Sym *dynsyms;
     size_t ndynsyms;
@@ -300,6 +301,7 @@ struct Symbol {
     InputFile *dso;
     uint64_t dso_size;
     uint64_t dso_value;
+    uint64_t resolver_addr;
     int dynsym_idx;
     uint32_t dynstr_off;
     uint32_t symtab_off;
@@ -384,6 +386,9 @@ typedef struct Link {
     size_t nglobal_syms;
     Symbol **sym_all;
     size_t nsym_all;
+    Symbol **xifuncs;
+    size_t nxifuncs;
+    size_t cap_xifuncs;
 
     DynReloc *dynrels;
     size_t ndynrels;

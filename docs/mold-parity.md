@@ -54,7 +54,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [x] | gnu default, sysv, both, none |
 | Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [x] | `--version-script`, `.gnu.version`, `.gnu.version_d`; `.symver` aliases |
 | TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [x] | `.tdata`/`.tbss` mapped into `PT_TLS`; `TPOFF32/64`, `GOTTPOFF`, `DTPMOD64`, `DTPOFF32/64`; static IE and LE models |
-| IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [ ] | |
+| IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [x] | global and local `STT_GNU_IFUNC` symbols resolve through PLT/GOT/data `R_X86_64_IRELATIVE` relocations; resolver address kept in symbol value |
 | Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | md5/sha1/sha256 compute the named digest over the zeroed image; fast is 32 bytes; uuid is v4-shaped; HEXSTRING emitted verbatim (mold build-id) |
 | Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [ ] | |
 | RELRO | `-z relro` / `-z norelro` | [x] | PT_GNU_RELRO emitted by default |

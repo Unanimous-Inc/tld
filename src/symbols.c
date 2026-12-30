@@ -659,10 +659,25 @@ void sym_finalize_addrs(Link *l) {
                     s->final_addr = s->value;
                     s->final_sec = -1;
                 } else if (s->isec) {
-                    s->final_addr = isec_addr(l, s->isec, s->value);
-                    s->final_sec = s->isec->merge_carrier
-                                       ? s->isec->merge_carrier->outsec
-                                       : s->isec->outsec;
+                    uint64_t addr = isec_addr(l, s->isec, s->value);
+                    int fsec = s->isec->merge_carrier
+                                   ? s->isec->merge_carrier->outsec
+                                   : s->isec->outsec;
+                    if (s->type == STT_GNU_IFUNC) {
+                        s->resolver_addr = addr;
+                        if (s->plt_idx >= 0) {
+                            s->final_addr = (l->machine == EM_AARCH64)
+                                ? aarch64_plt_entry_addr(l, s->plt_idx)
+                                : l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
+                            s->final_sec = OS_PLT;
+                        } else {
+                            s->final_addr = addr;
+                            s->final_sec = fsec;
+                        }
+                    } else {
+                        s->final_addr = addr;
+                        s->final_sec = fsec;
+                    }
                 }
                 break;
             case 3:
@@ -768,6 +783,22 @@ void sym_finalize_addrs(Link *l) {
                 s->final_addr = 0;
                 break;
             }
+        }
+    }
+    for (size_t i = 0; i < l->nxifuncs; i++) {
+        Symbol *s = l->xifuncs[i];
+        if (!s->isec || s->isec->outsec < 0) continue;
+        OutSection *os = &l->os[s->isec->outsec];
+        uint64_t addr = os->vaddr + s->isec->out_off + s->value;
+        s->resolver_addr = addr;
+        if (s->plt_idx >= 0) {
+            s->final_addr = (l->machine == EM_AARCH64)
+                ? aarch64_plt_entry_addr(l, s->plt_idx)
+                : l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
+            s->final_sec = OS_PLT;
+        } else {
+            s->final_addr = addr;
+            s->final_sec = s->isec->outsec;
         }
     }
 }
