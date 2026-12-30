@@ -1,4 +1,5 @@
 #include "tld.h"
+#include <fnmatch.h>
 #include <pthread.h>
 
 #define SYM_CHUNK 4096
@@ -732,25 +733,28 @@ void sym_finalize(Link *l) {
         for (size_t ai = 0; ai < nall; ai++) {
             Symbol *s = all[ai];
             if (s->state != 1 || s->abs_sec == SHN_ABS || s->visibility == STV_HIDDEN || s->ver_local) continue;
+            if (sym_lib_excluded(l, s)) continue;
             for (size_t i = 0; i < l->nexport_patterns; i++) {
-                const char *pat = l->export_patterns[i];
-                size_t plen = strlen(pat);
-                int match = 0;
-                if (pat[0] == '*' && pat[plen - 1] == '*') {
-                    match = strstr(s->name, pat + 1) != NULL;
-                } else if (pat[0] == '*') {
-                    match = strlen(s->name) >= plen - 1 &&
-                            strcmp(s->name + strlen(s->name) - (plen - 1), pat + 1) == 0;
-                } else if (pat[plen - 1] == '*') {
-                    match = strncmp(s->name, pat, plen - 1) == 0;
-                } else {
-                    match = strcmp(s->name, pat) == 0;
-                }
-                if (match) {
+                if (fnmatch(l->export_patterns[i], s->name, 0) == 0) {
                     sym_ensure_dynsym(l, s);
                     s->is_exported = 1;
+                    if (l->opt.shared) s->preemptible = 1;
                     break;
                 }
+            }
+        }
+    }
+    if (l->opt.warn_common) {
+        for (size_t oi = 0; oi < l->nordered; oi++) {
+            InputFile *f = l->ordered[oi];
+            if (!f->is_obj || !f->syms || !f->symmap) continue;
+            for (size_t i = 1; i < f->nsyms; i++) {
+                Elf64_Sym *es = &f->syms[i];
+                if (es->st_shndx != SHN_COMMON || es->st_name == 0) continue;
+                if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
+                Symbol *s = f->symmap[i];
+                if (!s || s->file == f) continue;
+                warn("%s: multiple common symbols: %s", f->path, s->name);
             }
         }
     }
