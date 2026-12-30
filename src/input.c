@@ -30,36 +30,67 @@ int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
     if (type == SHT_FINI_ARRAY) return OS_FINI_ARRAY;
     if (type == SHT_PREINIT_ARRAY) return OS_PREINIT_ARRAY;
 
-    if (strncmp(name, ".text", 5) == 0 && (name[5] == 0 || name[5] == '.'))
-        return OS_TEXT;
-    if (strncmp(name, ".gnu.linkonce.t.", 16) == 0) return OS_TEXT;
-    if (strcmp(name, ".toc") == 0 || strcmp(name, ".got") == 0) return OS_GOT;
-    if (strcmp(name, ".init") == 0) return OS_INIT;
-    if (strcmp(name, ".fini") == 0) return OS_FINI;
-    if (strncmp(name, ".rodata", 7) == 0 && (name[7] == 0 || name[7] == '.'))
-        return OS_RODATA;
-    if (strncmp(name, ".gnu.linkonce.r.", 16) == 0) return OS_RODATA;
-    if (strncmp(name, ".gcc_except_table", 17) == 0) return OS_RODATA;
-    if (strncmp(name, ".eh_frame", 9) == 0) {
-        if (strcmp(name, ".eh_frame_hdr") == 0) return -1;
-        if (strcmp(name, ".eh_frame") == 0) return OS_EH_FRAME;
-        return -1;
+    if (name[0] == '.') {
+        switch (name[1]) {
+        case 't':
+            if (strncmp(name, ".text", 5) == 0 && (name[5] == 0 || name[5] == '.'))
+                return OS_TEXT;
+            if (strcmp(name, ".toc") == 0) return OS_GOT;
+            break;
+        case 'g':
+            if (strncmp(name, ".gnu.linkonce.t.", 16) == 0) return OS_TEXT;
+            if (strncmp(name, ".gnu.linkonce.r.", 16) == 0) return OS_RODATA;
+            if (strncmp(name, ".gnu.linkonce.d.", 16) == 0) return OS_DATA;
+            if (strncmp(name, ".gcc_except_table", 17) == 0) return OS_RODATA;
+            if (strcmp(name, ".got") == 0) return OS_GOT;
+            break;
+        case 'i':
+            if (strcmp(name, ".init") == 0) return OS_INIT;
+            if (strncmp(name, ".init_array", 11) == 0) return OS_INIT_ARRAY;
+            break;
+        case 'f':
+            if (strcmp(name, ".fini") == 0) return OS_FINI;
+            if (strncmp(name, ".fini_array", 11) == 0) return OS_FINI_ARRAY;
+            break;
+        case 'r':
+            if (strncmp(name, ".rodata", 7) == 0 && (name[7] == 0 || name[7] == '.'))
+                return OS_RODATA;
+            break;
+        case 'e':
+            if (strncmp(name, ".eh_frame", 9) == 0) {
+                if (strcmp(name, ".eh_frame_hdr") == 0) return -1;
+                if (strcmp(name, ".eh_frame") == 0) return OS_EH_FRAME;
+                return -1;
+            }
+            break;
+        case 'd':
+            if (strncmp(name, ".data.rel.ro", 12) == 0) return OS_DATA_REL_RO;
+            if (strncmp(name, ".data", 5) == 0 && (name[5] == 0 || name[5] == '.'))
+                return OS_DATA;
+            if (strncmp(name, ".dtors", 6) == 0) return OS_FINI_ARRAY;
+            break;
+        case 's':
+            if (strncmp(name, ".sdata", 6) == 0) return OS_DATA;
+            if (strncmp(name, ".sbss", 5) == 0) return OS_BSS;
+            break;
+        case 'b':
+            if (strncmp(name, ".bss", 4) == 0 && (name[4] == 0 || name[4] == '.'))
+                return OS_BSS;
+            break;
+        case 'p':
+            if (strncmp(name, ".preinit_array", 14) == 0) return OS_PREINIT_ARRAY;
+            break;
+        case 'c':
+            if (strncmp(name, ".ctors", 6) == 0) return OS_INIT_ARRAY;
+            break;
+        case 'n':
+            if (strncmp(name, ".note.gnu.build-id", 18) == 0) return OS_NOTE_BUILDID;
+            if (strncmp(name, ".note", 5) == 0) return OS_NOTE_PROPERTY;
+            break;
+        default:
+            break;
+        }
     }
-    if (strncmp(name, ".data.rel.ro", 12) == 0) return OS_DATA_REL_RO;
-    if (strncmp(name, ".data", 5) == 0 && (name[5] == 0 || name[5] == '.'))
-        return OS_DATA;
-    if (strncmp(name, ".gnu.linkonce.d.", 16) == 0) return OS_DATA;
-    if (strncmp(name, ".sdata", 6) == 0) return OS_DATA;
-    if (strncmp(name, ".bss", 4) == 0 && (name[4] == 0 || name[4] == '.'))
-        return OS_BSS;
-    if (strncmp(name, ".sbss", 5) == 0) return OS_BSS;
-    if (strncmp(name, ".init_array", 11) == 0) return OS_INIT_ARRAY;
-    if (strncmp(name, ".fini_array", 11) == 0) return OS_FINI_ARRAY;
-    if (strncmp(name, ".preinit_array", 14) == 0) return OS_PREINIT_ARRAY;
-    if (strncmp(name, ".ctors", 6) == 0) return OS_INIT_ARRAY;
-    if (strncmp(name, ".dtors", 6) == 0) return OS_FINI_ARRAY;
-    if (strncmp(name, ".note.gnu.build-id", 18) == 0) return OS_NOTE_BUILDID;
-    if (strncmp(name, ".note", 5) == 0) return OS_NOTE_PROPERTY;
 
     if (flags & SHF_EXECINSTR) return OS_TEXT;
     if (flags & SHF_WRITE) return OS_DATA;
@@ -280,6 +311,7 @@ int parse_elf_file(InputFile *f) {
 
     if (f->is_obj) {
         f->isecs = thread_alloc((size_t)f->nisec * sizeof(InputSection));
+        int xshndx_i = -1;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             Elf64_Shdr *sh = &f->shdrs[i];
@@ -331,6 +363,13 @@ int parse_elf_file(InputFile *f) {
                     f->strtab_size = f->shdrs[sh->sh_link].sh_size;
                 }
             }
+            if (sh->sh_type == SHT_SYMTAB_SHNDX && xshndx_i < 0 &&
+                sh->sh_link < (uint32_t)f->nisec &&
+                f->shdrs[sh->sh_link].sh_type == SHT_SYMTAB &&
+                f->shdrs[sh->sh_link].sh_offset <= f->size &&
+                sh->sh_offset <= f->size) {
+                xshndx_i = i;
+            }
             if (sh->sh_type != SHT_NULL && sh->sh_type != SHT_SYMTAB &&
                 sh->sh_type != SHT_STRTAB && sh->sh_type != SHT_RELA &&
                 sh->sh_type != SHT_REL && sh->sh_type != SHT_GROUP) {
@@ -347,31 +386,22 @@ int parse_elf_file(InputFile *f) {
             /* object with no symbol table is effectively empty */
         }
         if (f->nsyms && !f->strtab) die("%s: symbol table without string table", f->path);
-        if (f->syms) {
-            for (int i = 0; i < f->nisec; i++) {
-                Elf64_Shdr *sh = &f->shdrs[i];
-                if (sh->sh_type != SHT_SYMTAB_SHNDX) continue;
-                if (sh->sh_link >= (uint32_t)f->nisec) continue;
-                Elf64_Shdr *ss = &f->shdrs[sh->sh_link];
-                if (ss->sh_type != SHT_SYMTAB) continue;
-                if (ss->sh_offset <= f->size && sh->sh_offset <= f->size) {
-                    f->sym_xshndx = (const uint32_t *)(f->data + sh->sh_offset);
-                    f->sym_nxshndx = sh->sh_size / 4;
-                    break;
-                }
-            }
+        if (f->syms && xshndx_i >= 0) {
+            Elf64_Shdr *sh = &f->shdrs[xshndx_i];
+            f->sym_xshndx = (const uint32_t *)(f->data + sh->sh_offset);
+            f->sym_nxshndx = sh->sh_size / 4;
         }
         if (f->nsyms) {
-            f->symmap = thread_alloc(f->nsyms * sizeof(Symbol *));
-            f->local_got = thread_alloc(f->nsyms * sizeof(int));
-            f->local_plt = thread_alloc(f->nsyms * sizeof(int));
-            for (size_t i = 0; i < f->nsyms; i++) {
-                f->local_got[i] = -1;
-                f->local_plt[i] = -1;
-            }
+            size_t ns = f->nsyms;
+            uint8_t *mem = thread_alloc(ns * sizeof(Symbol *) + 2 * ns * sizeof(int));
+            f->symmap = (Symbol **)mem;
+            f->local_got = (int *)(mem + ns * sizeof(Symbol *));
+            f->local_plt = f->local_got + ns;
+            memset(f->local_got, 0xff, 2 * ns * sizeof(int));
         }
     } else {
         /* shared library: dynsym + dynstr */
+        int dyn_i = -1;
         for (int i = 0; i < f->nisec; i++) {
             Elf64_Shdr *sh = &f->shdrs[i];
             if (sh->sh_type == SHT_GNU_HASH) {
@@ -380,6 +410,8 @@ int parse_elf_file(InputFile *f) {
             } else if (sh->sh_type == SHT_HASH) {
                 f->sysv_hash = (const uint32_t *)(f->data + sh->sh_offset);
                 f->sysv_hash_size = sh->sh_size;
+            } else if (sh->sh_type == SHT_DYNAMIC && dyn_i < 0) {
+                dyn_i = i;
             }
             if (sh->sh_type == SHT_DYNSYM) {
                 f->dynsyms = (Elf64_Sym *)(f->data + sh->sh_offset);
@@ -388,9 +420,10 @@ int parse_elf_file(InputFile *f) {
                     f->dynstr = (const char *)(f->data + f->shdrs[sh->sh_link].sh_offset);
             }
         }
-        for (int i = 0; i < f->nisec; i++) {
-            Elf64_Shdr *sh = &f->shdrs[i];
-            if (sh->sh_type == SHT_DYNAMIC && f->dynstr) {
+        if (dyn_i >= 0 && f->dynstr) {
+            for (int i = dyn_i; i < f->nisec; i++) {
+                Elf64_Shdr *sh = &f->shdrs[i];
+                if (sh->sh_type != SHT_DYNAMIC) continue;
                 Elf64_Dyn *d = (Elf64_Dyn *)(f->data + sh->sh_offset);
                 size_t n = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
                 for (size_t j = 0; j < n; j++) {
