@@ -79,6 +79,18 @@ Results land in `bench/results/last.md` and `bench/results/last.json`, with the
 machine's load average recorded beside them. `bench/gen_corpus.py` writes the
 corpus under `bench/corpus/gen`; `bench/bench.py` runs the linkers.
 
+`benchmark/bench.py` times one workload from mold's own ELF benchmark suite
+(default `~/.capy/work/mold-bench/suite/bench`) through each linker N times and
+prints per-linker medians with the load average after every run. Runs go back to
+back without the writeback settle sleeps of the full harness; pass `--settle`
+when a sample must be waited out, `--linkers name=path,...` to pick binaries and
+`--csv` for result rows only:
+
+```sh
+benchmark/bench.py firefox-release -n 5
+benchmark/bench.py clickhouse-release --linkers tld=/path/to/tld,mold --settle
+```
+
 ## Benchmark snapshot
 
 tld on `beasted` (loadavg 3.25 during the run), medians over repeated runs,
