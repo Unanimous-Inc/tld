@@ -1356,5 +1356,27 @@ check shf_merge_dedup 0 $?
 # 39. arm32 EABI (ELFCLASS32) target suite
 if bash tests/arm32.sh "$TLD" "$OUT"; then pass=$((pass+1)); else fail=$((fail+1)); fi
 
+# 40. IFUNC: STT_GNU_IFUNC resolver and R_X86_64_IRELATIVE relocation
+cat > "$OUT/ifunc.c" <<'CEOF'
+#include <stdio.h>
+static int ifunc_impl(int x) { return x + 100; }
+static int (*resolve_test_ifunc(void))(int) { return ifunc_impl; }
+int test_ifunc(int) __attribute__((ifunc("resolve_test_ifunc")));
+int (*test_ifunc_ptr)(int) = test_ifunc;
+int main(void) {
+    printf("ifunc %d %d\n", test_ifunc(1), test_ifunc_ptr(5));
+    return 0;
+}
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/ifunc.c" -o "$OUT/ifunc.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/ifunc_pie" "${CRT_PIE[@]}" "$OUT/ifunc.o" -lc "${CRT_PIE_END[@]}"
+check ifunc_run "$("$OUT/ifunc_pie")" "ifunc 101 105"
+readelf -rW "$OUT/ifunc_pie" > "$OUT/check.out"
+grep -q 'R_X86_64_IRELATIVE' "$OUT/check.out"
+check ifunc_irelative 0 $?
+readelf -sW "$OUT/ifunc_pie" > "$OUT/check.out"
+grep -qE 'IFUNC .* test_ifunc' "$OUT/check.out"
+check ifunc_symbol_type 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

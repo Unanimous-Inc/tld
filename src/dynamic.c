@@ -242,13 +242,15 @@ static uint64_t local_sym_addr(InputFile *f, uint32_t idx) {
 
 static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n) {
     buf_zero(b, n * 24);
+    uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE :
+                        (l->machine == EM_S390) ? R_390_RELATIVE :
+                        (l->machine == EM_RISCV) ? R_RISCV_RELATIVE : R_X86_64_RELATIVE;
+    uint32_t irel_type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
     for (size_t i = 0; i < n; i++) {
         DynReloc *d = &arr[i];
         uint64_t target = dynrel_target(l, d);
-        uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE :
-                            (l->machine == EM_S390) ? R_390_RELATIVE :
-                            (l->machine == EM_RISCV) ? R_RISCV_RELATIVE : R_X86_64_RELATIVE;
-        uint32_t symidx = (d->type == rel_type) ? 0
+        (void)0;
+        uint32_t symidx = (d->type == rel_type || d->type == irel_type) ? 0
                           : (d->sym && d->sym->dynsym_idx > 0 ? (uint32_t)d->sym->dynsym_idx : 0);
         uint64_t addend = d->addend;
         if (d->type == rel_type) {
@@ -269,6 +271,9 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n) {
             }
             if (!d->sym && !d->is_local && d->got_kind == 2 && d->got_off == 0)
                 S = l->os[OS_DYNAMIC].vaddr;
+            addend = S + d->addend;
+        } else if (d->type == irel_type) {
+            uint64_t S = d->sym ? d->sym->resolver_addr : 0;
             addend = S + d->addend;
         }
         Elf64_Rela r;
@@ -305,7 +310,8 @@ void dyn_finalize(Link *l) {
                 es.st_shndx = (s->final_sec >= 0 && os[s->final_sec].shndx > 0)
                                 ? (uint16_t)os[s->final_sec].shndx
                                 : SHN_ABS;
-                es.st_value = tls_sym_st_value(l, s);
+                es.st_value = (s->type == STT_GNU_IFUNC)
+                                ? s->resolver_addr : tls_sym_st_value(l, s);
                 es.st_size = s->sym_size;
             }
             es.st_other = s->visibility;

@@ -59,7 +59,8 @@ void symtab_finalize(Link *l) {
             else if (s->final_sec >= 0 && l->os[s->final_sec].shndx > 0)
                 es.st_shndx = (uint16_t)l->os[s->final_sec].shndx;
             else es.st_shndx = SHN_ABS;
-            es.st_value = tls_sym_st_value(l, s);
+            es.st_value = (s->type == STT_GNU_IFUNC)
+                            ? s->resolver_addr : tls_sym_st_value(l, s);
             es.st_size = s->sym_size;
             es.st_info = ELF64_ST_INFO(bind, type);
         } else {
