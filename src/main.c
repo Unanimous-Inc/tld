@@ -302,6 +302,17 @@ static void map_item_task(void *arg, size_t idx) {
     struct stat st;
     if (fstat(fd, &st) < 0) { it->err = errno; close(fd); it->ok = 0; return; }
     size_t sz = (size_t)st.st_size;
+    if (sz) {
+        void *m = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (m != MAP_FAILED) {
+            close(fd);
+            it->data = m;
+            it->size = sz;
+            it->is_lto = lto_is_lto_data(m, sz);
+            it->ok = 1;
+            return;
+        }
+    }
     uint8_t *buf = thread_alloc(sz ? sz : 1);
     size_t done = 0;
     while (done < sz) {
@@ -2165,7 +2176,9 @@ int main(int argc, char **argv) {
     process_defsyms(l);
     if (l->script) script_assign_inputs(l, l->script);
     if (l->script) script_prepare_symbols(l, l->script);
+    prof_mark("script");
     sym_finalize(l);
+    prof_mark("symfin");
     if (l->opt.relocatable) {
         if (l->machine == EM_PPC64)
             die("relocatable (-r) output is not supported for PowerPC64");
@@ -2196,6 +2209,7 @@ int main(int argc, char **argv) {
     }
     prof_mark("resolve");
     gc_sections(l);
+    prof_mark("gc");
     zero_to_bss_sections(l);
     sym_check_undefined(l);
     prof_mark("gc");
