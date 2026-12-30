@@ -8,6 +8,7 @@ typedef struct {
     InputSection *is;
     const Elf64_Rela *rels;
     size_t nrels;
+    Digest base;
 } IcfSec;
 
 enum { ICF_NONE = 0, ICF_SAFE = 1, ICF_ALL = 2 };
@@ -43,22 +44,6 @@ static int digest_eq(const Digest *x, const Digest *y) {
 static int digest_less(const Digest *x, const Digest *y) {
     if (x->a != y->a) return x->a < y->a;
     return x->b < y->b;
-}
-
-static void find_relocs(InputFile *f, InputSection *is, const Elf64_Rela **rels, size_t *nrels) {
-    *rels = NULL;
-    *nrels = 0;
-    if (!f->shdrs) return;
-    int idx = is->index;
-    for (int i = 0; i < f->nisec; i++) {
-        Elf64_Shdr *sh = &f->shdrs[i];
-        if (sh->sh_type != SHT_RELA || sh->sh_entsize != sizeof(Elf64_Rela)) continue;
-        if ((uint32_t)sh->sh_info == (uint32_t)idx) {
-            *rels = (const Elf64_Rela *)(f->data + sh->sh_offset);
-            *nrels = sh->sh_size / sizeof(Elf64_Rela);
-            return;
-        }
-    }
 }
 
 /* ---------- address significance (safe mode) ---------- */
@@ -274,7 +259,7 @@ static void hash_target(Digest *d, const Target *t, const uint64_t *cls, int use
     }
 }
 
-static void compute_digest(const IcfSec *s, const uint64_t *cls, int use_cls, Digest *out) {
+static void compute_base_digest(IcfSec *s) {
     Digest d = { 0x243f6a8885a308d3ULL, 0x13198a2e03707344ULL };
     InputSection *is = s->is;
     d_bytes(&d, is->data, is->size);
@@ -284,6 +269,12 @@ static void compute_digest(const IcfSec *s, const uint64_t *cls, int use_cls, Di
     d_mix(&d, is->align);
     d_mix(&d, is->outsec);
     d_mix(&d, s->nrels);
+    s->base = d;
+}
+
+static void compute_digest(const IcfSec *s, const uint64_t *cls, int use_cls, Digest *out) {
+    Digest d = s->base;
+    InputSection *is = s->is;
     for (size_t i = 0; i < s->nrels; i++) {
         const Elf64_Rela *r = &s->rels[i];
         d_mix(&d, r->r_offset);
@@ -365,34 +356,52 @@ void icf_fold(Link *l) {
 
     compute_address_significance(l);
 
-    size_t n = 0;
+    size_t n = 0, cap = 0;
+    IcfSec *secs = NULL;
+    const Elf64_Rela **rbyidx = NULL;
+    size_t *nrelbyidx = NULL;
+    int rcap = 0;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
+        if (f->nisec > rcap) {
+            rcap = f->nisec;
+            rbyidx = xrealloc(rbyidx, (size_t)rcap * sizeof(*rbyidx));
+            nrelbyidx = xrealloc(nrelbyidx, (size_t)rcap * sizeof(*nrelbyidx));
+        }
+        memset(rbyidx, 0, (size_t)f->nisec * sizeof(*rbyidx));
+        memset(nrelbyidx, 0, (size_t)f->nisec * sizeof(*nrelbyidx));
+        if (f->shdrs) {
+            for (int si = 0; si < f->nisec; si++) {
+                Elf64_Shdr *sh = &f->shdrs[si];
+                if (sh->sh_type != SHT_RELA || sh->sh_entsize != sizeof(Elf64_Rela)) continue;
+                uint32_t ti = sh->sh_info;
+                if (ti >= (uint32_t)f->nisec || rbyidx[ti]) continue;
+                rbyidx[ti] = (const Elf64_Rela *)(f->data + sh->sh_offset);
+                nrelbyidx[ti] = sh->sh_size / sizeof(Elf64_Rela);
+            }
+        }
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             is->folded = 0;
             is->folded_into = NULL;
             is->icf_idx = -1;
             if (!icf_eligible(l, is)) continue;
-            is->icf_idx = (int)n++;
-        }
-    }
-    if (n < 2) return;
-
-    IcfSec *secs = xcalloc(n, sizeof(IcfSec));
-    size_t k = 0;
-    for (size_t oi = 0; oi < l->nordered; oi++) {
-        InputFile *f = l->ordered[oi];
-        if (!f->is_obj || !f->isecs) continue;
-        for (int i = 0; i < f->nisec; i++) {
-            InputSection *is = &f->isecs[i];
-            if (is->icf_idx < 0) continue;
-            IcfSec *s = &secs[k++];
+            if (n == cap) {
+                cap = cap ? cap * 2 : 256;
+                secs = xrealloc(secs, cap * sizeof(IcfSec));
+            }
+            is->icf_idx = (int)n;
+            IcfSec *s = &secs[n++];
             s->is = is;
-            find_relocs(f, is, &s->rels, &s->nrels);
+            s->rels = rbyidx[i];
+            s->nrels = nrelbyidx[i];
+            compute_base_digest(s);
         }
     }
+    free(rbyidx);
+    free(nrelbyidx);
+    if (n < 2) { free(secs); return; }
 
     Digest *dig = xmalloc(n * sizeof(Digest));
     uint64_t *cls = xmalloc(n * sizeof(uint64_t));
@@ -412,14 +421,13 @@ void icf_fold(Link *l) {
 
     /* Group by final class id, choose lowest-index section as leader. */
     size_t *leader = xmalloc(n * sizeof(size_t));
-    for (size_t i = 0; i < n; i++) leader[i] = nclasses;
+    memset(leader, 0xff, n * sizeof(size_t));
     for (size_t i = 0; i < n; i++) {
         size_t c = (size_t)cls[i];
-        if (leader[c] == nclasses) leader[c] = i;
-    }
-    for (size_t i = 0; i < n; i++) {
-        size_t c = (size_t)cls[i];
-        if (leader[c] == i) continue;
+        if (leader[c] == SIZE_MAX) {
+            leader[c] = i;
+            continue;
+        }
         IcfSec *a = &secs[i];
         IcfSec *b = &secs[leader[c]];
         if (!secs_equal(a, b, cls)) continue;
