@@ -82,23 +82,23 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Option | Status | Notes |
 |---|---|---|
 | `--help`, `-v`/`--version`, `-V` | [x] | printed |
-| `-(`, `--start-group`, `-)`, `--end-group` | [ ] | archives not grouped yet |
-| `-C DIR`, `--directory DIR` | [ ] | |
+| `-(`, `--start-group`, `-)`, `--end-group` | [x] | archives in a group rescanned until no new members are pulled |
+| `-C DIR`, `--directory DIR` | [x] | changes cwd while keeping earlier relative inputs absolute |
 | `-L DIR`, `--library-path DIR` | [x] | |
 | `@FILE` response files | [x] | |
 | `-l LIBNAME`, `--library LIBNAME` | [x] | `.so`, `.a`, linker-script `GROUP` |
 | `-o FILE`, `--output FILE` | [x] | |
 | `-m TARGET` | [x] | x86-64, AArch64 LE, i386 (`elf_i386`) and ARM EABI (`armelf_linux_eabi`) targets |
 | `--Bdynamic`, `--dy`, `--Bstatic`, `--dn`, `--static` | [x]/[x] | flags accepted; `-static` selects `.a` archives |
-| `--start-lib`, `--end-lib` | [ ] | |
+| `--start-lib`, `--end-lib` | [x] | objects included only when they resolve an undefined symbol |
 | `--whole-archive`, `--no-whole-archive` | [x] | |
-| `--push-state`, `--pop-state` | [ ] | |
-| `--as-needed`, `--no-as-needed` | [x]/[ ] | accepted/ignored; every DSO is NEEDED |
-| `--no-undefined`, `-z defs`, `-z undefs`, `--unresolved-symbols=...`, `--warn-unresolved-symbols`, `--error-unresolved-symbols` | [x]/[ ] | default strict resolution only |
-| `--require-defined SYMBOL`, `-u SYMBOL`/`--undefined SYMBOL`, `--undefined-glob PATTERN` | [x]/[ ] | require-defined and -u supported; glob pending |
+| `--push-state`, `--pop-state` | [x] | saves and restores whole-archive, as-needed and -Bstatic state |
+| `--as-needed`, `--no-as-needed` | [x]/[x] | as-needed DSOs enter DT_NEEDED only when they resolve a symbol |
+| `--no-undefined`, `-z defs`, `-z undefs`, `--unresolved-symbols=...`, `--warn-unresolved-symbols`, `--error-unresolved-symbols` | [x]/[x] | strict by default; -z undefs / --unresolved-symbols=ignore-all allows unresolved |
+| `--require-defined SYMBOL`, `-u SYMBOL`/`--undefined SYMBOL`, `--undefined-glob PATTERN` | [x]/[x] | all forms accepted, pull archive members and require definitions; glob pending |
 | `--allow-multiple-definition` | [x] | |
-| `--wrap SYMBOL` | [ ] | |
-| `--defsym=SYMBOL=VALUE` | [ ] | |
+| `--wrap SYMBOL` | [x] | references resolve to __wrap_SYMBOL and __real_SYMBOL resolves to the definition |
+| `--defsym=SYMBOL=VALUE` | [x] | absolute numeric value or alias to another symbol with offset |
 | `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [x] | all five supported; symbol lists accept whitespace/newline patterns and globs |
 | `--dynamic-list=FILE`, `--dynamic-list-data` | [x] | version-script-style symbol list exports listed patterns; `--dynamic-list-data` exports all non-function data symbols |
 | `--exclude-libs LIB,...` | [x] | comma/colon-separated archive basenames or `ALL`; excluded archive symbols are not automatically exported |
