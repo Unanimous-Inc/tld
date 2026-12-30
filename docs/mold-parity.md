@@ -49,7 +49,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Copy relocations | `R_X86_64_COPY`, `-z nocopyreloc` | [x] | aliases in one DSO share a copy in `.bss`; non-PIE absolute references promote to copy/canonical PLT (mold copyrel, abs-reloc-promotion) |
 | Symbol tables in output | `.symtab`, `.strtab` | [x] | default on, `-s` strips |
 | Section header control | `-z sectionheader` / `-z nosectionheader` | [x] / [ ] | section headers emitted |
-| `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [ ] | concatenated; `.eh_frame_hdr` generation missing |
+| `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [x] | concatenated; `.eh_frame_hdr` binary-search table emitted by default (CIE/FDE parse, pcrel sdata4 entries, PT_GNU_EH_FRAME), `--no-eh-frame-hdr` drops section and phdr |
 | `.hash` (SysV) | `--hash-style=sysv` | [x] | |
 | `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [x] | gnu default, sysv, both, none |
 | Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [x] | `--version-script`, `.gnu.version`, `.gnu.version_d`; `.symver` aliases |
@@ -68,7 +68,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | LTO (LLVM plugin, modern LTO) | plugin interface | [x] | LLVM gold plugin (`LLVMgold.so` / `liblto_plugin.so`) loaded via `-plugin`, `TLD_LTO_PLUGIN`, or search; full LTO from raw LLVM bitcode and ELF `.llvm.lto` (`SHT_LLVM_LTO`) sections; GCC LTO bytecode and ThinLTO index not supported |
 | Relocation relaxation | `--relax` / `--no-relax` | [x] | x86-64 GOTPCRELX/REX_GOTPCRELX: mov from GOT becomes `lea`, indirect call becomes direct call, for local definitions; on by default, `--no-relax` keeps the GOT path |
 | Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
-| Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [ ] | |
+| Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [x] | `.debug_*` sections passed through with relocations applied; `--compress-debug-sections=none,zlib,zlib:N,zstd,zstd:N` (and `-z compress-debug-sections=...`) emits gABI `SHF_COMPRESSED` zlib/zstd sections; `--compact-debug` DWARF compaction not implemented |
 | Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | |
 | RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [x] | writable+executable input sections land in a `.rwx` section and its own RWE LOAD segment; warns by default, `--error-rwx-segments` refuses, `--no-warn-rwx-segments` / `--no-error-rwx-segments` turn each off |
 | SHF_MERGE string merging | `.rodata.str*` | [x] | SHF_STRINGS `.rodata.str*` and fixed-size SHF_MERGE sections are deduplicated and shared; symbols and relocations into merged sections are remapped (`tests/run.sh` shf_merge) |
@@ -141,7 +141,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, preserves relocations |
 | `--repro` | [x] | tarball reproducer as `<output>.tar` with `command` replay file and input files; `TLD_REPRO=1` enables it too (tests: repro_tar_*, repro_rebuild_identical, repro_deterministic) |
 | `-T FILE`, `--script FILE` | [x] | library `GROUP`/`INPUT`/`AS_NEEDED` plus SECTIONS/MEMORY placement and assignments |
-| `--eh-frame-hdr`, `--no-eh-frame-hdr` | [ ] | accepted, section not generated |
+| `--eh-frame-hdr`, `--no-eh-frame-hdr` | [x] | emits `.eh_frame_hdr` and PT_GNU_EH_FRAME (default on) or suppresses them |
 | `--hash-style [sysv,gnu,both,none]` | [x] | |
 | `--version-script FILE`, `--undefined-version`, `--no-undefined-version` | [x] | version script parsing, global/local patterns |
 | `--dynamic-linker FILE`/`-I FILE`, `--no-dynamic-linker` | [x]/[x] | PT_INTERP from either spelling; `--no-dynamic-linker` omits PT_INTERP |
@@ -168,7 +168,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |
 | `--relax`, `--no-relax` | [x] | x86-64 GOTPCRELX relaxation |
 | `--fat-lto-objects`, `--no-fat-lto-objects` | [x] | fat LTO objects link their native code with `--fat-lto-objects`, LTO IR by default (tests: fat_lto_native_*, fat_lto_ir_*) |
-| `--compact-debug`, `--compress-debug-sections=...` | [ ] | |
+| `--compact-debug`, `--compress-debug-sections=...` | [ ] | `--compress-debug-sections=none,zlib,zlib-gabi,zlib:N,zstd,zstd:N` and `-z compress-debug-sections=...` supported; `--compact-debug` (DWARF compaction) still missing |
 | `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | |
 | `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [x] | RWX LOAD segment diagnostics |
 | `--warn-textrel`, `--warn-shared-textrel`, `--no-warn-textrel` | [x] | text relocation diagnostics |

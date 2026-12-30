@@ -131,6 +131,7 @@ void gc_sections(Link *l) {
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             if (is->discarded || is->outsec < 0) continue;
+            if (is->outsec >= OS_COUNT) continue;
             if (is->gc_live) continue;
             is->discarded = 1;
             removed++;

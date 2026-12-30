@@ -160,6 +160,13 @@ typedef struct {
     int color;
     int undefined_version;
     int machine;      /* ELF e_machine target (0 = detect from inputs) */
+    int eh_frame_hdr; /* emit .eh_frame_hdr */
+    int compress_debug; /* 0 none, 1 zlib, 2 zstd */
+    int compress_level;
+    int separate_debug_file;
+    const char *debug_file;
+    int gdb_index;
+    int detach;
     char **libdirs;
     size_t nlibdirs;
     int nmagic;
@@ -431,8 +438,9 @@ typedef struct Link {
     size_t nordered;
     size_t capordered;
     Archive *archives;
-    OutSection os[OS_MAX_OUTSEC];
+    OutSection *os;
     int nos;
+    int os_cap;
 
     Symbol **sym_buckets;
     size_t sym_buckets_size;
@@ -613,6 +621,12 @@ void icf_fold(Link *l);
 
 /* layout.c */
 void outsec_init(Link *l);
+int outsec_add(Link *l, const char *name, uint32_t type, uint64_t flags,
+               uint64_t align, uint64_t entsize);
+void extra_sections_prepare(Link *l);
+void layout_nonalloc_tail(Link *l);
+void debug_finalize(Link *l);
+void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, size_t bufsize);
 void layout_size_inputs(Link *l);
 void repro_write(Link *l);
 void layout_sections(Link *l);
@@ -642,6 +656,10 @@ void rewrite_endbr(Link *l);
 
 /* gc.c */
 void gc_sections(Link *l);
+
+/* ehframe.c */
+void eh_frame_prepare(Link *l);
+void eh_frame_finalize(Link *l);
 
 /* reloc.c */
 void reloc_prescan(Link *l);

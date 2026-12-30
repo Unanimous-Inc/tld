@@ -932,6 +932,36 @@ static void parse_section_start(Link *l, const char *spec, const char *opt) {
     free(name);
 }
 
+static void parse_compress_debug(Link *l, const char *v) {
+    l->opt.compress_level = 0;
+    if (strcmp(v, "none") == 0) { l->opt.compress_debug = 0; return; }
+    if (strcmp(v, "zlib") == 0 || strcmp(v, "zlib-gabi") == 0) {
+        l->opt.compress_debug = 1;
+        l->opt.compress_level = 1;
+        return;
+    }
+    if (strncmp(v, "zlib:", 5) == 0) {
+        int lv = atoi(v + 5);
+        if (lv < 0 || lv > 9) die("invalid zlib compression level: %s", v);
+        l->opt.compress_debug = lv == 0 ? 0 : 1;
+        l->opt.compress_level = lv;
+        return;
+    }
+    if (strcmp(v, "zstd") == 0) {
+        l->opt.compress_debug = 2;
+        l->opt.compress_level = 3;
+        return;
+    }
+    if (strncmp(v, "zstd:", 5) == 0) {
+        int lv = atoi(v + 5);
+        if (lv < 1 || lv > 22) die("invalid zstd compression level: %s", v);
+        l->opt.compress_debug = 2;
+        l->opt.compress_level = lv;
+        return;
+    }
+    die("unknown --compress-debug-sections argument: %s", v);
+}
+
 int main(int argc, char **argv) {
     if (elf32_target_requested(argc, argv)) return elf32_target_main(argc, argv);
     int drv_status = 0;
@@ -951,6 +981,7 @@ int main(int argc, char **argv) {
     l->opt.hash_sysv = 0;
     l->opt.relro = 1;
     l->opt.undefined_version = 1;
+    l->opt.eh_frame_hdr = 1;
     l->opt.enable_new_dtags = 1;
     l->opt.apply_dynamic_relocs = 1;
     l->opt.relax = 1;
@@ -1231,6 +1262,10 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(a, "--no-build-id") == 0) {
             l->opt.build_id = 0;
+        } else if (strcmp(a, "--compress-debug-sections") == 0 && i + 1 < argc) {
+            parse_compress_debug(l, argv[++i]);
+        } else if (strncmp(a, "--compress-debug-sections=", 26) == 0) {
+            parse_compress_debug(l, a + 26);
         } else if (strcmp(a, "--version-script") == 0 && i + 1 < argc) {
             l->opt.version_script = argv[++i];
         } else if (strncmp(a, "--version-script=", 17) == 0) {
@@ -1496,6 +1531,8 @@ int main(int argc, char **argv) {
             else if (strcmp(z, "relro") == 0) l->opt.relro = 1;
             else if (strcmp(z, "norelro") == 0) l->opt.relro = 0;
             else if (strcmp(z, "lazy") == 0) l->opt.now = 0;
+            else if (strncmp(z, "compress-debug-sections=", 24) == 0)
+                parse_compress_debug(l, z + 24);
             else if (strcmp(z, "rodynamic") == 0) l->opt.rodynamic = 1;
             else if (strcmp(z, "global") == 0) l->opt.flags1_extra |= 0x00000002u;
             else if (strcmp(z, "initfirst") == 0) l->opt.flags1_extra |= 0x00000020u;
@@ -1644,8 +1681,11 @@ int main(int argc, char **argv) {
             l->opt.warn_textrel = 0;
         } else if (strcmp(a, "--warn-shared-textrel") == 0) {
             l->opt.warn_textrel = 2;
-        } else if (strcmp(a, "--eh-frame-hdr") == 0 ||
-                   strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
+        } else if (strcmp(a, "--eh-frame-hdr") == 0) {
+            l->opt.eh_frame_hdr = 1;
+        } else if (strcmp(a, "--no-eh-frame-hdr") == 0) {
+            l->opt.eh_frame_hdr = 0;
+        } else if (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
             /* accepted, ignored */
         } else if (strncmp(a, "-", 1) == 0) {
             /* unknown option: ignore to stay compatible with driver invocations */
@@ -1894,6 +1934,7 @@ int main(int argc, char **argv) {
     trace_symbols(l);
 
     prof_mark("register");
+    extra_sections_prepare(l);
     process_defsyms(l);
     if (l->script) script_assign_inputs(l, l->script);
     if (l->script) script_prepare_symbols(l, l->script);
@@ -1927,6 +1968,7 @@ int main(int argc, char **argv) {
 
     icf_fold(l);
     layout_size_inputs(l);
+    eh_frame_prepare(l);
     tls_pre_layout(l);
     l->has_dynamic = (l->ndsos > 0) || l->opt.shared || (l->ndynrels > 0) || (l->nplt > 0) ||
                      l->opt.static_pie;
@@ -1955,10 +1997,12 @@ int main(int argc, char **argv) {
     tls_prepare(l);
     symtab_finalize(l);
     dyn_finalize(l);
+    debug_finalize(l);
     prof_mark("finalize");
     build_outbuf(l);
     prof_mark("copy");
     reloc_apply(l);
+    eh_frame_finalize(l);
     dyn_apply_relocs(l);
     if (l->opt.rewrite_endbr) rewrite_endbr(l);
     prof_mark("relocate");
