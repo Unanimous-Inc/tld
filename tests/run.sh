@@ -2285,6 +2285,87 @@ check zero_to_bss_run "$("$OUT/ztb_bss")" "ztb 5 3"
 s_plain=$(stat -c %s "$OUT/ztb_plain"); s_bss=$(stat -c %s "$OUT/ztb_bss")
 [[ $((s_plain - s_bss)) -ge 8192 ]]
 check zero_to_bss_size 0 $?
+# 39. --separate-debug-file moves .debug_* into a .dbg file with .gnu_debuglink
+"$TLD" -pie --separate-debug-file --dynamic-linker "$DL" -o "$OUT/dbg_sep" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_sep_run "$("$OUT/dbg_sep")" "dbg 5"
+readelf -SW "$OUT/dbg_sep" > "$OUT/check.out"
+if grep -q '\.debug_info' "$OUT/check.out"; then check dbg_sep_no_debug 0 1; else check dbg_sep_no_debug 0 0; fi
+grep -q '\.gnu_debuglink' "$OUT/check.out"; check dbg_sep_debuglink 0 $?
+test -f "$OUT/dbg_sep.dbg"; check dbg_sep_file 0 $?
+readelf -SW "$OUT/dbg_sep.dbg" > "$OUT/check.out"
+grep -q '\.debug_info' "$OUT/check.out"; check dbg_sep_file_debug 0 $?
+grep -q '\.symtab' "$OUT/check.out"; check dbg_sep_file_symtab 0 $?
+readelf --debug-dump=info "$OUT/dbg_sep.dbg" > "$OUT/dbg.info"
+grep -q 'DW_AT_name.*dbg_add' "$OUT/dbg.info"; check dbg_sep_dwarf 0 $?
+"$TLD" -pie --separate-debug-file="$OUT/custom.dbg" --no-detach --compress-debug-sections=zlib --dynamic-linker "$DL" -o "$OUT/dbg_sep2" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_sep2_run "$("$OUT/dbg_sep2")" "dbg 5"
+test -f "$OUT/custom.dbg"; check dbg_sep_custom_file 0 $?
+readelf -SW "$OUT/custom.dbg" > "$OUT/check.out"
+if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_sep2_compressed 0 0; else check dbg_sep2_compressed 0 1; fi
+python3 - "$OUT/dbg_sep2" "$OUT/custom.dbg" <<'PY'
+import struct, sys, zlib
+binpath, dbgpath = sys.argv[1], sys.argv[2]
+data = open(binpath, 'rb').read()
+import subprocess, re
+out = subprocess.check_output(['readelf', '-SW', binpath], text=True)
+m = [l for l in out.splitlines() if '.gnu_debuglink' in l][0]
+mm = re.search(r'\.gnu_debuglink\s+PROGBITS\s+[0-9a-f]+\s+([0-9a-f]+)\s+([0-9a-f]+)', m)
+off = int(mm.group(1), 16); size = int(mm.group(2), 16)
+sec = data[off:off+size]
+dbg = open(dbgpath, 'rb').read()
+name = b'custom.dbg'
+pad = (4 - (len(name) + 1) % 4) % 4
+want = name + b'\0' + b'\0' * pad + struct.pack('<I', zlib.crc32(dbg) & 0xffffffff)
+assert sec == want, (sec.hex(), want.hex())
+print('ok')
+PY
+check dbg_sep_debuglink_crc 0 $?
+"$TLD" -pie --separate-debug-file --no-separate-debug-file --dynamic-linker "$DL" -o "$OUT/dbg_embed" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/dbg_embed" > "$OUT/check.out"
+grep -q '\.debug_info' "$OUT/check.out"; check dbg_no_sep_embeds 0 $?
+if grep -q '\.gnu_debuglink' "$OUT/check.out"; then check dbg_no_sep_no_link 0 1; else check dbg_no_sep_no_link 0 0; fi
+"$TLD" -pie --detach --separate-debug-file="$OUT/detached.dbg" --dynamic-linker "$DL" -o "$OUT/dbg_det" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_detach_run "$("$OUT/dbg_det")" "dbg 5"
+test -f "$OUT/detached.dbg"; check dbg_detach_file 0 $?
+
+echo "$pass passed, $fail failed"
+# 40. --compact-debug deduplicates .debug_str and --gdb-index builds .gdb_index
+cat > "$OUT/dbg_second.c" <<'CEOF'
+int dbg_second(int alpha, int beta) { return alpha - beta; }
+CEOF
+for dw in 4 5; do
+    "$GCC" -g -gdwarf-$dw -gz=none -ffunction-sections -c "$OUT/dbg.c" -o "$OUT/dbg_a$dw.o"
+    "$GCC" -g -gdwarf-$dw -gz=none -ffunction-sections -c "$OUT/dbg_second.c" -o "$OUT/dbg_b$dw.o"
+    "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/dbg_plain$dw" "${CRT_PIE[@]}" "$OUT/dbg_a$dw.o" "$OUT/dbg_b$dw.o" -lc "${CRT_PIE_END[@]}"
+    "$TLD" -pie --compact-debug --dynamic-linker "$DL" -o "$OUT/dbg_cmp$dw" "${CRT_PIE[@]}" "$OUT/dbg_a$dw.o" "$OUT/dbg_b$dw.o" -lc "${CRT_PIE_END[@]}"
+    check "dbg_cmp${dw}_run" "$("$OUT/dbg_cmp$dw")" "dbg 5"
+    plain_str=$(readelf -SW "$OUT/dbg_plain$dw" | awk '/\.debug_str /{print $6}')
+    cmp_str=$(readelf -SW "$OUT/dbg_cmp$dw" | awk '/\.debug_str /{print $6}')
+    if [ $((16#$cmp_str)) -lt $((16#$plain_str)) ]; then check "dbg_cmp${dw}_smaller" 0 0; else check "dbg_cmp${dw}_smaller" 0 1; fi
+    readelf --debug-dump=info "$OUT/dbg_cmp$dw" > "$OUT/dbg.info"
+    grep -q 'DW_AT_name.*dbg_add' "$OUT/dbg.info"; check "dbg_cmp${dw}_add" 0 $?
+    grep -q 'DW_AT_name.*dbg_second' "$OUT/dbg.info"; check "dbg_cmp${dw}_second" 0 $?
+    "$TLD" -pie --gdb-index --dynamic-linker "$DL" -o "$OUT/dbg_idx$dw" "${CRT_PIE[@]}" "$OUT/dbg_a$dw.o" "$OUT/dbg_b$dw.o" -lc "${CRT_PIE_END[@]}"
+    check "dbg_idx${dw}_run" "$("$OUT/dbg_idx$dw")" "dbg 5"
+    readelf -SW "$OUT/dbg_idx$dw" > "$OUT/check.out"
+    grep -q '\.gdb_index' "$OUT/check.out"; check "dbg_idx${dw}_section" 0 $?
+    readelf --debug-dump=info --debug-dump=gdb_index "$OUT/dbg_idx$dw" > "$OUT/dbg_idx.info"
+    grep -q 'dbg_add: 0' "$OUT/dbg_idx.info"; check "dbg_idx${dw}_add" 0 $?
+    grep -q 'dbg_second: 1' "$OUT/dbg_idx.info"; check "dbg_idx${dw}_second" 0 $?
+done
+# 41. --gdb-index follows --separate-debug-file and survives --compact-debug with compression
+"$TLD" -pie --separate-debug-file --no-detach --compact-debug --gdb-index \
+    --compress-debug-sections=zlib --dynamic-linker "$DL" -o "$OUT/dbg_sepidx" \
+    "${CRT_PIE[@]}" "$OUT/dbg_a5.o" "$OUT/dbg_b5.o" -lc "${CRT_PIE_END[@]}"
+check dbg_sepidx_run "$("$OUT/dbg_sepidx")" "dbg 5"
+readelf -SW "$OUT/dbg_sepidx" > "$OUT/check.out"
+if grep -q '\.gdb_index' "$OUT/check.out"; then check dbg_sepidx_main_clean 0 1; else check dbg_sepidx_main_clean 0 0; fi
+grep -q '\.gnu_debuglink' "$OUT/check.out"; check dbg_sepidx_debuglink 0 $?
+readelf -SW "$OUT/dbg_sepidx.dbg" > "$OUT/check.out"
+grep -q '\.gdb_index' "$OUT/check.out"; check dbg_sepidx_in_dbg 0 $?
+readelf --debug-dump=info --debug-dump=gdb_index "$OUT/dbg_sepidx.dbg" > "$OUT/dbg_idx.dbg"
+grep -q 'dbg_add: 0' "$OUT/dbg_idx.dbg"; check dbg_sepidx_add 0 $?
+grep -q 'DW_AT_name.*dbg_second' "$OUT/dbg_idx.dbg"; check dbg_sepidx_second 0 $?
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

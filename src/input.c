@@ -1,4 +1,6 @@
 #include "tld.h"
+#include <zlib.h>
+#include <zstd.h>
 
 static int read_file(const char *path, uint8_t **data, size_t *size) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -288,6 +290,31 @@ int parse_elf_file(InputFile *f) {
             is->outsec = -1;
             if (sh->sh_type == SHT_NOBITS) is->data = NULL;
             else is->data = f->data + sh->sh_offset;
+            if ((sh->sh_flags & SHF_COMPRESSED) && !(sh->sh_flags & SHF_ALLOC) &&
+                is->data && sh->sh_size >= sizeof(Elf64_Chdr)) {
+                Elf64_Chdr *ch = (Elf64_Chdr *)is->data;
+                size_t csize = sh->sh_size - sizeof(Elf64_Chdr);
+                uint8_t *raw = xmalloc(ch->ch_size ? (size_t)ch->ch_size : 1);
+                if (ch->ch_type == ELFCOMPRESS_ZLIB) {
+                    uLongf dl = (uLongf)ch->ch_size;
+                    int rc = uncompress(raw, &dl, is->data + sizeof(Elf64_Chdr), (uLong)csize);
+                    if (rc != Z_OK || dl != ch->ch_size)
+                        die("%s: corrupted compressed section %s", f->path, is->name);
+                } else if (ch->ch_type == ELFCOMPRESS_ZSTD) {
+                    size_t rc = ZSTD_decompress(raw, (size_t)ch->ch_size,
+                                                is->data + sizeof(Elf64_Chdr), csize);
+                    if (ZSTD_isError(rc) || rc != ch->ch_size)
+                        die("%s: corrupted compressed section %s", f->path, is->name);
+                } else {
+                    die("%s: unsupported compression type %u in %s", f->path,
+                        ch->ch_type, is->name);
+                }
+                is->data = raw;
+                is->size = ch->ch_size;
+                is->mem_size = ch->ch_size;
+                if (ch->ch_addralign) is->align = ch->ch_addralign;
+                is->flags &= ~(uint64_t)SHF_COMPRESSED;
+            }
             if (sh->sh_type == SHT_SYMTAB) {
                 f->syms = (Elf64_Sym *)is->data;
                 f->nsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;

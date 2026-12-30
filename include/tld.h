@@ -168,6 +168,7 @@ typedef struct {
     int separate_debug_file;
     const char *debug_file;
     int gdb_index;
+    int compact_debug;
     int detach;
     int sectionheader;          /* emit a section header table */
     int keep_text_section_prefix;
@@ -399,6 +400,7 @@ typedef struct OutSection {
     uint64_t vaddr;
     int is_input;
     int present;
+    int detached;
     int shndx;
     uint32_t name_off;
     uint32_t sh_link;
@@ -581,6 +583,9 @@ typedef struct Link {
     char *textrel_sec;
     Symbol **common_syms;
     size_t ncommon;
+
+    int debuglink_id;
+    int gdb_index_id;
 
     char **dep_files;
     size_t ndep_files;

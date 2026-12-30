@@ -68,8 +68,8 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | LTO (LLVM plugin, modern LTO) | plugin interface | [x] | LLVM gold plugin (`LLVMgold.so` / `liblto_plugin.so`) loaded via `-plugin`, `TLD_LTO_PLUGIN`, or search; full LTO from raw LLVM bitcode and ELF `.llvm.lto` (`SHT_LLVM_LTO`) sections; GCC LTO bytecode and ThinLTO index not supported |
 | Relocation relaxation | `--relax` / `--no-relax` | [x] | x86-64 GOTPCRELX/REX_GOTPCRELX: mov from GOT becomes `lea`, indirect call becomes direct call, for local definitions; on by default, `--no-relax` keeps the GOT path |
 | Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
-| Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [x] | `.debug_*` sections passed through with relocations applied; `--compress-debug-sections=none,zlib,zlib:N,zstd,zstd:N` (and `-z compress-debug-sections=...`) emits gABI `SHF_COMPRESSED` zlib/zstd sections; `--compact-debug` DWARF compaction not implemented |
-| Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | |
+| Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [x] | `.debug_*` sections passed through with relocations applied; compressed input sections (zlib/zstd) are decompressed before relocations; `--compress-debug-sections=none,zlib,zlib:N,zstd,zstd:N` (and `-z compress-debug-sections=...`) emits gABI `SHF_COMPRESSED` zlib/zstd sections; `--compact-debug` deduplicates the `.debug_str` string pool and patches every `DW_FORM_strp` reference in `.debug_info` in place |
+| Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [x] | `--separate-debug-file[=FILE]` writes `.dbg` (default OUT.dbg) with debug sections and symtab, adds `.gnu_debuglink` with basename+CRC32; `--detach`/`--no-detach` accepted (write is synchronous); `--gdb-index` builds the version 7 `.gdb_index` from DWARF 2-5 `.debug_info` (CU list, CU address ranges from `.debug_ranges`/`.debug_rnglists`, name table from DIEs); the index follows the separate debug file when `--separate-debug-file` is given |
 | RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [x] | writable+executable input sections land in a `.rwx` section and its own RWE LOAD segment; warns by default, `--error-rwx-segments` refuses, `--no-warn-rwx-segments` / `--no-error-rwx-segments` turn each off |
 | SHF_MERGE string merging | `.rodata.str*` | [x] | SHF_STRINGS `.rodata.str*` and fixed-size SHF_MERGE sections are deduplicated and shared; symbols and relocations into merged sections are remapped (`tests/run.sh` shf_merge) |
 | Note sections | `.note.*` | [x] | concatenated into `.note.gnu.property` / build-id |
@@ -168,10 +168,10 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |
 | `--relax`, `--no-relax` | [x] | x86-64 GOTPCRELX relaxation |
 | `--fat-lto-objects`, `--no-fat-lto-objects` | [x] | fat LTO objects link their native code with `--fat-lto-objects`, LTO IR by default (tests: fat_lto_native_*, fat_lto_ir_*) |
-| `--compact-debug`, `--compress-debug-sections=...` | [ ] | `--compress-debug-sections=none,zlib,zlib-gabi,zlib:N,zstd,zstd:N` and `-z compress-debug-sections=...` supported; `--compact-debug` (DWARF compaction) still missing |
-| `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | |
+| `--compact-debug`, `--compress-debug-sections=...` | [x] | `--compress-debug-sections=none,zlib,zlib-gabi,zlib:N,zstd,zstd:N` and `-z compress-debug-sections=...` supported; `--compact-debug` deduplicates `.debug_str` and patches `DW_FORM_strp` in `.debug_info`; compressed input debug sections are decompressed before relocation |
+| `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [x] | separate debug file plus `.gnu_debuglink` and detach flags supported (synchronous); `--gdb-index` emits a version 7 index (CU list, address ranges, name table) into the output or the separate debug file |
 | `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [x] | RWX LOAD segment diagnostics |
-| `--warn-textrel`, `--warn-shared-textrel`, `--no-warn-textrel` | [x] | text relocation diagnostics |
+| `--warn-textrel`, `--warn-shared-textrel` | [ ] | |
 | `--dc`, `--dp`, `-O NUMBER`, `-Q`, `-Y`, `-z common-page-size=`, `-z muldefs` (aliases) | ignored/not parsed | compatibility aliases to cover |
 | `--execute-only` | [x] | executable PT_LOAD segment gets PF_X without PF_R |
 
