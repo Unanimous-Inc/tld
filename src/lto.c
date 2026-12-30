@@ -732,6 +732,9 @@ void lto_process(Link *l, LtoItem *items, size_t nitems, char ***extra_paths,
     int any = 0;
     for (size_t i = 0; i < nitems; i++) {
         items[i].is_lto = lto_is_lto_data(items[i].data, items[i].size);
+        if (items[i].is_lto && l->opt.fat_lto_objects &&
+            elf_has_native_sections(items[i].data, items[i].size))
+            items[i].is_lto = 0;
         if (items[i].is_lto) any = 1;
     }
     if (!any) return;

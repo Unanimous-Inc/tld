@@ -2,6 +2,7 @@
 #include "script.h"
 #include <time.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
 
 typedef struct {
     int kind; /* 0=path, 1=lib */
@@ -60,6 +61,15 @@ static char *path_join(const char *dir, const char *file) {
     return p;
 }
 
+static char *sysroot_prefix(Link *l, const char *path) {
+    if (!l->opt.sysroot || !path || path[0] != '/') return NULL;
+    size_t n = strlen(l->opt.sysroot) + strlen(path) + 1;
+    char *p = xmalloc(n);
+    snprintf(p, n, "%s%s", l->opt.sysroot, path);
+    if (access(p, R_OK) != 0) { free(p); return NULL; }
+    return p;
+}
+
 static char *resolve_lib(Link *l, const char *spec) {
     const char *libname;
     char buf[512];
@@ -90,8 +100,9 @@ static char *resolve_lib(Link *l, const char *spec) {
     size_t ndirs = 0;
     size_t capdirs = 0;
     for (size_t i = 0; i < l->opt.nlibdirs; i++) {
+        char *sr = sysroot_prefix(l, l->opt.libdirs[i]);
         if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
-        dirs[ndirs++] = l->opt.libdirs[i];
+        dirs[ndirs++] = sr ? sr : l->opt.libdirs[i];
     }
     const char *env = getenv("LIBRARY_PATH");
     if (env && *env) {
@@ -105,8 +116,9 @@ static char *resolve_lib(Link *l, const char *spec) {
     }
     static char *defdirs[] = { "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib" };
     for (size_t i = 0; i < ARRAY_SIZE(defdirs); i++) {
+        char *sr = sysroot_prefix(l, defdirs[i]);
         if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
-        dirs[ndirs++] = defdirs[i];
+        dirs[ndirs++] = sr ? sr : defdirs[i];
     }
     for (size_t d = 0; d < ndirs; d++) {
         for (int c = 0; c < nc; c++) {
@@ -128,8 +140,9 @@ static char *find_in_libdirs(Link *l, const char *name) {
     char **dirs = NULL;
     size_t ndirs = 0, capdirs = 0;
     for (size_t i = 0; i < l->opt.nlibdirs; i++) {
+        char *sr = sysroot_prefix(l, l->opt.libdirs[i]);
         if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
-        dirs[ndirs++] = l->opt.libdirs[i];
+        dirs[ndirs++] = sr ? sr : l->opt.libdirs[i];
     }
     const char *env = getenv("LIBRARY_PATH");
     if (env && *env) {
@@ -565,7 +578,62 @@ static void print_usage(FILE *out) {
         "  --error-rwx-segments, --no-error-rwx-segments\n"
         "                                RWX loadable segment diagnostics\n"
         "  -T FILE, --script FILE, --default-script FILE\n"
+        "  --threads N, --thread-count N, --no-threads\n"
+        "  --fork / --no-fork            Run the link in a forked child\n"
+        "  --fatal-warnings / --no-fatal-warnings\n"
+        "  --color-diagnostics[=always|never|auto], --no-color-diagnostics\n"
+        "  --demangle / --no-demangle    Demangle C++ names in diagnostics\n"
+        "  --noinhibit-exec              Write output even when errors occurred\n"
+        "  --quick-exit / --no-quick-exit\n"
+        "  --print-icf-sections[=FILE]   Print folded sections\n"
+        "  --fat-lto-objects             Use native code in fat LTO objects\n"
+        "  -y SYMBOL, --trace-symbol SYMBOL\n"
+        "  --chroot DIR, --sysroot DIR\n"
         "  --version, -V                 Print version\n");
+}
+
+static int is_traced_symbol(Link *l, const char *name) {
+    for (size_t i = 0; i < l->opt.ntrace_syms; i++)
+        if (strcmp(l->opt.trace_syms[i], name) == 0) return 1;
+    return 0;
+}
+
+static void trace_one(Link *l, InputFile *f) {
+    if (f->syms && f->strtab) {
+        for (size_t i = 1; i < f->nsyms; i++) {
+            Elf64_Sym *es = &f->syms[i];
+            if (!es->st_name) continue;
+            if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
+            const char *nm = f->strtab + es->st_name;
+            if (!is_traced_symbol(l, nm)) continue;
+            const char *disp = nm;
+            char *dem = NULL;
+            if (l->opt.demangle) disp = dem = tld_demangle(nm);
+            fprintf(stderr, "tld: trace: %s: %s %s\n", f->path,
+                    es->st_shndx == SHN_UNDEF ? "reference to" : "definition of", disp);
+            free(dem);
+        }
+    }
+    if (f->dynsyms && f->dynstr) {
+        for (size_t i = 1; i < f->ndynsyms; i++) {
+            Elf64_Sym *es = &f->dynsyms[i];
+            if (!es->st_name) continue;
+            const char *nm = f->dynstr + es->st_name;
+            if (!is_traced_symbol(l, nm)) continue;
+            const char *disp = nm;
+            char *dem = NULL;
+            if (l->opt.demangle) disp = dem = tld_demangle(nm);
+            fprintf(stderr, "tld: trace: %s: %s %s\n", f->path,
+                    es->st_shndx == SHN_UNDEF ? "reference to" : "definition of", disp);
+            free(dem);
+        }
+    }
+}
+
+static void trace_symbols(Link *l) {
+    if (!l->opt.ntrace_syms) return;
+    for (size_t i = 0; i < l->nordered; i++) trace_one(l, l->ordered[i]);
+    for (size_t i = 0; i < l->ndsos; i++) trace_one(l, l->dsos[i]);
 }
 
 static void parse_pending_task(void *arg, size_t idx) {
@@ -584,7 +652,6 @@ int main(int argc, char **argv) {
     if (riscv32_target_requested(argc, argv)) return riscv32_main(argc, argv);
     Link *l = xcalloc(1, sizeof(Link));
     int nw = getenv("TLD_WORKERS") ? atoi(getenv("TLD_WORKERS")) : 3;
-    pool_init(nw);
     sym_init(l);
     outsec_init(l);
     l->opt.output = "a.out";
@@ -816,6 +883,81 @@ int main(int argc, char **argv) {
             l->opt.undefined_version = 0;
         } else if (strcmp(a, "-t") == 0 || strcmp(a, "--trace") == 0) {
             l->opt.trace = 1;
+        } else if (strcmp(a, "-y") == 0 || strcmp(a, "--trace-symbol") == 0) {
+            if (i + 1 < argc) {
+                l->opt.trace_syms = xrealloc(l->opt.trace_syms, (l->opt.ntrace_syms + 1) * sizeof(char *));
+                l->opt.trace_syms[l->opt.ntrace_syms++] = argv[++i];
+            }
+        } else if (strncmp(a, "--trace-symbol=", 15) == 0) {
+            l->opt.trace_syms = xrealloc(l->opt.trace_syms, (l->opt.ntrace_syms + 1) * sizeof(char *));
+            l->opt.trace_syms[l->opt.ntrace_syms++] = (char *)a + 15;
+        } else if (strncmp(a, "-y", 2) == 0 && a[2]) {
+            l->opt.trace_syms = xrealloc(l->opt.trace_syms, (l->opt.ntrace_syms + 1) * sizeof(char *));
+            l->opt.trace_syms[l->opt.ntrace_syms++] = (char *)a + 2;
+        } else if (strcmp(a, "--no-threads") == 0) {
+            l->opt.thread_count = 1;
+        } else if (strncmp(a, "--threads=", 10) == 0 || strncmp(a, "--thread-count=", 15) == 0) {
+            const char *v = a[9] == '=' ? a + 10 : a + 15;
+            int n = atoi(v);
+            if (n < 1) die("invalid thread count: %s", v);
+            l->opt.thread_count = n;
+        } else if (strcmp(a, "--threads") == 0 || strcmp(a, "--thread-count") == 0) {
+            if (i + 1 >= argc) die("%s needs an argument", a);
+            int n = atoi(argv[++i]);
+            if (n < 1) die("invalid thread count: %s", argv[i]);
+            l->opt.thread_count = n;
+        } else if (strcmp(a, "--fork") == 0) {
+            l->opt.fork = 1;
+        } else if (strcmp(a, "--no-fork") == 0) {
+            l->opt.fork = 0;
+        } else if (strcmp(a, "--noinhibit-exec") == 0) {
+            l->opt.noinhibit_exec = 1;
+        } else if (strcmp(a, "--fatal-warnings") == 0) {
+            l->opt.fatal_warnings = 1;
+        } else if (strcmp(a, "--no-fatal-warnings") == 0) {
+            l->opt.fatal_warnings = 0;
+        } else if (strcmp(a, "-w") == 0 || strcmp(a, "--no-warnings") == 0) {
+            l->opt.no_warnings = 1;
+        } else if (strcmp(a, "--color-diagnostics") == 0) {
+            l->opt.has_color = 1;
+            l->opt.color = -1;
+        } else if (strncmp(a, "--color-diagnostics=", 20) == 0) {
+            const char *v = a + 20;
+            l->opt.has_color = 1;
+            if (strcmp(v, "always") == 0) l->opt.color = 1;
+            else if (strcmp(v, "never") == 0) l->opt.color = 0;
+            else if (strcmp(v, "auto") == 0) l->opt.color = -1;
+            else die("invalid --color-diagnostics argument: %s", v);
+        } else if (strcmp(a, "--no-color-diagnostics") == 0) {
+            l->opt.has_color = 1;
+            l->opt.color = 0;
+        } else if (strcmp(a, "--demangle") == 0) {
+            l->opt.demangle = 1;
+        } else if (strcmp(a, "--no-demangle") == 0) {
+            l->opt.demangle = 0;
+        } else if (strcmp(a, "--quick-exit") == 0) {
+            l->opt.quick_exit = 1;
+        } else if (strcmp(a, "--no-quick-exit") == 0) {
+            l->opt.quick_exit = 0;
+        } else if (strcmp(a, "--print-icf-sections") == 0) {
+            l->opt.print_icf_sections = 1;
+        } else if (strncmp(a, "--print-icf-sections=", 21) == 0) {
+            l->opt.print_icf_sections = 1;
+            l->opt.icf_file = (char *)a + 21;
+        } else if (strcmp(a, "--fat-lto-objects") == 0) {
+            l->opt.fat_lto_objects = 1;
+        } else if (strcmp(a, "--no-fat-lto-objects") == 0) {
+            l->opt.fat_lto_objects = 0;
+        } else if (strcmp(a, "--chroot") == 0) {
+            if (i + 1 >= argc) die("--chroot needs an argument");
+            l->opt.chroot_dir = argv[++i];
+        } else if (strncmp(a, "--chroot=", 9) == 0) {
+            l->opt.chroot_dir = a + 9;
+        } else if (strcmp(a, "--sysroot") == 0) {
+            if (i + 1 >= argc) die("--sysroot needs an argument");
+            l->opt.sysroot = argv[++i];
+        } else if (strncmp(a, "--sysroot=", 10) == 0) {
+            l->opt.sysroot = a + 10;
         } else if (strcmp(a, "-M") == 0 || strcmp(a, "--print-map") == 0) {
             l->opt.print_map = 1;
         } else if (strcmp(a, "--Map") == 0 && i + 1 < argc) {
@@ -972,6 +1114,34 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (l->opt.has_color) {
+        tld_color_diagnostics = l->opt.color;
+    }
+    tld_fatal_warnings = l->opt.fatal_warnings;
+    tld_no_warnings = l->opt.no_warnings;
+    if (l->opt.thread_count > 0) nw = l->opt.thread_count - 1;
+    if (nw < 0) nw = 0;
+    if (l->opt.fork) {
+        fflush(NULL);
+        pid_t pid = fork();
+        if (pid < 0) die("fork: %s", strerror(errno));
+        if (pid > 0) {
+            int st = 0;
+            while (waitpid(pid, &st, 0) < 0) {
+                if (errno != EINTR) break;
+            }
+            if (WIFEXITED(st)) return WEXITSTATUS(st);
+            if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+            return 1;
+        }
+    }
+    if (l->opt.chroot_dir) {
+        if (chroot(l->opt.chroot_dir) != 0)
+            die("chroot %s: %s", l->opt.chroot_dir, strerror(errno));
+        if (chdir("/") != 0) die("chdir /: %s", strerror(errno));
+    }
+    pool_init(nw);
+
     if (l->opt.version_script)
         version_parse_script(l, l->opt.version_script);
 
@@ -1016,7 +1186,8 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < nspecs; i++) {
         mapitems[i].whole = specs[i].whole;
         if (specs[i].kind == 0) {
-            mapitems[i].path = specs[i].s;
+            char *sr = sysroot_prefix(l, specs[i].s);
+            mapitems[i].path = sr ? sr : specs[i].s;
         } else {
             mapitems[i].path = resolve_lib(l, specs[i].s);
         }
@@ -1127,6 +1298,7 @@ int main(int argc, char **argv) {
         nbatch = 0;
     }
     free(batch);
+    trace_symbols(l);
 
     prof_mark("register");
     if (l->script) script_assign_inputs(l, l->script);
@@ -1140,7 +1312,8 @@ int main(int argc, char **argv) {
         }
         relocout_run(l);
         pool_shutdown();
-        return 0;
+        if (l->opt.quick_exit) { fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
+        return l->opt.had_errors ? 1 : 0;
     }
     for (size_t i = 0; i < l->nrequire_defined; i++) {
         Symbol *s = sym_find(l->require_defined[i]);
@@ -1200,5 +1373,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "tld: wrote %s (%llu bytes)\n", l->opt.output,
                 (unsigned long long)l->file_size);
     }
-    return 0;
+    if (l->opt.quick_exit) { fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
+    return l->opt.had_errors ? 1 : 0;
 }

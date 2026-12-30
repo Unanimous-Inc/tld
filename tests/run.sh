@@ -1083,6 +1083,158 @@ PYEOF
 check dyn_execute_only_run "$("$OUT/dyn_xonly")" "hello from tld"
 readelf -lW "$OUT/dyn_xonly" > "$OUT/check.out"
 if grep -E '^  LOAD ' "$OUT/check.out" | grep -q '  E '; then check dyn_execute_only_phdr 0 0; else check dyn_execute_only_phdr 0 1; fi
+# 40. Group 5 driver and diagnostics options
+# --threads / --no-threads / --thread-count
+"$TLD" -pie --dynamic-linker "$DL" --no-threads -o "$OUT/thr_none" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check threads_none "$("$OUT/thr_none")" "hello from tld"
+"$TLD" -pie --dynamic-linker "$DL" --threads 2 -o "$OUT/thr_two" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check threads_two "$("$OUT/thr_two")" "hello from tld"
+"$TLD" -pie --dynamic-linker "$DL" --thread-count=1 -o "$OUT/thr_one" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check threads_count "$("$OUT/thr_one")" "hello from tld"
+"$TLD" -pie --dynamic-linker "$DL" --thread-count 3 -o "$OUT/thr_three" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check threads_count3 "$("$OUT/thr_three")" "hello from tld"
+
+# --fork / --no-fork
+"$TLD" -pie --dynamic-linker "$DL" --fork -o "$OUT/fork_on" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check fork_on "$("$OUT/fork_on")" "hello from tld"
+"$TLD" -pie --dynamic-linker "$DL" --fork --no-fork -o "$OUT/fork_off" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check fork_off "$("$OUT/fork_off")" "hello from tld"
+
+# -t / --trace and -y / --trace-symbol
+"$TLD" -pie --dynamic-linker "$DL" -t --trace-symbol main -y puts -o "$OUT/trace_bin" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/trace.err"
+check trace_runs "$("$OUT/trace_bin")" "hello from tld"
+grep -q 'hello.o: definition of main' "$OUT/trace.err"
+check trace_symbol_def 0 $?
+grep -q 'hello.o: reference to puts' "$OUT/trace.err"
+check trace_symbol_ref 0 $?
+grep -q 'hello.o' "$OUT/trace.err" && grep -q 'Scrt1.o' "$OUT/trace.err"
+check trace_inputs 0 $?
+"$TLD" -pie --dynamic-linker "$DL" --trace --trace-symbol=puts -o "$OUT/trace_bin2" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/trace2.err"
+grep -q 'hello.o: reference to puts' "$OUT/trace2.err"
+check trace_symbol_eq 0 $?
+
+# --noinhibit-exec writes output despite an unresolved symbol, still exiting nonzero
+cat > "$OUT/undef.c" <<'CEOF'
+extern int no_such_function(void);
+int _start(void) { return no_such_function(); }
+CEOF
+"$GCC" -c -fno-pie "$OUT/undef.c" -o "$OUT/undef.o"
+rc=0; "$TLD" -no-pie -o "$OUT/undef_out" "$OUT/undef.o" >/dev/null 2>&1 || rc=$?
+check undef_strict_fails 1 "$rc"
+rc=0; "$TLD" -no-pie --noinhibit-exec -o "$OUT/undef_out" "$OUT/undef.o" 2> "$OUT/undef.err" || rc=$?
+check undef_noinhibit_status 1 "$rc"
+grep -q 'undefined reference' "$OUT/undef.err" && [ -s "$OUT/undef_out" ]
+check undef_noinhibit_output 0 $?
+
+# --fatal-warnings / --no-fatal-warnings
+echo 'int not_main(void) { return 1; }' > "$OUT/noentry.c"
+"$GCC" -c -fno-pie "$OUT/noentry.c" -o "$OUT/noentry.o"
+rc=0; "$TLD" -no-pie --fatal-warnings -o "$OUT/noentry_fail" "$OUT/noentry.o" 2> "$OUT/fatal.err" || rc=$?
+check fatal_warnings_fails 1 "$rc"
+grep -qi 'warning' "$OUT/fatal.err"
+check fatal_warnings_message 0 $?
+"$TLD" -no-pie --no-fatal-warnings -o "$OUT/noentry_ok" "$OUT/noentry.o" 2> /dev/null
+check no_fatal_warnings_ok 0 $?
+rc=0; "$TLD" -no-pie -o "$OUT/noentry_warn" "$OUT/noentry.o" 2> "$OUT/warn.err" || rc=$?
+check warnings_nonfatal_default 0 "$rc"
+"$TLD" -no-pie -w -o "$OUT/noentry_w" "$OUT/noentry.o" 2> "$OUT/nowarn.err"
+if grep -q 'warning' "$OUT/nowarn.err"; then check no_warnings_silenced 0 1; else check no_warnings_silenced 0 0; fi
+"$TLD" -no-pie --no-warnings -o "$OUT/noentry_w2" "$OUT/noentry.o" 2> "$OUT/nowarn2.err"
+if grep -q 'warning' "$OUT/nowarn2.err"; then check no_warnings_long_silenced 0 1; else check no_warnings_long_silenced 0 0; fi
+
+# --color-diagnostics / --no-color-diagnostics
+"$TLD" --color-diagnostics=always -o "$OUT/color_out" "$OUT/missing_input.o" 2> "$OUT/color.err" || true
+grep -q $'\033\[' "$OUT/color.err"
+check color_always 0 $?
+"$TLD" --no-color-diagnostics -o "$OUT/color_out" "$OUT/missing_input.o" 2> "$OUT/nocolor.err" || true
+if grep -q $'\033\[' "$OUT/nocolor.err"; then check color_never 0 1; else check color_never 0 0; fi
+"$TLD" --color-diagnostics=auto -o "$OUT/color_out" "$OUT/missing_input.o" 2> "$OUT/auto.err" || true
+if grep -q $'\033\[' "$OUT/auto.err"; then check color_auto_pipe 0 1; else check color_auto_pipe 0 0; fi
+
+# --demangle / --no-demangle in diagnostics
+if command -v g++ >/dev/null 2>&1; then
+    cat > "$OUT/dem.cpp" <<'CEOF'
+extern int demangled_target() __asm__("_Z3foov");
+int main() { return demangled_target(); }
+CEOF
+    g++ -c -fPIE "$OUT/dem.cpp" -o "$OUT/dem.o"
+    "$TLD" -pie --demangle --dynamic-linker "$DL" -o "$OUT/dem_out" "${CRT_PIE[@]}" "$OUT/dem.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/dem.err" || true
+    grep -q "undefined reference to 'foo()" "$OUT/dem.err"
+    check demangle_on 0 $?
+    "$TLD" -pie --no-demangle --dynamic-linker "$DL" -o "$OUT/dem_out" "${CRT_PIE[@]}" "$OUT/dem.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/nodem.err" || true
+    grep -q "undefined reference to '_Z3foov'" "$OUT/nodem.err"
+    check demangle_off 0 $?
+else
+    echo "skip demangle (g++ not installed)"
+fi
+
+# --quick-exit / --no-quick-exit
+"$TLD" -pie --dynamic-linker "$DL" --quick-exit -o "$OUT/quick_on" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check quick_exit "$("$OUT/quick_on")" "hello from tld"
+"$TLD" -pie --dynamic-linker "$DL" --no-quick-exit -o "$OUT/quick_off" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check no_quick_exit "$("$OUT/quick_off")" "hello from tld"
+
+# --print-icf-sections[=FILE] (and --print-gc-sections already covered at #14)
+cat > "$OUT/icf.c" <<'CEOF'
+int icf_f1(int x) { return x * 3; }
+int icf_f2(int x) { return x * 3; }
+int main(void) { return icf_f1(1) + icf_f2(2); }
+CEOF
+"$GCC" -c -fPIE -O2 -ffunction-sections "$OUT/icf.c" -o "$OUT/icf.o"
+"$TLD" -pie --icf=all --print-icf-sections="$OUT/icf.removed" --dynamic-linker "$DL" -o "$OUT/icf_p" "${CRT_PIE[@]}" "$OUT/icf.o" -lc "${CRT_PIE_END[@]}"
+grep -q 'folded section' "$OUT/icf.removed"
+check print_icf_sections_file 0 $?
+"$TLD" -pie --icf=all --print-icf-sections --dynamic-linker "$DL" -o "$OUT/icf_p2" "${CRT_PIE[@]}" "$OUT/icf.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/icf.err"
+grep -q 'folded section' "$OUT/icf.err"
+check print_icf_sections_stderr 0 $?
+
+# --fat-lto-objects / --no-fat-lto-objects
+if command -v clang >/dev/null 2>&1; then
+    cat > "$OUT/fat_a.c" <<'CEOF'
+int fat_foo(int x) { return x * 6; }
+int fat_unused(void) { return 99; }
+CEOF
+    cat > "$OUT/fat_b.c" <<'CEOF'
+#include <stdio.h>
+int fat_foo(int);
+int main(void) { printf("fat %d\n", fat_foo(7)); return 0; }
+CEOF
+    clang -flto -ffat-lto-objects -c "$OUT/fat_a.c" -o "$OUT/fat_a.o"
+    clang -flto -ffat-lto-objects -c "$OUT/fat_b.c" -o "$OUT/fat_b.o"
+    "$TLD" -pie --fat-lto-objects --dynamic-linker "$DL" -o "$OUT/fat_native" "${CRT_PIE[@]}" "$OUT/fat_b.o" "$OUT/fat_a.o" -lc "${CRT_PIE_END[@]}"
+    check fat_lto_native_runs "$("$OUT/fat_native")" "fat 42"
+    readelf -sW "$OUT/fat_native" > "$OUT/check.out"; grep -q fat_unused "$OUT/check.out"
+    check fat_lto_native_keeps_unused 0 $?
+    "$TLD" -pie --no-fat-lto-objects --dynamic-linker "$DL" -o "$OUT/fat_lto" "${CRT_PIE[@]}" "$OUT/fat_b.o" "$OUT/fat_a.o" -lc "${CRT_PIE_END[@]}"
+    check fat_lto_ir_runs "$("$OUT/fat_lto")" "fat 42"
+    if readelf -sW "$OUT/fat_lto" | grep -q fat_unused; then
+        check fat_lto_ir_strips_unused 0 1
+    else
+        check fat_lto_ir_strips_unused 0 0
+    fi
+else
+    echo "skip fat-lto-objects (clang not installed)"
+fi
+
+# --sysroot / --chroot
+mkdir -p "$OUT/sysroot/tmp"
+cp "$OUT/hello.o" "$OUT/sysroot/tmp/hello.o"
+"$TLD" -pie --sysroot "$OUT/sysroot" --dynamic-linker "$DL" -o "$OUT/sysroot_bin" "${CRT_PIE[@]}" /tmp/hello.o -lc "${CRT_PIE_END[@]}"
+check sysroot_input "$("$OUT/sysroot_bin")" "hello from tld"
+"$TLD" -pie --sysroot="$OUT/sysroot" --dynamic-linker "$DL" -o "$OUT/sysroot_bin2" "${CRT_PIE[@]}" /tmp/hello.o -lc "${CRT_PIE_END[@]}"
+check sysroot_eq_form "$("$OUT/sysroot_bin2")" "hello from tld"
+rc=0; "$TLD" --chroot "$OUT/does-not-exist" -o "$OUT/cr_fail" "$OUT/start.o" >/dev/null 2>&1 || rc=$?
+check chroot_missing_fails 1 "$rc"
+mkdir -p "$OUT/chroot"
+cp "$OUT/start.o" "$OUT/chroot/start.o"
+if unshare -r true >/dev/null 2>&1; then
+    unshare -r "$TLD" --chroot "$OUT/chroot" -o /chroot_start /start.o
+    check chroot_link 0 $?
+    "$OUT/chroot/chroot_start"
+    check chroot_runs 0 $?
+else
+    echo "skip chroot success (unprivileged user namespaces unavailable)"
+fi
 
 # 44. relocation relaxation: --relax turns GOTPCRELX mov into lea and indirect
 # calls into direct calls; --no-relax keeps the GOT indirection

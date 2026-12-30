@@ -2,6 +2,21 @@
 
 __thread jmp_buf *tld_die_jmp;
 __thread char tld_die_msg[512];
+int tld_color_diagnostics = -1;
+int tld_fatal_warnings = 0;
+int tld_no_warnings = 0;
+
+static int color_on(void) {
+    if (tld_color_diagnostics < 0) return isatty(2);
+    return tld_color_diagnostics;
+}
+
+static void print_tag(const char *tag, const char *color) {
+    if (color_on())
+        fprintf(stderr, "tld: \033[1;%sm%s\033[0m: ", color, tag);
+    else
+        fprintf(stderr, "tld: %s: ", tag);
+}
 
 void die(const char *fmt, ...) {
     va_list ap;
@@ -9,17 +24,299 @@ void die(const char *fmt, ...) {
     vsnprintf(tld_die_msg, sizeof(tld_die_msg), fmt, ap);
     va_end(ap);
     if (tld_die_jmp) longjmp(*tld_die_jmp, 1);
-    fprintf(stderr, "tld: error: %s\n", tld_die_msg);
+    print_tag("error", "31");
+    fprintf(stderr, "%s\n", tld_die_msg);
     exit(1);
 }
 
 void warn(const char *fmt, ...) {
+    if (tld_no_warnings && !tld_fatal_warnings) return;
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "tld: warning: ");
+    if (tld_fatal_warnings) {
+        vsnprintf(tld_die_msg, sizeof(tld_die_msg), fmt, ap);
+        va_end(ap);
+        if (tld_die_jmp) longjmp(*tld_die_jmp, 1);
+        print_tag("error", "31");
+        fprintf(stderr, "fatal warning: %s\n", tld_die_msg);
+        exit(1);
+    }
+    print_tag("warning", "35");
     vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
     va_end(ap);
+}
+
+/* ---------- Itanium C++ ABI demangler (diagnostics only) ---------- */
+typedef struct {
+    const char *p;
+    Buf out;
+    int depth;
+} Dem;
+
+static void dem_type(Dem *d);
+
+static void dem_append(Dem *d, const char *s) { buf_append_str(&d->out, s); }
+
+static void dem_builtin(Dem *d, char c) {
+    const char *t = NULL;
+    switch (c) {
+    case 'v': t = "void"; break;
+    case 'w': t = "wchar_t"; break;
+    case 'b': t = "bool"; break;
+    case 'c': t = "char"; break;
+    case 'a': t = "signed char"; break;
+    case 'h': t = "unsigned char"; break;
+    case 's': t = "short"; break;
+    case 't': t = "unsigned short"; break;
+    case 'i': t = "int"; break;
+    case 'j': t = "unsigned int"; break;
+    case 'l': t = "long"; break;
+    case 'm': t = "unsigned long"; break;
+    case 'x': t = "long long"; break;
+    case 'y': t = "unsigned long long"; break;
+    case 'n': t = "__int128"; break;
+    case 'o': t = "unsigned __int128"; break;
+    case 'f': t = "float"; break;
+    case 'd': t = "double"; break;
+    case 'e': t = "long double"; break;
+    case 'g': t = "__float128"; break;
+    case 'z': t = "..."; break;
+    default: t = NULL; break;
+    }
+    if (t) dem_append(d, t);
+    else { char b[2] = {c, 0}; dem_append(d, b); }
+}
+
+static void dem_source_name(Dem *d) {
+    unsigned long n = 0;
+    while (*d->p >= '0' && *d->p <= '9') n = n * 10 + (unsigned long)(*d->p++ - '0');
+    for (unsigned long i = 0; i < n && *d->p; i++) {
+        char b[2] = {*d->p++, 0};
+        dem_append(d, b);
+    }
+}
+
+static const char *dem_op_name(const char *code, int *len) {
+    struct { const char *c, *n; } ops[] = {
+        {"pl", "operator+"}, {"mi", "operator-"}, {"ml", "operator*"},
+        {"dv", "operator/"}, {"rm", "operator%"}, {"an", "operator&"},
+        {"or", "operator|"}, {"eo", "operator^"}, {"aS", "operator="},
+        {"pL", "operator+="}, {"mI", "operator-="}, {"mL", "operator*="},
+        {"dV", "operator/="}, {"rM", "operator%="}, {"aN", "operator&="},
+        {"oR", "operator|="}, {"eO", "operator^="}, {"ls", "operator<<"},
+        {"rs", "operator>>"}, {"lS", "operator<<="}, {"rS", "operator>>="},
+        {"eq", "operator=="}, {"ne", "operator!="}, {"lt", "operator<"},
+        {"gt", "operator>"}, {"le", "operator<="}, {"ge", "operator>="},
+        {"nt", "operator!"}, {"aa", "operator&&"}, {"oo", "operator||"},
+        {"pp", "operator++"}, {"mm", "operator--"}, {"cm", "operator,"},
+        {"pm", "operator->*"}, {"pt", "operator->"}, {"cl", "operator()"},
+        {"ix", "operator[]"},
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(ops); i++) {
+        if (code[0] == ops[i].c[0] && code[1] == ops[i].c[1]) {
+            *len = 2;
+            return ops[i].n;
+        }
+    }
+    return NULL;
+}
+
+static void dem_template_args(Dem *d) {
+    dem_append(d, "<");
+    int first = 1;
+    while (*d->p && *d->p != 'E') {
+        if (!first) dem_append(d, ", ");
+        first = 0;
+        if (*d->p == 'L') {
+            d->p++;
+            size_t start = d->out.len;
+            const char *q = d->p;
+            while (*q && *q != 'E') q++;
+            for (const char *r = d->p; r < q; r++) {
+                char b[2] = {*r, 0};
+                dem_append(d, b);
+            }
+            (void)start;
+            d->p = q;
+            if (*d->p == 'E') d->p++;
+        } else {
+            dem_type(d);
+        }
+    }
+    if (*d->p == 'E') d->p++;
+    dem_append(d, ">");
+}
+
+static void dem_component(Dem *d) {
+    if (*d->p >= '0' && *d->p <= '9') {
+        dem_source_name(d);
+        if (*d->p == 'I' && d->depth < 32) { d->depth++; dem_template_args(d); d->depth--; }
+        return;
+    }
+    int len = 0;
+    const char *op = dem_op_name(d->p, &len);
+    if (op) {
+        d->p += len;
+        dem_append(d, op);
+        return;
+    }
+    if (*d->p == 'S') {
+        while (*d->p && *d->p != '_') d->p++;
+        if (*d->p == '_') d->p++;
+        dem_append(d, "S_");
+        return;
+    }
+    if (*d->p) {
+        char b[2] = {*d->p++, 0};
+        dem_append(d, b);
+    }
+}
+
+static void dem_nested(Dem *d) {
+    if (*d->p == 'N') {
+        d->p++;
+        while (*d->p == 'r' || *d->p == 'V' || *d->p == 'K' || *d->p == 'R' || *d->p == 'O') d->p++;
+        int first = 1;
+        while (*d->p && *d->p != 'E') {
+            if (!first) dem_append(d, "::");
+            first = 0;
+            if ((*d->p == 'C' || *d->p == 'D') && (d->p[1] == '1' || d->p[1] == '2')) {
+                d->p += 2;
+                if (*d->p >= '0' && *d->p <= '9') dem_source_name(d);
+                continue;
+            }
+            dem_component(d);
+        }
+        if (*d->p == 'E') d->p++;
+    } else {
+        dem_component(d);
+    }
+}
+
+static void dem_type(Dem *d) {
+    if (d->depth++ > 32) { d->depth--; if (*d->p) d->p++; return; }
+    char c = *d->p;
+    if (!c) { d->depth--; return; }
+    if ((c >= 'a' && c <= 'z') || c == 'D') {
+        if (c == 'D') {
+            d->p++;
+            char sub = *d->p ? *d->p++ : 0;
+            if (sub == 'd' || sub == 'e' || sub == 'f' || sub == 'h' || sub == 'i' ||
+                sub == 's' || sub == 'u' || sub == 'a' || sub == 'c' || sub == 'n')
+                dem_append(d, "...");
+            else if (sub) { char b[3] = {'D', sub, 0}; dem_append(d, b); }
+        } else {
+            d->p++;
+            dem_builtin(d, c);
+        }
+        d->depth--;
+        return;
+    }
+    switch (c) {
+    case 'P':
+        d->p++;
+        dem_type(d);
+        dem_append(d, "*");
+        break;
+    case 'R':
+        d->p++;
+        dem_type(d);
+        dem_append(d, "&");
+        break;
+    case 'O':
+        d->p++;
+        dem_type(d);
+        dem_append(d, "&&");
+        break;
+    case 'K':
+        d->p++;
+        dem_type(d);
+        dem_append(d, " const");
+        break;
+    case 'V':
+        d->p++;
+        dem_type(d);
+        dem_append(d, " volatile");
+        break;
+    case 'r':
+        d->p++;
+        dem_type(d);
+        dem_append(d, " restrict");
+        break;
+    case 'A': {
+        d->p++;
+        unsigned long n = 0;
+        while (*d->p >= '0' && *d->p <= '9') n = n * 10 + (unsigned long)(*d->p++ - '0');
+        if (*d->p == '_') d->p++;
+        dem_type(d);
+        char buf[32];
+        snprintf(buf, sizeof buf, "[%lu]", n);
+        dem_append(d, buf);
+        break;
+    }
+    case 'F':
+        d->p++;
+        dem_append(d, "()");
+        while (*d->p && *d->p != 'E') dem_type(d);
+        if (*d->p == 'E') d->p++;
+        break;
+    case 'S': {
+        while (*d->p && *d->p != '_') d->p++;
+        if (*d->p == '_') d->p++;
+        dem_append(d, "S_");
+        break;
+    }
+    case 'N': {
+        const char *save = d->p;
+        dem_nested(d);
+        if (*d->p == 'E') d->p++;
+        else if (save == d->p) d->p++;
+        break;
+    }
+    default:
+        d->p++;
+        { char b[2] = {c, 0}; dem_append(d, b); }
+        break;
+    }
+    d->depth--;
+}
+
+char *tld_demangle(const char *name) {
+    if (!name || strncmp(name, "_Z", 2) != 0) return xstrdup(name);
+    Dem d;
+    memset(&d, 0, sizeof d);
+    d.p = name + 2;
+    dem_nested(&d);
+    if (!*d.p) {
+        if (*d.p != 'v') { }
+        buf_append_str(&d.out, "(");
+        int first = 1;
+        while (*d.p) {
+            if (!first) dem_append(&d, ", ");
+            first = 0;
+            dem_type(&d);
+        }
+        buf_append_str(&d.out, ")");
+    } else {
+        buf_append_str(&d.out, "(");
+        if (*d.p == 'v' && d.p[1] == 0) {
+            d.p++;
+        } else {
+            int first = 1;
+            while (*d.p) {
+                if (!first) dem_append(&d, ", ");
+                first = 0;
+                size_t before = d.out.len;
+                dem_type(&d);
+                if (d.out.len == before) break;
+            }
+        }
+        buf_append_str(&d.out, ")");
+    }
+    if (!d.out.len) { free(d.out.p); return xstrdup(name); }
+    buf_append_u8(&d.out, 0);
+    return (char *)d.out.p;
 }
 
 void *huge_alloc(size_t n) {
