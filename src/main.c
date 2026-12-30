@@ -1584,8 +1584,6 @@ int main(int argc, char **argv) {
                 l->opt.stack_size = parse_addr_value(z + 11, "-z stack-size");
             } else if (strcmp(z, "text") == 0) l->opt.text_mode = 1;
             else if (strcmp(z, "notext") == 0 || strcmp(z, "textoff") == 0) l->opt.text_mode = 0;
-            }
-
             else if (strcmp(z, "sectionheader") == 0) l->opt.sectionheader = 1;
             else if (strcmp(z, "nosectionheader") == 0) l->opt.sectionheader = 0;
             else if (strcmp(z, "keep-text-section-prefix") == 0) l->opt.keep_text_section_prefix = 1;
