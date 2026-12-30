@@ -225,6 +225,22 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
     s->is_import = 0;
 }
 
+static const char *sym_wrap_name(const char *name, int is_undef) {
+    if (!is_undef || !L || !L->nwrap_syms) return name;
+    for (size_t i = 0; i < L->nwrap_syms; i++) {
+        if (strcmp(name, L->wrap_syms[i]) == 0)
+            return L->wrap_names[i];
+    }
+    if (strncmp(name, "__real_", 7) == 0) {
+        const char *base = name + 7;
+        for (size_t i = 0; i < L->nwrap_syms; i++) {
+            if (strcmp(base, L->wrap_syms[i]) == 0)
+                return base;
+        }
+    }
+    return name;
+}
+
 static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nlen, uint32_t h) {
     Elf64_Sym *es = &f->syms[i];
     Symbol *s = sym_find_raw(name, nlen, h, 1);
@@ -309,6 +325,10 @@ void sym_register_object(InputFile *f) {
             if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
             const char *name = f->strtab + es->st_name;
             if (!name[0]) continue;
+            if (L->nwrap_syms) {
+                const char *mapped = sym_wrap_name(name, es->st_shndx == SHN_UNDEF);
+                if (mapped != name) name = mapped;
+            }
             size_t nlen = strlen(name);
             uint32_t h = hash_bytes(name, nlen);
             pre[np].idx = (uint32_t)j;
@@ -319,7 +339,14 @@ void sym_register_object(InputFile *f) {
         }
         for (size_t k = 0; k < np; k++) {
             const char *name = f->strtab + f->syms[pre[k].idx].st_name;
-            sym_register_one(f, pre[k].idx, name, pre[k].len, pre[k].hash);
+            const char *es_name = name;
+            if (L->nwrap_syms) {
+                const char *mapped = sym_wrap_name(es_name, f->syms[pre[k].idx].st_shndx == SHN_UNDEF);
+                if (mapped != es_name) name = mapped;
+            }
+            size_t nlen = strlen(name);
+            uint32_t h = hash_bytes(name, nlen);
+            sym_register_one(f, pre[k].idx, name, nlen, h);
         }
         i = end;
     }
@@ -521,6 +548,40 @@ static int sym_lib_excluded(Link *l, Symbol *s) {
     return 0;
 }
 
+static const char *dso_soname(InputFile *f) {
+    if (f->soname) return f->soname;
+    const char *slash = strrchr(f->path, '/');
+    return slash ? slash + 1 : f->path;
+}
+
+static void dso_rebuild_needed(Link *l, int filter_unused) {
+    l->nneeded = 0;
+    if (!l->ndsos) {
+        l->needed = NULL;
+        l->needed_off = NULL;
+        return;
+    }
+    InputFile **keep = xmalloc(l->ndsos * sizeof(InputFile *));
+    size_t nk = 0;
+    for (size_t i = 0; i < l->ndsos; i++) {
+        InputFile *f = l->dsos[i];
+        if (filter_unused && f->as_needed && !f->needed_live) continue;
+        f->lib_idx = (int)nk;
+        keep[nk++] = f;
+        const char *nm = dso_soname(f);
+        int dup = 0;
+        for (size_t j = 0; j < l->nneeded; j++)
+            if (strcmp(l->needed[j], nm) == 0) { dup = 1; break; }
+        if (!dup) {
+            l->needed = xrealloc(l->needed, (l->nneeded + 1) * sizeof(char *));
+            l->needed[l->nneeded++] = xstrdup(nm);
+        }
+    }
+    free(l->dsos);
+    l->dsos = keep;
+    l->ndsos = nk;
+}
+
 void sym_finalize(Link *l) {
     if (!sym_list_built) {
         sym_list_built = 1;
@@ -558,6 +619,7 @@ void sym_finalize(Link *l) {
     if (l->opt.relocatable) {
         /* A relocatable link keeps unresolved references unresolved and
          * leaves common symbols for the final link. */
+        dso_rebuild_needed(l, 0);
         return;
     }
     Symbol **all = l->sym_all;
@@ -597,7 +659,8 @@ void sym_finalize(Link *l) {
             s->binding = ELF64_ST_BIND(dsym->st_info);
             s->is_import = 1;
             s->value = 0;
-        } else if (s->binding != STB_WEAK) {
+            dso->needed_live = 1;
+                } else if (s->binding != STB_WEAK && !l->opt.undefined_ok) {
             const char *disp = s->name;
             char *dem = NULL;
             if (l->opt.demangle) disp = dem = tld_demangle(s->name);
@@ -612,6 +675,7 @@ void sym_finalize(Link *l) {
             s->is_import = 0;
         }
     }
+    dso_rebuild_needed(l, 1);
     version_apply(l);
     /* exports for shared libraries: every defined global/weak with default visibility */
     if (l->opt.shared) {
@@ -829,6 +893,13 @@ void sym_finalize_addrs(Link *l) {
             s->final_addr = addr;
             s->final_sec = s->isec->outsec;
         }
+    }
+    for (size_t i = 0; i < l->ndefsym_aliases; i++) {
+        DefsymAlias *a = &l->defsym_aliases[i];
+        Symbol *t = sym_find(a->target);
+        if (!t) die("--defsym: cannot resolve symbol '%s'", a->target);
+        a->sym->final_addr = t->final_addr + (uint64_t)a->addend;
+        a->sym->final_sec = t->final_sec;
     }
 }
 

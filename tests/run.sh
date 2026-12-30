@@ -918,6 +918,174 @@ check output_truncate_size 0 $?
 
 # 37. i386 (ELFCLASS32) target suite
 if bash tests/i386.sh "$TLD" "$OUT"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+# start-group
+cat > "$OUT/grp_a.c" <<'CEOF'
+int grp_b(void);
+int grp_a(void) { return grp_b() + 1; }
+CEOF
+cat > "$OUT/grp_b.c" <<'CEOF'
+int grp_a2(void);
+int grp_b(void) { return grp_a2() + 1; }
+CEOF
+cat > "$OUT/grp_a2.c" <<'CEOF'
+int grp_a2(void) { return 10; }
+CEOF
+cat > "$OUT/grp_main.c" <<'CEOF'
+extern int grp_a(void);
+int main(void) { return grp_a() - 12; }
+CEOF
+"$GCC" -c -fPIE "$OUT/grp_a.c" -o "$OUT/grp_a.o"
+"$GCC" -c -fPIE "$OUT/grp_b.c" -o "$OUT/grp_b.o"
+"$GCC" -c -fPIE "$OUT/grp_a2.c" -o "$OUT/grp_a2.o"
+"$GCC" -c -fPIE "$OUT/grp_main.c" -o "$OUT/grp_main.o"
+ar rcs "$OUT/libgrpa.a" "$OUT/grp_a.o" "$OUT/grp_a2.o"
+ar rcs "$OUT/libgrpb.a" "$OUT/grp_b.o"
+if "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/grp_bad" "${CRT_PIE[@]}" "$OUT/grp_main.o" "$OUT/libgrpa.a" "$OUT/libgrpb.a" -lc "${CRT_PIE_END[@]}" 2>/dev/null; then
+    check group_requires 1 0
+else check group_requires 1 1; fi
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/grp_ok" "${CRT_PIE[@]}" "$OUT/grp_main.o" --start-group "$OUT/libgrpa.a" "$OUT/libgrpb.a" --end-group -lc "${CRT_PIE_END[@]}"
+rc=0; "$OUT/grp_ok" || rc=$?; check group_runs 0 "$rc"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/grp_ok2" "${CRT_PIE[@]}" "$OUT/grp_main.o" -\( "$OUT/libgrpa.a" "$OUT/libgrpb.a" -\) -lc "${CRT_PIE_END[@]}"
+rc=0; "$OUT/grp_ok2" || rc=$?; check group_paren_runs 0 "$rc"
+
+# -C DIR
+mkdir -p "$OUT/cdir"
+cat > "$OUT/cdir/hello_c.c" <<'CEOF'
+#include <stdio.h>
+int main(void) { printf("cdir ok\n"); return 0; }
+CEOF
+"$GCC" -c -fPIE "$OUT/cdir/hello_c.c" -o "$OUT/cdir/hello_c.o"
+CDIR_ABS=$(cd "$OUT/cdir" && pwd)
+OUT_ABS=$(cd "$OUT" && pwd)
+(cd /tmp && "$TLD" -C "$CDIR_ABS" -pie --dynamic-linker "$DL" -o "$OUT_ABS/cdir_out" "${CRT_PIE[@]}" hello_c.o -lc "${CRT_PIE_END[@]}")
+check cd_dir "$("$OUT/cdir_out")" "cdir ok"
+(cd /tmp && "$TLD" --directory="$CDIR_ABS" -pie --dynamic-linker "$DL" -o "$OUT_ABS/cdir_out2" "${CRT_PIE[@]}" hello_c.o -lc "${CRT_PIE_END[@]}")
+check cd_dir_long "$("$OUT/cdir_out2")" "cdir ok"
+
+# start-lib / end-lib
+cat > "$OUT/sl_used.c" <<'CEOF'
+int sl_used(void) { return 5; }
+CEOF
+cat > "$OUT/sl_unused.c" <<'CEOF'
+int sl_unused(void) { return 9; }
+CEOF
+cat > "$OUT/sl_main.c" <<'CEOF'
+int sl_used(void);
+int main(void) { return sl_used() - 5; }
+CEOF
+"$GCC" -c -fPIE "$OUT/sl_used.c" -o "$OUT/sl_used.o"
+"$GCC" -c -fPIE "$OUT/sl_unused.c" -o "$OUT/sl_unused.o"
+"$GCC" -c -fPIE "$OUT/sl_main.c" -o "$OUT/sl_main.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/sl_out" "${CRT_PIE[@]}" "$OUT/sl_main.o" --start-lib "$OUT/sl_used.o" "$OUT/sl_unused.o" --end-lib -lc "${CRT_PIE_END[@]}"
+rc=0; "$OUT/sl_out" || rc=$?; check startlib_runs 0 "$rc"
+readelf -sW "$OUT/sl_out" > "$OUT/check.out"
+if grep -q ' sl_unused$' "$OUT/check.out"; then check startlib_unused_dropped 0 1; else check startlib_unused_dropped 0 0; fi
+if grep -q ' sl_used$' "$OUT/check.out"; then check startlib_used_pulled 0 0; else check startlib_used_pulled 0 1; fi
+
+# push-state / pop-state
+cat > "$OUT/push_whole.c" <<'CEOF'
+int push_whole_unused(void) { return 1; }
+CEOF
+cat > "$OUT/push_skip.c" <<'CEOF'
+int push_skip_unused(void) { return 2; }
+CEOF
+"$GCC" -c -fPIE "$OUT/push_whole.c" -o "$OUT/push_whole.o"
+"$GCC" -c -fPIE "$OUT/push_skip.c" -o "$OUT/push_skip.o"
+ar rcs "$OUT/libpush_whole.a" "$OUT/push_whole.o"
+ar rcs "$OUT/libpush_skip.a" "$OUT/push_skip.o"
+cat > "$OUT/push_main.c" <<'CEOF'
+int main(void) { return 0; }
+CEOF
+"$GCC" -c -fPIE "$OUT/push_main.c" -o "$OUT/push_main.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/push_out" "${CRT_PIE[@]}" "$OUT/push_main.o" --push-state --whole-archive "$OUT/libpush_whole.a" --pop-state "$OUT/libpush_skip.a" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/push_out" > "$OUT/check.out"
+if grep -q ' push_whole_unused$' "$OUT/check.out"; then check pushstate_whole_pulled 0 0; else check pushstate_whole_pulled 0 1; fi
+if grep -q ' push_skip_unused$' "$OUT/check.out"; then check pushstate_restored 0 1; else check pushstate_restored 0 0; fi
+
+# as-needed / no-as-needed
+cat > "$OUT/need_used.c" <<'CEOF'
+int need_used_fn(void) { return 4; }
+CEOF
+cat > "$OUT/need_unused.c" <<'CEOF'
+int need_unused_fn(void) { return 8; }
+CEOF
+cat > "$OUT/need_main.c" <<'CEOF'
+int need_used_fn(void);
+int main(void) { return need_used_fn() - 4; }
+CEOF
+"$GCC" -c -fPIC "$OUT/need_used.c" -o "$OUT/need_used.o"
+"$GCC" -c -fPIC "$OUT/need_unused.c" -o "$OUT/need_unused.o"
+"$GCC" -c -fPIE "$OUT/need_main.c" -o "$OUT/need_main.o"
+"$TLD" -shared -soname libneed_used.so -o "$OUT/libneed_used.so" "$OUT/need_used.o"
+"$TLD" -shared -soname libneed_unused.so -o "$OUT/libneed_unused.so" "$OUT/need_unused.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/asneeded" "${CRT_PIE[@]}" "$OUT/need_main.o" --as-needed "$OUT/libneed_used.so" "$OUT/libneed_unused.so" -lc "${CRT_PIE_END[@]}"
+readelf -dW "$OUT/asneeded" > "$OUT/check.out"
+if grep -q 'libneed_unused.so' "$OUT/check.out"; then check as_needed_drops 0 1; else check as_needed_drops 0 0; fi
+if grep -q 'libneed_used.so' "$OUT/check.out"; then check as_needed_keeps 0 0; else check as_needed_keeps 0 1; fi
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/noasneeded" "${CRT_PIE[@]}" "$OUT/need_main.o" --no-as-needed "$OUT/libneed_used.so" "$OUT/libneed_unused.so" -lc "${CRT_PIE_END[@]}"
+readelf -dW "$OUT/noasneeded" > "$OUT/check.out"
+if grep -q 'libneed_unused.so' "$OUT/check.out"; then check no_as_needed_keeps 0 0; else check no_as_needed_keeps 0 1; fi
+
+# -z defs / -z undefs / --no-undefined
+cat > "$OUT/undef_main.c" <<'CEOF'
+extern int undef_missing_fn(void);
+int main(void) { return undef_missing_fn(); }
+CEOF
+"$GCC" -c -fPIE "$OUT/undef_main.c" -o "$OUT/undef_main.o"
+if "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/undef_bad" "${CRT_PIE[@]}" "$OUT/undef_main.o" -lc "${CRT_PIE_END[@]}" 2>/dev/null; then check undef_default_fails 1 0; else check undef_default_fails 1 1; fi
+if "$TLD" -pie -z defs --dynamic-linker "$DL" -o "$OUT/undef_bad2" "${CRT_PIE[@]}" "$OUT/undef_main.o" -lc "${CRT_PIE_END[@]}" 2>/dev/null; then check z_defs_fails 1 0; else check z_defs_fails 1 1; fi
+if "$TLD" -pie -z undefs --dynamic-linker "$DL" -o "$OUT/undef_ok" "${CRT_PIE[@]}" "$OUT/undef_main.o" -lc "${CRT_PIE_END[@]}" 2>/dev/null; then check z_undefs_links 0 0; else check z_undefs_links 0 1; fi
+if "$TLD" -pie -z undefs --no-undefined --dynamic-linker "$DL" -o "$OUT/undef_bad3" "${CRT_PIE[@]}" "$OUT/undef_main.o" -lc "${CRT_PIE_END[@]}" 2>/dev/null; then check no_undefined_overrides 1 0; else check no_undefined_overrides 1 1; fi
+
+# -u / --undefined / --require-defined=SYM pulls or requires
+cat > "$OUT/upull.c" <<'CEOF'
+int u_pull_sym(void) { return 6; }
+CEOF
+cat > "$OUT/umain.c" <<'CEOF'
+int main(void) { return 0; }
+CEOF
+"$GCC" -c -fPIE "$OUT/upull.c" -o "$OUT/upull.o"
+"$GCC" -c -fPIE "$OUT/umain.c" -o "$OUT/umain.o"
+ar rcs "$OUT/libupull.a" "$OUT/upull.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/u_out" "${CRT_PIE[@]}" "$OUT/umain.o" -u u_pull_sym "$OUT/libupull.a" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/u_out" > "$OUT/check.out"
+if grep -q ' u_pull_sym$' "$OUT/check.out"; then check undefined_u_pulls 0 0; else check undefined_u_pulls 0 1; fi
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/u_out2" "${CRT_PIE[@]}" "$OUT/umain.o" --undefined=u_pull_sym "$OUT/libupull.a" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/u_out2" > "$OUT/check.out"
+if grep -q ' u_pull_sym$' "$OUT/check.out"; then check undefined_long_pulls 0 0; else check undefined_long_pulls 0 1; fi
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/u_out3" "${CRT_PIE[@]}" "$OUT/umain.o" --require-defined=u_pull_sym "$OUT/libupull.a" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/u_out3" > "$OUT/check.out"
+if grep -q ' u_pull_sym$' "$OUT/check.out"; then check require_defined_eq_pulls 0 0; else check require_defined_eq_pulls 0 1; fi
+if "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/u_bad" "${CRT_PIE[@]}" "$OUT/umain.o" --require-defined=no_such_sym -lc "${CRT_PIE_END[@]}" 2>/dev/null; then check require_defined_eq_fails 1 0; else check require_defined_eq_fails 1 1; fi
+
+# --wrap
+cat > "$OUT/wrap_real.c" <<'CEOF'
+int wrap_foo(void) { return 7; }
+CEOF
+cat > "$OUT/wrap_wrap.c" <<'CEOF'
+int __real_wrap_foo(void);
+int __wrap_wrap_foo(void) { return __real_wrap_foo() + 2; }
+CEOF
+cat > "$OUT/wrap_main.c" <<'CEOF'
+int wrap_foo(void);
+int main(void) { return wrap_foo(); }
+CEOF
+"$GCC" -c -fPIE "$OUT/wrap_real.c" -o "$OUT/wrap_real.o"
+"$GCC" -c -fPIE "$OUT/wrap_wrap.c" -o "$OUT/wrap_wrap.o"
+"$GCC" -c -fPIE "$OUT/wrap_main.c" -o "$OUT/wrap_main.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/wrap_out" "${CRT_PIE[@]}" "$OUT/wrap_main.o" "$OUT/wrap_real.o" "$OUT/wrap_wrap.o" --wrap wrap_foo -lc "${CRT_PIE_END[@]}"
+rc=0; "$OUT/wrap_out" || rc=$?; check wrap_runs 9 "$rc"
+
+# --defsym
+cat > "$OUT/defsym_main.c" <<'CEOF'
+extern char defsym_val[];
+int main(void) { return (int)(unsigned long)defsym_val; }
+CEOF
+"$GCC" -c -fno-pie "$OUT/defsym_main.c" -o "$OUT/defsym_main.o"
+"$TLD" -no-pie --dynamic-linker "$DL" -o "$OUT/defsym_out" "${CRT_NOPIE[@]}" "$OUT/defsym_main.o" --defsym=defsym_val=42 -lc "${CRT_NOPIE_END[@]}"
+rc=0; "$OUT/defsym_out" || rc=$?; check defsym_runs 42 "$rc"
+readelf -sW "$OUT/defsym_out" > "$OUT/check.out"
+if grep -qE '000000000000002a .* ABS defsym_val' "$OUT/check.out"; then check defsym_abs 0 0; else check defsym_abs 0 1; fi
 
 # 38. ELF32 m68k and SH targets: relocations, GOT and PLT layout
 if python3 tests/check_elf32_targets.py "$TLD" "$OUT/elf32" > "$OUT/elf32.out" 2>&1; then

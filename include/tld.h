@@ -114,6 +114,8 @@ typedef struct {
     int rwx_error;    /* --error-rwx-segments */
     int execstack;    /* 0=noexecstack (default), 1=execstack, 2=if-needed */
     int allow_multiple_defs;
+    int undefined_ok; /* -z undefs / --unresolved-symbols=ignore-all */
+    int as_needed;    /* default for libraries */
     int verbose;
     const char *lto_plugin;
     const char *version_script;
@@ -270,6 +272,8 @@ struct InputFile {
     const char *dynstr;
     const char *soname;
     int needed;
+    int as_needed;
+    int needed_live;
     int lib_idx;
     const char *archive_path;
     InputFile *next;
@@ -391,6 +395,11 @@ typedef struct {
     uint8_t other;
     int is_abs;
 } LocalSymOut;
+typedef struct DefsymAlias {
+    Symbol *sym;
+    char *target;
+    int64_t addend;
+} DefsymAlias;
 
 typedef struct LocalGotRef {
     InputFile *f;
@@ -495,6 +504,13 @@ typedef struct Link {
     size_t nrequire_defined;
     char **undefined_syms;
     size_t nundefined_syms;
+    char **wrap_syms;
+    size_t nwrap_syms;
+    char **wrap_names;
+    char **defsym_args;
+    size_t ndefsym_args;
+    struct DefsymAlias *defsym_aliases;
+    size_t ndefsym_aliases;
     int gnu_hash;
     uint64_t eh_frame_hdr_addr;
     uint64_t got_addr;
