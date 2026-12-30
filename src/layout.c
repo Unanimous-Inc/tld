@@ -199,12 +199,24 @@ static void order_sections(Link *l, OutSection *o, int id) {
 
 static void size_inputs(Link *l) {
     OutSection *os = l->os;
+    InputSection **folded = NULL;
+    size_t nfolded = 0, capfolded = 0;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
-            if (is->discarded || is->folded || is->outsec < 0) continue;
+            if (is->outsec < 0) continue;
+            if (is->folded) {
+                if (!is->folded_into) continue;
+                if (nfolded == capfolded) {
+                    capfolded = capfolded ? capfolded * 2 : 64;
+                    folded = xrealloc(folded, capfolded * sizeof(*folded));
+                }
+                folded[nfolded++] = is;
+                continue;
+            }
+            if (is->discarded) continue;
             if (is->outsec == OS_COMMENT || is->outsec == OS_SYMTAB) continue;
             if (is->merge_carrier && is->merge_carrier != is) continue;
             if (l->nunique_patterns && unique_matches(l, is->name))
@@ -223,6 +235,7 @@ static void size_inputs(Link *l) {
             sort_init_fini(o);
         order_sections(l, o, id);
         uint64_t off = 0;
+        uint64_t oalign = o->align;
         if (id == OS_BSS) off = l->bss_used;
         else if (id == OS_GOT) off = l->ngot * 8;
         for (size_t i = 0; i < o->nins; i++) {
@@ -239,30 +252,24 @@ static void size_inputs(Link *l) {
             off = ALIGN_UP(off, align);
             is->out_off = off;
             off += n;
+            if (is->align > oalign) oalign = is->align;
         }
         o->size = off;
         o->present = o->nins > 0;
-        if (o->nins > 0) {
-            for (size_t i = 0; i < o->nins; i++)
-                if (o->ins[i]->align > o->align) o->align = o->ins[i]->align;
-        }
+        o->align = oalign;
     }
     /* .eh_frame gets a trailing zero terminator */
     if (os[OS_EH_FRAME].present) os[OS_EH_FRAME].size = os[OS_EH_FRAME].size + 4;
 
     /* folded sections alias the address of their leader */
-    for (size_t oi = 0; oi < l->nordered; oi++) {
-        InputFile *f = l->ordered[oi];
-        if (!f->is_obj || !f->isecs) continue;
-        for (int i = 0; i < f->nisec; i++) {
-            InputSection *is = &f->isecs[i];
-            if (!is->folded || !is->folded_into) continue;
-            InputSection *rep = is->folded_into;
-            is->outsec = rep->outsec;
-            is->out_off = rep->out_off;
-            is->copy_size = rep->copy_size;
-        }
+    for (size_t i = 0; i < nfolded; i++) {
+        InputSection *is = folded[i];
+        InputSection *rep = is->folded_into;
+        is->outsec = rep->outsec;
+        is->out_off = rep->out_off;
+        is->copy_size = rep->copy_size;
     }
+    free(folded);
 }
 
 static void finalize_present(Link *l) {
@@ -397,6 +404,8 @@ void layout_sections(Link *l) {
             if (is_nobits(ids[i])) { extra_at = i; break; }
         if (extra_at < 0) extra_at = nids;
         if (s != 3) {
+            int extras[OS_MAX_OUTSEC];
+            int nextra = 0;
             for (int id = OS_COUNT; id < l->nos; id++) {
                 OutSection *o = &os[id];
                 if (!o->present || o->detached) continue;
@@ -404,10 +413,15 @@ void layout_sections(Link *l) {
                              ((o->flags & SHF_EXECINSTR) ? 1 : 0);
                 int target = single ? 0 : (merged ? (logseg == 2 ? 2 : 0) : logseg);
                 if (target != s) continue;
-                if (nids >= OS_MAX_OUTSEC) break;
-                for (int i = nids; i > extra_at; i--) ids[i] = ids[i - 1];
-                ids[extra_at++] = id;
-                nids++;
+                if (nids + nextra >= OS_MAX_OUTSEC) break;
+                extras[nextra++] = id;
+            }
+            if (nextra > 0) {
+                int tail = nids - extra_at;
+                memmove(&ids[extra_at + nextra], &ids[extra_at],
+                        (size_t)tail * sizeof(int));
+                memcpy(&ids[extra_at], extras, (size_t)nextra * sizeof(int));
+                nids += nextra;
             }
         }
         for (int k = 0; k < nids; k++) {
