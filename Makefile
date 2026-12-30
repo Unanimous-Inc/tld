@@ -1,6 +1,7 @@
 CC ?= cc
 CFLAGS ?= -O3 -g -march=native -pthread -Wall -Wextra -Wshadow -Wno-unused-parameter
-LDFLAGS ?= -pthread -ldl -lz -lzstd
+LDFLAGS ?= -pthread -ldl
+LIBS ?= -lz -lzstd
 PREFIX ?= /usr/local
 
 SRCS := $(wildcard src/*.c)
@@ -12,7 +13,7 @@ BIN  := tld
 all: $(BIN)
 
 $(BIN): $(OBJS)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
 
 src/%.o: src/%.c include/tld.h src/script.h
 	$(CC) $(CFLAGS) -Iinclude -c -o $@ $<
