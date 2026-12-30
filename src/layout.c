@@ -259,7 +259,7 @@ void layout_sections(Link *l) {
     int shndx = 1;
     for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
-        if (!o->present) continue;
+        if (!o->present || o->detached) continue;
         if (id == OS_COMMENT) continue;
         o->name_off = (uint32_t)shstr.len;
         buf_append_str(&shstr, o->name);
@@ -285,7 +285,7 @@ void layout_nonalloc_tail(Link *l) {
         else { lo = OS_SHSTRTAB; hi = OS_SHSTRTAB + 1; }
         for (int id = lo; id < hi; id++) {
             OutSection *o = &os[id];
-            if (!o->present) continue;
+            if (!o->present || o->detached) continue;
             noff = ALIGN_UP(noff, o->align ? o->align : 1);
             o->offset = noff;
             o->vaddr = 0;
@@ -316,6 +316,7 @@ int outsec_add(Link *l, const char *name, uint32_t type, uint64_t flags,
     o->entsize = entsize;
     o->shndx = -1;
     o->is_input = 1;
+    o->detached = 0;
     return id;
 }
 
@@ -340,6 +341,30 @@ void extra_sections_prepare(Link *l) {
                 o->flags |= (is->flags & SHF_COMPRESSED);
             }
             is->outsec = found;
+            if (l->opt.separate_debug_file) l->os[found].detached = 1;
+        }
+    }
+    if (l->opt.separate_debug_file) {
+        int any = 0;
+        for (int id = OS_COUNT; id < l->nos; id++)
+            if (l->os[id].detached) any = 1;
+        if (any) {
+            char *dpath;
+            if (l->opt.debug_file) {
+                dpath = xstrdup(l->opt.debug_file);
+            } else {
+                const char *out = l->opt.output ? l->opt.output : "a.out";
+                dpath = xmalloc(strlen(out) + 5);
+                sprintf(dpath, "%s.dbg", out);
+            }
+            l->opt.debug_file = dpath;
+            const char *base = strrchr(dpath, '/') ? strrchr(dpath, '/') + 1 : dpath;
+            int did = outsec_add(l, ".gnu_debuglink", SHT_PROGBITS, 0, 4, 0);
+            OutSection *dl = &l->os[did];
+            dl->is_input = 0;
+            dl->size = ALIGN_UP((uint64_t)strlen(base) + 1, 4) + 4;
+            dl->present = 1;
+            l->debuglink_id = did;
         }
     }
 }
@@ -422,7 +447,7 @@ void build_outbuf(Link *l) {
     CopyTask *tasks = NULL;
     for (int id = 0; id < l->nos; id++) {
         OutSection *o = &l->os[id];
-        if (!o->present) continue;
+        if (!o->present || o->detached) continue;
         if (o->nins > 0) {
             size_t total = 0;
             for (size_t i = 0; i < o->nins; i++) {

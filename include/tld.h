@@ -335,6 +335,7 @@ typedef struct OutSection {
     uint32_t sh_link;
     uint32_t sh_info;
     Buf gen;
+    int detached;
     InputSection **ins;
     size_t nins;
     size_t capins;
@@ -455,6 +456,8 @@ typedef struct Link {
     uint64_t gc_removed_bytes;
     Symbol **common_syms;
     size_t ncommon;
+
+    int debuglink_id;
 
     char **dep_files;
     size_t ndep_files;

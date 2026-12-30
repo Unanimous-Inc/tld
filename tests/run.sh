@@ -1184,5 +1184,48 @@ if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_z_flag_c
 readelf -SW "$OUT/dbg_none" > "$OUT/check.out"
 if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_none_uncompressed 0 1; else check dbg_none_uncompressed 0 0; fi
 
+# 39. --separate-debug-file moves .debug_* into a .dbg file with .gnu_debuglink
+"$TLD" -pie --separate-debug-file --dynamic-linker "$DL" -o "$OUT/dbg_sep" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_sep_run "$("$OUT/dbg_sep")" "dbg 5"
+readelf -SW "$OUT/dbg_sep" > "$OUT/check.out"
+if grep -q '\.debug_info' "$OUT/check.out"; then check dbg_sep_no_debug 0 1; else check dbg_sep_no_debug 0 0; fi
+grep -q '\.gnu_debuglink' "$OUT/check.out"; check dbg_sep_debuglink 0 $?
+test -f "$OUT/dbg_sep.dbg"; check dbg_sep_file 0 $?
+readelf -SW "$OUT/dbg_sep.dbg" > "$OUT/check.out"
+grep -q '\.debug_info' "$OUT/check.out"; check dbg_sep_file_debug 0 $?
+grep -q '\.symtab' "$OUT/check.out"; check dbg_sep_file_symtab 0 $?
+readelf --debug-dump=info "$OUT/dbg_sep.dbg" > "$OUT/dbg.info"
+grep -q 'DW_AT_name.*dbg_add' "$OUT/dbg.info"; check dbg_sep_dwarf 0 $?
+"$TLD" -pie --separate-debug-file="$OUT/custom.dbg" --no-detach --compress-debug-sections=zlib --dynamic-linker "$DL" -o "$OUT/dbg_sep2" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_sep2_run "$("$OUT/dbg_sep2")" "dbg 5"
+test -f "$OUT/custom.dbg"; check dbg_sep_custom_file 0 $?
+readelf -SW "$OUT/custom.dbg" > "$OUT/check.out"
+if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_sep2_compressed 0 0; else check dbg_sep2_compressed 0 1; fi
+python3 - "$OUT/dbg_sep2" "$OUT/custom.dbg" <<'PY'
+import struct, sys, zlib
+binpath, dbgpath = sys.argv[1], sys.argv[2]
+data = open(binpath, 'rb').read()
+import subprocess, re
+out = subprocess.check_output(['readelf', '-SW', binpath], text=True)
+m = [l for l in out.splitlines() if '.gnu_debuglink' in l][0]
+mm = re.search(r'\.gnu_debuglink\s+PROGBITS\s+[0-9a-f]+\s+([0-9a-f]+)\s+([0-9a-f]+)', m)
+off = int(mm.group(1), 16); size = int(mm.group(2), 16)
+sec = data[off:off+size]
+dbg = open(dbgpath, 'rb').read()
+name = b'custom.dbg'
+pad = (4 - (len(name) + 1) % 4) % 4
+want = name + b'\0' + b'\0' * pad + struct.pack('<I', zlib.crc32(dbg) & 0xffffffff)
+assert sec == want, (sec.hex(), want.hex())
+print('ok')
+PY
+check dbg_sep_debuglink_crc 0 $?
+"$TLD" -pie --separate-debug-file --no-separate-debug-file --dynamic-linker "$DL" -o "$OUT/dbg_embed" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/dbg_embed" > "$OUT/check.out"
+grep -q '\.debug_info' "$OUT/check.out"; check dbg_no_sep_embeds 0 $?
+if grep -q '\.gnu_debuglink' "$OUT/check.out"; then check dbg_no_sep_no_link 0 1; else check dbg_no_sep_no_link 0 0; fi
+"$TLD" -pie --detach --separate-debug-file="$OUT/detached.dbg" --dynamic-linker "$DL" -o "$OUT/dbg_det" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_detach_run "$("$OUT/dbg_det")" "dbg 5"
+test -f "$OUT/detached.dbg"; check dbg_detach_file 0 $?
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
