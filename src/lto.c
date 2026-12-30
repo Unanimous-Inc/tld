@@ -232,6 +232,7 @@ typedef struct ResSym {
 } ResSym;
 
 static void *plugin_lib;
+static char plugin_path_used[512];
 static ld_plugin_claim_file_handler claim_handler;
 static ld_plugin_all_symbols_read_handler all_symbols_handler;
 static ld_plugin_cleanup_handler cleanup_handler;
@@ -673,6 +674,7 @@ static int load_plugin(Link *l) {
         free(path);
         return 0;
     }
+    snprintf(plugin_path_used, sizeof(plugin_path_used), "%s", path);
     static char outname[512];
     const char *base = strrchr(l->opt.output, '/');
     snprintf(outname, sizeof(outname), "%s", base ? base + 1 : l->opt.output);
@@ -780,7 +782,7 @@ void lto_process(Link *l, LtoItem *items, size_t nitems, char ***extra_paths,
             items[i].is_lto = 0;
             if (is_bitcode(m->data, m->size) ||
                 !elf_has_native_sections(m->data, m->size))
-                die("%s: LTO plugin did not claim LTO input", m->path);
+                die("%s: LTO plugin %s did not claim LTO input", m->path, plugin_path_used);
         }
     }
 
