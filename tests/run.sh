@@ -2333,6 +2333,28 @@ if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_z_flag_c
 "$TLD" -pie --compress-debug-sections=zlib --compress-debug-sections=none --dynamic-linker "$DL" -o "$OUT/dbg_none" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
 readelf -SW "$OUT/dbg_none" > "$OUT/check.out"
 if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_none_uncompressed 0 1; else check dbg_none_uncompressed 0 0; fi
+"$TLD" -pie -S --dynamic-linker "$DL" -o "$OUT/dbg_S" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_S_run "$("$OUT/dbg_S")" "dbg 5"
+readelf -SW "$OUT/dbg_S" > "$OUT/check.out"
+if grep -qE ' \.(debug|zdebug)' "$OUT/check.out"; then check dbg_S_no_debug 0 1; else check dbg_S_no_debug 0 0; fi
+grep -q '\.symtab' "$OUT/check.out"; check dbg_S_symtab 0 $?
+"$TLD" -pie --strip-all --dynamic-linker "$DL" -o "$OUT/dbg_s" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_s_run "$("$OUT/dbg_s")" "dbg 5"
+readelf -SW "$OUT/dbg_s" > "$OUT/check.out"
+if grep -qE ' \.(debug|zdebug|symtab)' "$OUT/check.out"; then check dbg_s_stripped 0 1; else check dbg_s_stripped 0 0; fi
+"$TLD" -pie --strip-sections --dynamic-linker "$DL" -o "$OUT/dbg_nosec" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_nosec_run "$("$OUT/dbg_nosec")" "dbg 5"
+python3 - "$OUT/dbg_nosec" <<'PYEOF'
+import struct, sys
+d = open(sys.argv[1], 'rb').read(64)
+shoff = struct.unpack_from('<Q', d, 0x28)[0]
+shentsize, shnum, shstrndx = struct.unpack_from('<HHH', d, 0x3a)
+assert shoff == 0 and shnum == 0 and shstrndx == 0, (shoff, shnum, shstrndx)
+PYEOF
+check dbg_nosec_header 0 $?
+"$GCC" -gz=none -c "$OUT/dbg.c" -o "$OUT/dbg_nog.o"
+"$TLD" -pie --strip-sections --dynamic-linker "$DL" -o "$OUT/dbg_nosec_nog" "${CRT_PIE[@]}" "$OUT/dbg_nog.o" -lc "${CRT_PIE_END[@]}"
+cmp "$OUT/dbg_nosec" "$OUT/dbg_nosec_nog"; check dbg_nosec_no_debug_payload 0 $?
 
 # 38. --emit-relocs keeps input relocations in .rela.<section>, retargeted
 "$GCC" -c -fPIE -O1 tests/progs/hello.c -o "$OUT/er_hello.o"

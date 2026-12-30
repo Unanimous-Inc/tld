@@ -174,6 +174,7 @@ static void write_separate_debug(Link *l) {
 
 void debug_finalize(Link *l) {
     if (l->script) return;
+    if (l->opt.strip_debug || !l->opt.sectionheader) return;
     if (l->nos <= OS_COUNT) return;
     int any = 0;
     for (int id = OS_COUNT; id < l->nos; id++) {
