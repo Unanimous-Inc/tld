@@ -1917,6 +1917,30 @@ CEOF
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/loc2_def" "${CRT_PIE[@]}" "$OUT/loc2.o" -lc "${CRT_PIE_END[@]}"
 readelf -sW "$OUT/loc2_def" > "$OUT/check.out"
 if grep -q 'local_static' "$OUT/check.out"; then check symtab_locals_default 0 0; else check symtab_locals_default 0 1; fi
+
+cat > "$OUT/intern1.c" <<'CEOF'
+__attribute__((noinline)) static int dup_local(int x) { return x + 1; }
+int intern_one(int x) { return dup_local(x); }
+CEOF
+cat > "$OUT/intern2.c" <<'CEOF'
+__attribute__((noinline)) static int dup_local(int x) { return x + 2; }
+int intern_two(int x) { return dup_local(x); }
+CEOF
+cat > "$OUT/internmain.c" <<'CEOF'
+int intern_one(int); int intern_two(int);
+int main(void) { return (intern_one(1) + intern_two(1) == 5) ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O0 "$OUT/intern1.c" -o "$OUT/intern1.o"
+"$GCC" -c -fPIE -O0 "$OUT/intern2.c" -o "$OUT/intern2.o"
+"$GCC" -c -fPIE -O0 "$OUT/internmain.c" -o "$OUT/internmain.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/intern_exe" "${CRT_PIE[@]}" \
+    "$OUT/intern1.o" "$OUT/intern2.o" "$OUT/internmain.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/intern_exe"; check intern_run 0 $?
+objcopy --dump-section .strtab="$OUT/intern.strtab" "$OUT/intern_exe"
+n=$(grep -ao 'dup_local' "$OUT/intern.strtab" | wc -l)
+check strtab_intern_dedup 1 "$n"
+readelf -sW "$OUT/intern_exe" | grep -c ' dup_local$' > "$OUT/intern.count"
+check strtab_intern_keeps_both 2 "$(cat "$OUT/intern.count")"
 "$TLD" -pie -s --dynamic-linker "$DL" -o "$OUT/loc2_s" "${CRT_PIE[@]}" "$OUT/loc2.o" -lc "${CRT_PIE_END[@]}"
 readelf -SW "$OUT/loc2_s" > "$OUT/check.out"
 if grep -q '\.symtab' "$OUT/check.out"; then check strip_all_no_symtab 0 1; else check strip_all_no_symtab 0 0; fi

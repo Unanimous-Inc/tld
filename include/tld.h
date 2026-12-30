@@ -839,4 +839,15 @@ int i386_main(int argc, char **argv);
 int arm32_target_requested(int argc, char **argv);
 int arm32_main(int argc, char **argv);
 
+/* strpool.c */
+typedef struct {
+    Buf buf;
+    uint32_t *slots;
+    size_t cap;
+    size_t n;
+} StrPool;
+void strpool_init(StrPool *p);
+uint32_t strpool_intern(StrPool *p, const char *s, size_t n);
+void strpool_free(StrPool *p);
+
 #endif
