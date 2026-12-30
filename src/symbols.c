@@ -500,6 +500,27 @@ static void common_alloc(Link *l) {
     }
 }
 
+static int sym_auto_exportable(Symbol *s) {
+    return (s->state == 1 || (s->state == 5 && s->start_stop)) &&
+           s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
+           !s->ver_local &&
+           (s->binding == STB_GLOBAL || s->binding == STB_WEAK);
+}
+
+static int sym_lib_excluded(Link *l, Symbol *s) {
+    if (!l->nexclude_libs || !s->file) return 0;
+    const char *ap = s->file->archive_path;
+    if (!ap) return 0;
+    const char *base = strrchr(ap, '/');
+    base = base ? base + 1 : ap;
+    for (size_t i = 0; i < l->nexclude_libs; i++) {
+        const char *pat = l->exclude_libs[i];
+        if (strcasecmp(pat, "ALL") == 0) return 1;
+        if (strcmp(pat, base) == 0 || strcmp(pat, ap) == 0) return 1;
+    }
+    return 0;
+}
+
 void sym_finalize(Link *l) {
     if (!sym_list_built) {
         sym_list_built = 1;
@@ -596,10 +617,7 @@ void sym_finalize(Link *l) {
     if (l->opt.shared) {
         for (size_t ai = 0; ai < nall; ai++) {
             Symbol *s = all[ai];
-            if ((s->state == 1 || (s->state == 5 && s->start_stop)) &&
-                s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
-                !s->ver_local &&
-                (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
+            if (sym_auto_exportable(s) && !sym_lib_excluded(l, s)) {
                 sym_ensure_dynsym(l, s);
                 s->is_exported = 1;
                 if (s->state == 1 && l->machine == EM_X86_64 &&
@@ -611,13 +629,20 @@ void sym_finalize(Link *l) {
     if (l->opt.export_dynamic) {
         for (size_t ai = 0; ai < nall; ai++) {
             Symbol *s = all[ai];
-            if ((s->state == 1 || (s->state == 5 && s->start_stop)) &&
-                s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
-                !s->ver_local &&
-                (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
+            if (sym_auto_exportable(s) && !sym_lib_excluded(l, s)) {
                 sym_ensure_dynsym(l, s);
                 s->is_exported = 1;
             }
+        }
+    }
+    if (l->opt.dynamic_list_data) {
+        for (size_t ai = 0; ai < nall; ai++) {
+            Symbol *s = all[ai];
+            if (!sym_auto_exportable(s)) continue;
+            if (s->type == STT_FUNC || s->type == STT_GNU_IFUNC) continue;
+            if (sym_lib_excluded(l, s)) continue;
+            sym_ensure_dynsym(l, s);
+            s->is_exported = 1;
         }
     }
     if (l->nexport_patterns) {

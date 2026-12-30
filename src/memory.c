@@ -145,7 +145,7 @@ void link_build_image(Link *l) {
     /* section headers */
     Elf64_Shdr *sh = (Elf64_Shdr *)(l->outbuf + l->shoff);
     memset(sh, 0, l->shnum * sizeof(Elf64_Shdr));
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
         if (o->shndx <= 0) continue;
         Elf64_Shdr *s = &sh[o->shndx];
@@ -168,7 +168,7 @@ void link_build_image(Link *l) {
         }
         else if (id == OS_RELA_DYN || id == OS_RELA_PLT) { s->sh_link = (uint32_t)os[OS_DYNSYM].shndx; }
         else if (id == OS_DYNAMIC) { s->sh_link = (uint32_t)os[OS_DYNSTR].shndx; }
-        else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = 1; }
+        else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = (uint32_t)(1 + l->nlocal_out_syms); }
     }
     build_id_finalize(l);
     if (l->machine == EM_S390) s390x_bswap_image(l);

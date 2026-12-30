@@ -1442,5 +1442,173 @@ readelf -sW "$OUT/ifunc_pie" > "$OUT/check.out"
 grep -qE 'IFUNC .* test_ifunc' "$OUT/check.out"
 check ifunc_symbol_type 0 $?
 
+
+# 47. Options group 2: export lists, dynamic lists, exclude-libs, retain-file,
+# strip/discard family, --unique
+cat > "$OUT/exp.c" <<'CEOF'
+#include <stdio.h>
+int exp_one = 11;
+int exp_two = 22;
+int exp_func(void) { return 5; }
+int exp_other(void) { return 6; }
+int main(void) { printf("exp %d\n", exp_one); return 0; }
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/exp.c" -o "$OUT/exp.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/exp_plain" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
+readelf --dyn-syms -W "$OUT/exp_plain" > "$OUT/check.out"
+if grep -q ' exp_one$' "$OUT/check.out"; then check export_dynamic_default_off 0 1; else check export_dynamic_default_off 0 0; fi
+"$TLD" -pie -E --no-export-dynamic --dynamic-linker "$DL" -o "$OUT/exp_noexp" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
+readelf --dyn-syms -W "$OUT/exp_noexp" > "$OUT/check.out"
+if grep -q ' exp_one$' "$OUT/check.out"; then check no_export_dynamic 0 1; else check no_export_dynamic 0 0; fi
+"$TLD" -pie --dynamic-linker "$DL" --export-dynamic-symbol=exp_one -o "$OUT/exp_sym" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
+readelf --dyn-syms -W "$OUT/exp_sym" > "$OUT/check.out"
+if grep -q ' exp_one$' "$OUT/check.out" && ! grep -q ' exp_other$' "$OUT/check.out"; then
+    check export_dynamic_symbol 0 0
+else
+    check export_dynamic_symbol 0 1
+fi
+printf 'exp_one\nexp_other\n' > "$OUT/exp.list"
+"$TLD" -pie --dynamic-linker "$DL" --export-dynamic-symbol-list="$OUT/exp.list" -o "$OUT/exp_list" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
+readelf --dyn-syms -W "$OUT/exp_list" > "$OUT/check.out"
+if grep -q ' exp_one$' "$OUT/check.out" && grep -q ' exp_other$' "$OUT/check.out" && ! grep -q ' exp_func$' "$OUT/check.out"; then
+    check export_dynamic_symbol_list 0 0
+else
+    check export_dynamic_symbol_list 0 1
+fi
+echo '{ exp_one; };' > "$OUT/dyn.list"
+"$TLD" -pie --dynamic-linker "$DL" --dynamic-list="$OUT/dyn.list" -o "$OUT/exp_dynlist" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
+readelf --dyn-syms -W "$OUT/exp_dynlist" > "$OUT/check.out"
+if grep -q ' exp_one$' "$OUT/check.out" && ! grep -q ' exp_other$' "$OUT/check.out"; then
+    check dynamic_list 0 0
+else
+    check dynamic_list 0 1
+fi
+"$TLD" -pie --dynamic-linker "$DL" --dynamic-list-data -o "$OUT/exp_dyndata" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
+readelf --dyn-syms -W "$OUT/exp_dyndata" > "$OUT/check.out"
+if grep -q ' exp_one$' "$OUT/check.out" && grep -q ' exp_two$' "$OUT/check.out" && ! grep -q ' exp_func$' "$OUT/check.out"; then
+    check dynamic_list_data 0 0
+else
+    check dynamic_list_data 0 1
+fi
+
+cat > "$OUT/ex_lib.c" <<'CEOF'
+int ex_lib_sym(void) { return 1; }
+CEOF
+cat > "$OUT/ex_obj.c" <<'CEOF'
+int ex_obj_sym(void) { return 2; }
+CEOF
+"$GCC" -c -fPIC "$OUT/ex_lib.c" -o "$OUT/ex_lib.o"
+"$GCC" -c -fPIC "$OUT/ex_obj.c" -o "$OUT/ex_obj.o"
+ar rcs "$OUT/libexclude.a" "$OUT/ex_lib.o"
+"$TLD" -shared -E --whole-archive "$OUT/libexclude.a" --no-whole-archive \
+    --exclude-libs=libexclude.a -o "$OUT/libexcl.so" "$OUT/ex_obj.o"
+readelf --dyn-syms -W "$OUT/libexcl.so" > "$OUT/check.out"
+if grep -q ' ex_obj_sym$' "$OUT/check.out" && ! grep -q ' ex_lib_sym$' "$OUT/check.out"; then
+    check exclude_libs 0 0
+else
+    check exclude_libs 0 1
+fi
+"$TLD" -shared -E --whole-archive "$OUT/libexclude.a" --no-whole-archive \
+    --exclude-libs=ALL -o "$OUT/libexcl_all.so" "$OUT/ex_obj.o"
+readelf --dyn-syms -W "$OUT/libexcl_all.so" > "$OUT/check.out"
+if grep -q ' ex_obj_sym$' "$OUT/check.out" && ! grep -q ' ex_lib_sym$' "$OUT/check.out"; then
+    check exclude_libs_all 0 0
+else
+    check exclude_libs_all 0 1
+fi
+
+echo 'exp_one' > "$OUT/retain.txt"
+"$TLD" -pie --retain-symbols-file="$OUT/retain.txt" --dynamic-linker "$DL" \
+    -o "$OUT/exp_retain" "${CRT_PIE[@]}" "$OUT/exp.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/exp_retain" > "$OUT/check.out"
+if grep -q ' exp_one$' "$OUT/check.out" && ! grep -q ' exp_other$' "$OUT/check.out"; then
+    check retain_symbols_file 0 0
+else
+    check retain_symbols_file 0 1
+fi
+check retain_symbols_run "$("$OUT/exp_retain")" "exp 11"
+
+cat > "$OUT/loc2.c" <<'CEOF'
+#include <stdio.h>
+__attribute__((noinline)) static int local_static(int x) { return x + 1; }
+int glob_keep(int x) { return local_static(x); }
+int main(void) { printf("val %d\n", glob_keep(4)); return 0; }
+CEOF
+"$GCC" -c -fPIE -O0 "$OUT/loc2.c" -o "$OUT/loc2.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/loc2_def" "${CRT_PIE[@]}" "$OUT/loc2.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/loc2_def" > "$OUT/check.out"
+if grep -q 'local_static' "$OUT/check.out"; then check symtab_locals_default 0 0; else check symtab_locals_default 0 1; fi
+"$TLD" -pie -s --dynamic-linker "$DL" -o "$OUT/loc2_s" "${CRT_PIE[@]}" "$OUT/loc2.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/loc2_s" > "$OUT/check.out"
+if grep -q '\.symtab' "$OUT/check.out"; then check strip_all_no_symtab 0 1; else check strip_all_no_symtab 0 0; fi
+check strip_all_run "$("$OUT/loc2_s")" "val 5"
+"$TLD" -pie -S --dynamic-linker "$DL" -o "$OUT/loc2_S" "${CRT_PIE[@]}" "$OUT/loc2.o" -lc "${CRT_PIE_END[@]}"
+readelf -SW "$OUT/loc2_S" > "$OUT/check.out"
+if grep -q '\.symtab' "$OUT/check.out" && ! grep -q '\.debug_' "$OUT/check.out"; then
+    check strip_debug_keeps_symtab 0 0
+else
+    check strip_debug_keeps_symtab 0 1
+fi
+readelf -sW "$OUT/loc2_S" > "$OUT/check.out"
+grep -q local_static "$OUT/check.out"
+check strip_debug_keeps_locals 0 $?
+"$TLD" -pie -x --dynamic-linker "$DL" -o "$OUT/loc2_x" "${CRT_PIE[@]}" "$OUT/loc2.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/loc2_x" > "$OUT/check.out"
+if grep -q local_static "$OUT/check.out"; then check discard_all_locals 0 1; else check discard_all_locals 0 0; fi
+check discard_all_run "$("$OUT/loc2_x")" "val 5"
+
+cat > "$OUT/temp_label.s" <<'AEOF'
+.text
+.globl main
+main:
+    mov .Lval(%rip), %eax
+    ret
+.data
+.local .Lval
+.Lval:
+    .long 12
+AEOF
+"$GCC" -c -Wa,-L "$OUT/temp_label.s" -o "$OUT/temp_label.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/lab_def" "${CRT_PIE[@]}" "$OUT/temp_label.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/lab_def" > "$OUT/check.out"
+if grep -q 'Lval' "$OUT/check.out"; then check discard_locals_default 0 1; else check discard_locals_default 0 0; fi
+"$TLD" -pie -X --dynamic-linker "$DL" -o "$OUT/lab_X" "${CRT_PIE[@]}" "$OUT/temp_label.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/lab_X" > "$OUT/check.out"
+if grep -q 'Lval' "$OUT/check.out"; then check discard_locals_X 0 1; else check discard_locals_X 0 0; fi
+"$TLD" -pie --discard-none --dynamic-linker "$DL" -o "$OUT/lab_none" "${CRT_PIE[@]}" "$OUT/temp_label.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/lab_none" > "$OUT/check.out"
+grep -q 'Lval' "$OUT/check.out"
+check discard_none_keeps_temps 0 $?
+"$OUT/lab_none" || true
+
+cat > "$OUT/disc.c" <<'CEOF'
+int disc_used(void) { return 1; }
+int disc_gone(void) { return 2; }
+int main(void) { return disc_used() - 1; }
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/disc.c" -o "$OUT/disc.o"
+"$TLD" -pie --gc-sections --strip-discarded --dynamic-linker "$DL" \
+    -o "$OUT/disc_out" "${CRT_PIE[@]}" "$OUT/disc.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/disc_out" > "$OUT/check.out"
+if grep -q disc_gone "$OUT/check.out"; then check strip_discarded 0 1; else check strip_discarded 0 0; fi
+"$OUT/disc_out"; check strip_discarded_run 0 $?
+
+cat > "$OUT/uniq_a.c" <<'CEOF'
+__attribute__((section(".uniq"))) int ua_fn(void) { return 1; }
+__attribute__((section(".uniq"))) int ua_other(void) { return 2; }
+int main(void) { return ua_fn() + ua_other() - 3; }
+CEOF
+cat > "$OUT/uniq_b.c" <<'CEOF'
+__attribute__((section(".uniq"))) int ub_fn(void) { return 3; }
+CEOF
+"$GCC" -c -fPIE "$OUT/uniq_a.c" -o "$OUT/uniq_a.o"
+"$GCC" -c -fPIE "$OUT/uniq_b.c" -o "$OUT/uniq_b.o"
+"$TLD" -pie --unique=.uniq --dynamic-linker "$DL" -o "$OUT/uniq_out" "${CRT_PIE[@]}" "$OUT/uniq_a.o" "$OUT/uniq_b.o" -lc "${CRT_PIE_END[@]}"
+ucnt=$(readelf -SW "$OUT/uniq_out" | awk '$2 == ".uniq" { n++ } END { print n + 0 }')
+check unique_sections 2 "$ucnt"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/uniq_norm" "${CRT_PIE[@]}" "$OUT/uniq_a.o" "$OUT/uniq_b.o" -lc "${CRT_PIE_END[@]}"
+ncnt=$(readelf -SW "$OUT/uniq_norm" | awk '$2 == ".uniq" { n++ } END { print n + 0 }')
+check non_unique_sections_merged 0 "$ncnt"
+"$OUT/uniq_out"; check unique_run 0 $?
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

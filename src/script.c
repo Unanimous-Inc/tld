@@ -1200,8 +1200,8 @@ int script_layout(Link *l, Script *s) {
         r->used = 0;
     }
 
-    int placed[OS_COUNT];
-    int scripted[OS_COUNT];
+    int placed[OS_MAX_OUTSEC];
+    int scripted[OS_MAX_OUTSEC];
     memset(placed, 0, sizeof(placed));
     memset(scripted, 0, sizeof(scripted));
     for (size_t ei = 0; ei < s->nentries; ei++) {
