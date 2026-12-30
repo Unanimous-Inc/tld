@@ -93,7 +93,8 @@ for name in $PROJECTS; do
         && [ -n "$bsha" ] && [ "$bsha" = "$csha" ]; then
         result=match
     elif [ "$brc" -eq 0 ] && [ "$crc" -eq 0 ] && [ -n "$blink" ] \
-        && [ "$blink" = "$clink" ]; then
+        && [ "$blink" = "$clink" ] && [ -n "$bbytes" ] && [ -n "$cbytes" ] \
+        && [ -n "$bsha" ] && [ -n "$csha" ]; then
         link_one "$BASE" "$p"
         brc2=$?
         b2sha=$(out_hash "$p") || b2sha=
