@@ -527,6 +527,10 @@ void layout_binary(Link *l);
 void dep_add_file(Link *l, const char *path);
 void write_dependency_file(Link *l);
 
+/* elf32_targets.c */
+int elf32_target_requested(int argc, char **argv);
+int elf32_target_main(int argc, char **argv);
+
 /* aarch64.c */
 void aarch64_prescan(Link *l);
 void aarch64_apply(Link *l);

@@ -18,7 +18,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | PowerPC 32/64 (BE and LE) | `-m elf64ppc` / `elf64lppc` / `elf32ppc` | [ ] | |
 | s390x | `-m elf64_s390` | [ ] | |
 | LoongArch 32/64 | `-m elf64loongarch` / `elf32loongarch` | [ ] | |
-| SPARC64, m68k, SH | `-m elf64_sparc`, `-m m68kelf`, `-m shlelf_linux` | [ ] | |
+| SPARC64, m68k, SH | `-m elf64_sparc`, `-m m68kelf`, `-m shlelf_linux` | [ ] | m68k and SH: ELF32 LE backend (ET_REL input, ET_EXEC/ET_DYN output, core relocations, GOT and PLT layouts); SPARC64 not yet implemented |
 | Relocatable object input | `.o` (ET_REL) | [x] | mmap'd, straight from file |
 | Static archive input | `.a` | [x] | sequential symbol-index pull; index speed-up pending |
 | Thin archive input | `.a` with thin members | [x] | member headers resolved relative to archive path |
