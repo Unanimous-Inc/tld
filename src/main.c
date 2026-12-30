@@ -622,6 +622,8 @@ int main(int argc, char **argv) {
     l->opt.relro = 1;
     l->opt.undefined_version = 1;
     l->opt.eh_frame_hdr = 1;
+    l->opt.detach = 1;
+    l->debuglink_id = -1;
     l->opt.enable_new_dtags = 1;
     l->opt.apply_dynamic_relocs = 1;
 
@@ -835,6 +837,20 @@ int main(int argc, char **argv) {
             parse_compress_debug(l, argv[++i]);
         } else if (strncmp(a, "--compress-debug-sections=", 26) == 0) {
             parse_compress_debug(l, a + 26);
+        } else if (strcmp(a, "--separate-debug-file") == 0) {
+            l->opt.separate_debug_file = 1;
+        } else if (strncmp(a, "--separate-debug-file=", 22) == 0) {
+            l->opt.separate_debug_file = 1;
+            l->opt.debug_file = a + 22;
+        } else if (strcmp(a, "--no-separate-debug-file") == 0) {
+            l->opt.separate_debug_file = 0;
+        } else if (strcmp(a, "--detach") == 0) {
+            l->opt.detach = 1;
+        } else if (strcmp(a, "--no-detach") == 0) {
+            l->opt.detach = 0;
+        } else if (strcmp(a, "--gdb-index") == 0) {
+            l->opt.gdb_index = 1;
+            warn("--gdb-index is not implemented yet");
         } else if (strcmp(a, "--version-script") == 0 && i + 1 < argc) {
             l->opt.version_script = argv[++i];
         } else if (strncmp(a, "--version-script=", 17) == 0) {

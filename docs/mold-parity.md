@@ -69,7 +69,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Relocation relaxation | `--relax` / `--no-relax` | [ ] | GOTPCRELX left unrelaxed |
 | Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
 | Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [x] | `.debug_*` sections passed through with relocations applied; `--compress-debug-sections=none,zlib,zlib:N,zstd,zstd:N` (and `-z compress-debug-sections=...`) emits gABI `SHF_COMPRESSED` zlib/zstd sections; `--compact-debug` DWARF compaction not implemented |
-| Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | |
+| Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | `--separate-debug-file[=FILE]` writes `.dbg` (default OUT.dbg) with debug sections and symtab, adds `.gnu_debuglink` with basename+CRC32; `--detach`/`--no-detach` accepted (write is synchronous); `--gdb-index` warns not implemented |
 | RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [ ] | |
 | SHF_MERGE string merging | `.rodata.str*` | [ ] | concatenated today |
 | Note sections | `.note.*` | [x] | concatenated into `.note.gnu.property` / build-id |
@@ -161,7 +161,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--relax`, `--no-relax` | [ ] | |
 | `--fat-lto-objects`, `--no-fat-lto-objects` | [ ] | |
 | `--compact-debug`, `--compress-debug-sections=...` | [ ] | `--compress-debug-sections=none,zlib,zlib-gabi,zlib:N,zstd,zstd:N` and `-z compress-debug-sections=...` supported; `--compact-debug` (DWARF compaction) still missing |
-| `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | |
+| `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | separate debug file plus `.gnu_debuglink` and detach flags supported (synchronous); `--gdb-index` still open |
 | `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [ ] | |
 | `--warn-textrel`, `--warn-shared-textrel` | [ ] | |
 | `--dc`, `--dp`, `-O NUMBER`, `-Q`, `-Y`, `-z common-page-size=`, `-z muldefs` (aliases) | ignored/not parsed | compatibility aliases to cover |

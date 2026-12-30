@@ -29,6 +29,148 @@ static Buf compress_buf(const Buf *in, int algo, int level, uint64_t addralign) 
     return out;
 }
 
+typedef struct {
+    const char *name;
+    const uint8_t *data;
+    size_t size;
+    uint32_t type;
+    uint64_t flags;
+    uint64_t align;
+    uint64_t entsize;
+    uint32_t link;
+    uint32_t info;
+} DbgSec;
+
+static void write_separate_debug(Link *l) {
+    if (l->debuglink_id < 0 || !l->opt.debug_file) return;
+    int ndbg = 0;
+    for (int id = OS_COUNT; id < l->nos; id++)
+        if (l->os[id].detached && l->os[id].present) ndbg++;
+    if (!ndbg) return;
+    int cap = ndbg + 4;
+    DbgSec *secs = xcalloc((size_t)cap, sizeof(DbgSec));
+    int n = 1;
+    for (int id = OS_COUNT; id < l->nos; id++) {
+        OutSection *o = &l->os[id];
+        if (!o->detached || !o->present) continue;
+        secs[n].name = o->name;
+        secs[n].data = o->gen.p;
+        secs[n].size = o->gen.len ? o->gen.len : (size_t)o->size;
+        secs[n].type = o->type;
+        secs[n].flags = o->flags;
+        secs[n].align = o->align;
+        secs[n].entsize = o->entsize;
+        n++;
+    }
+    int sym_idx = 0, str_idx = 0;
+    if (l->os[OS_SYMTAB].gen.len) {
+        sym_idx = n;
+        secs[n].name = ".symtab";
+        secs[n].data = l->os[OS_SYMTAB].gen.p;
+        secs[n].size = l->os[OS_SYMTAB].gen.len;
+        secs[n].type = SHT_SYMTAB;
+        secs[n].align = 8;
+        secs[n].entsize = 24;
+        secs[n].info = 1;
+        n++;
+        str_idx = n;
+        secs[n].name = ".strtab";
+        secs[n].data = l->os[OS_STRTAB].gen.p;
+        secs[n].size = l->os[OS_STRTAB].gen.len;
+        secs[n].type = SHT_STRTAB;
+        secs[n].align = 1;
+        n++;
+    }
+    if (sym_idx) secs[sym_idx].link = (uint32_t)str_idx;
+    Buf shstr = {0};
+    buf_append_u8(&shstr, 0);
+    uint32_t *nameoff = xcalloc((size_t)n, sizeof(uint32_t));
+    for (int i = 1; i < n; i++) {
+        nameoff[i] = (uint32_t)shstr.len;
+        buf_append_str(&shstr, secs[i].name);
+        buf_append_u8(&shstr, 0);
+    }
+    int shstr_idx = n;
+    secs[n].name = ".shstrtab";
+    secs[n].data = shstr.p;
+    secs[n].size = shstr.len;
+    secs[n].type = SHT_STRTAB;
+    secs[n].align = 1;
+    n++;
+    int total = n + 1;
+
+    Buf f = {0};
+    Elf64_Ehdr eh;
+    memset(&eh, 0, sizeof(eh));
+    eh.e_ident[EI_MAG0] = ELFMAG0;
+    eh.e_ident[EI_MAG1] = ELFMAG1;
+    eh.e_ident[EI_MAG2] = ELFMAG2;
+    eh.e_ident[EI_MAG3] = ELFMAG3;
+    eh.e_ident[EI_CLASS] = ELFCLASS64;
+    eh.e_ident[EI_DATA] = ELFDATA2LSB;
+    eh.e_ident[EI_VERSION] = EV_CURRENT;
+    eh.e_ident[EI_OSABI] = ELFOSABI_GNU;
+    eh.e_type = (uint16_t)l->output_type;
+    eh.e_machine = (uint16_t)l->machine;
+    eh.e_version = EV_CURRENT;
+    eh.e_ehsize = sizeof(Elf64_Ehdr);
+    eh.e_shentsize = sizeof(Elf64_Shdr);
+    eh.e_shnum = (uint16_t)total;
+    eh.e_shstrndx = (uint16_t)(shstr_idx + 1);
+    buf_append(&f, &eh, sizeof(eh));
+    uint64_t *offs = xcalloc((size_t)n, sizeof(uint64_t));
+    for (int i = 0; i < n; i++) {
+        uint64_t al = secs[i].align ? secs[i].align : 1;
+        if (al > 4096) al = 4096;
+        buf_align(&f, al);
+        offs[i] = f.len;
+        if (secs[i].data && secs[i].size) buf_append(&f, secs[i].data, secs[i].size);
+    }
+    buf_align(&f, 8);
+    uint64_t shoff = f.len;
+    eh.e_shoff = shoff;
+    memcpy(f.p, &eh, sizeof(eh));
+    buf_zero(&f, (size_t)total * sizeof(Elf64_Shdr));
+    Elf64_Shdr *sh = (Elf64_Shdr *)(f.p + shoff);
+    for (int i = 0; i < n; i++) {
+        Elf64_Shdr *s = &sh[i + 1];
+        s->sh_name = nameoff[i];
+        s->sh_type = secs[i].type;
+        s->sh_flags = secs[i].flags;
+        s->sh_offset = offs[i];
+        s->sh_size = secs[i].size;
+        s->sh_link = secs[i].link ? secs[i].link + 1 : 0;
+        s->sh_info = secs[i].info;
+        s->sh_addralign = secs[i].align;
+        s->sh_entsize = secs[i].entsize;
+    }
+    int fd = open(l->opt.debug_file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) die("cannot open %s: %s", l->opt.debug_file, strerror(errno));
+    size_t off = 0;
+    while (off < f.len) {
+        ssize_t w = write(fd, f.p + off, f.len - off);
+        if (w < 0) { if (errno == EINTR) continue; die("cannot write %s: %s", l->opt.debug_file, strerror(errno)); }
+        off += (size_t)w;
+    }
+    close(fd);
+    uint32_t crc = (uint32_t)crc32(0L, f.p, (uInt)f.len);
+
+    OutSection *dl = &l->os[l->debuglink_id];
+    const char *base = strrchr(l->opt.debug_file, '/') ? strrchr(l->opt.debug_file, '/') + 1 : l->opt.debug_file;
+    Buf linkbuf = {0};
+    buf_append_str(&linkbuf, base);
+    buf_append_u8(&linkbuf, 0);
+    while (linkbuf.len % 4) buf_append_u8(&linkbuf, 0);
+    buf_append_u32(&linkbuf, crc);
+    dl->gen = linkbuf;
+    dl->size = linkbuf.len;
+    free(secs);
+    free(offs);
+    free(nameoff);
+    free(shstr.p);
+    free(f.p);
+}
+
 void debug_finalize(Link *l) {
     if (l->script) return;
     if (l->nos <= OS_COUNT) return;
@@ -36,7 +178,24 @@ void debug_finalize(Link *l) {
     for (int id = OS_COUNT; id < l->nos; id++) {
         OutSection *o = &l->os[id];
         if (!o->present) continue;
-        if (o->flags & SHF_COMPRESSED) continue;
+        if (id == l->debuglink_id) continue;
+        if ((o->flags & SHF_COMPRESSED)) {
+            if (!o->detached) continue;
+            Buf raw = {0};
+            buf_zero(&raw, (size_t)o->size);
+            for (size_t i = 0; i < o->nins; i++) {
+                InputSection *is = o->ins[i];
+                if (!is->data || !is->copy_size) continue;
+                if (is->out_off + is->copy_size > raw.len) continue;
+                memcpy(raw.p + is->out_off, is->data, (size_t)is->copy_size);
+            }
+            o->gen = raw;
+            o->size = raw.len;
+            o->nins = 0;
+            o->is_input = 0;
+            any = 1;
+            continue;
+        }
         any = 1;
         Buf b = {0};
         buf_zero(&b, (size_t)o->size);
@@ -66,5 +225,6 @@ void debug_finalize(Link *l) {
         o->nins = 0;
         o->is_input = 0;
     }
+    if (l->debuglink_id >= 0) write_separate_debug(l);
     if (any) layout_nonalloc_tail(l);
 }
