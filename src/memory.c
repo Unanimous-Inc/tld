@@ -336,6 +336,8 @@ int tld_link_memory(const TldMemObj *objs, size_t n, unsigned out_flags,
     }
 
     Link *l = xcalloc(1, sizeof(Link));
+    l->debuglink_id = -1;
+    l->gdb_index_id = -1;
     pool_init(0);
     sym_reset();
     comdat_reset();
