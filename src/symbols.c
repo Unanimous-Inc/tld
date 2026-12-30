@@ -15,6 +15,47 @@ static size_t nsyms_total;
 static int table_ready;
 static int sym_list_built;
 Link *L;
+static Symbol **undef_deferred;
+static size_t nundef_deferred, capundef_deferred;
+
+typedef struct {
+    const char *name;
+    size_t len;
+    uint32_t hash;
+    Symbol *sym;
+    int is_default;
+} VDef;
+static VDef *vdefs;
+static size_t nvdefs, capvdefs;
+
+static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is_default) {
+    for (size_t i = 0; i < nvdefs; i++) {
+        if (vdefs[i].len == len && vdefs[i].hash == h &&
+            memcmp(vdefs[i].name, name, len) == 0) {
+            if (is_default && !vdefs[i].is_default) {
+                vdefs[i].sym = s;
+                vdefs[i].is_default = 1;
+            }
+            return;
+        }
+    }
+    if (nvdefs == capvdefs) {
+        capvdefs = capvdefs ? capvdefs * 2 : 32;
+        vdefs = xrealloc(vdefs, capvdefs * sizeof(VDef));
+    }
+    vdefs[nvdefs++] = (VDef){ .name = name, .len = len, .hash = h,
+                              .sym = s, .is_default = is_default };
+}
+
+static Symbol *vdef_find(const char *name, size_t len) {
+    uint32_t h = hash_bytes(name, len);
+    for (size_t i = 0; i < nvdefs; i++) {
+        if (vdefs[i].len == len && vdefs[i].hash == h &&
+            memcmp(vdefs[i].name, name, len) == 0)
+            return vdefs[i].sym;
+    }
+    return NULL;
+}
 
 static Symbol *sym_arena;
 static size_t sym_arena_cap;
@@ -139,7 +180,10 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create
     if (h == 0) h = 1;
     uint64_t meta = sym_meta(h, (uint32_t)len);
     size_t i = h & (sym_cap - 1);
+    size_t probes = 0;
     for (;;) {
+        if (++probes > sym_cap + 16)
+            die("symbol table full (cap=%zu); too many symbols in one object", sym_cap);
         SymSlot *sl = &sym_slots[i];
         uint64_t m = __atomic_load_n(&sl->meta, __ATOMIC_ACQUIRE);
         if (m == 0) {
@@ -209,6 +253,8 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
             /* strong replaces weak */
         } else if (!old_weak && new_weak) {
             return;
+        } else if (old_weak && new_weak) {
+            return;
         } else if (!L->opt.allow_multiple_defs) {
             die("multiple definition of '%s' (first in %s, again in %s)",
                 s->name, s->file ? s->file->path : "?", f ? f->path : "?");
@@ -249,7 +295,15 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
     uint8_t type = ELF64_ST_TYPE(es->st_info);
     f->symmap[i] = s;
 
-    if (es->st_shndx == SHN_UNDEF) {
+    uint32_t shndx = input_sym_shndx(f, es);
+    if (shndx != SHN_UNDEF && nlen > 0) {
+        const char *at = memchr(name, '@', nlen);
+        if (at) {
+            size_t blen = (size_t)(at - name);
+            vdef_add(name, blen, hash_bytes(name, blen), s, at + 1 < name + nlen && at[1] == '@');
+        }
+    }
+    if (shndx == SHN_UNDEF) {
         __atomic_fetch_add(&s->undefined_refs, 1, __ATOMIC_RELAXED);
         if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
             if (bind == STB_GLOBAL)
@@ -262,7 +316,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
         return;
     }
     sym_lock(s);
-    if (es->st_shndx == SHN_COMMON) {
+    if (shndx == SHN_COMMON) {
         uint64_t align = es->st_value ? es->st_value : 1;
         if (s->state == 3) {
             if (es->st_size > s->common_size) s->common_size = es->st_size;
@@ -282,7 +336,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->common_align = align;
             s->binding = bind;
         }
-    } else if (es->st_shndx == SHN_ABS) {
+    } else if (shndx == SHN_ABS) {
         if (s->state == 0 || s->state == 3 || s->state == 2) {
             s->state = 1;
             s->file = f;
@@ -294,8 +348,8 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->sym_size = es->st_size;
             s->is_import = 0;
         }
-    } else if (es->st_shndx < (uint32_t)f->nisec) {
-        InputSection *is = &f->isecs[es->st_shndx];
+    } else if (shndx < (uint32_t)f->nisec) {
+        InputSection *is = &f->isecs[shndx];
         if (is->discarded) { sym_unlock(s); return; }
         if (is->outsec < 0) { sym_unlock(s); return; }
         if (s->state == 3) {
@@ -310,8 +364,11 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
 
 void sym_register_object(InputFile *f) {
     if (!f->syms) return;
-    if (nsyms_total * 10 >= sym_cap * 7)
-        sym_rehash_to(sym_cap * 2);
+    size_t need = (size_t)nsyms_total + tls_new_syms + f->nglobal_entries + 64;
+    size_t want_cap = table_ready ? sym_cap : 2048;
+    while (need * 10 >= want_cap * 7) want_cap <<= 1;
+    if (!table_ready) sym_table_alloc(want_cap);
+    else if (want_cap > sym_cap) sym_rehash_to(want_cap);
     typedef struct { uint32_t idx, len, hash; } PreSym;
     PreSym pre[128];
     size_t i = 1, n = f->nsyms;
@@ -327,7 +384,7 @@ void sym_register_object(InputFile *f) {
             const char *name = f->strtab + es->st_name;
             if (!name[0]) continue;
             if (L->nwrap_syms) {
-                const char *mapped = sym_wrap_name(name, es->st_shndx == SHN_UNDEF);
+                const char *mapped = sym_wrap_name(name, input_sym_shndx(f, es) == SHN_UNDEF);
                 if (mapped != name) name = mapped;
             }
             size_t nlen = strlen(name);
@@ -342,7 +399,7 @@ void sym_register_object(InputFile *f) {
             const char *name = f->strtab + f->syms[pre[k].idx].st_name;
             const char *es_name = name;
             if (L->nwrap_syms) {
-                const char *mapped = sym_wrap_name(es_name, f->syms[pre[k].idx].st_shndx == SHN_UNDEF);
+                const char *mapped = sym_wrap_name(es_name, input_sym_shndx(f, &f->syms[pre[k].idx]) == SHN_UNDEF);
                 if (mapped != es_name) name = mapped;
             }
             size_t nlen = strlen(name);
@@ -359,7 +416,8 @@ int sym_archive_member_needed(InputFile *mf) {
     if (!mf->syms) return 0;
     for (size_t i = 1; i < mf->nsyms; i++) {
         Elf64_Sym *es = &mf->syms[i];
-        if (es->st_shndx == SHN_UNDEF) continue;
+        uint32_t shndx = input_sym_shndx(mf, es);
+        if (shndx == SHN_UNDEF) continue;
         uint8_t bind = ELF64_ST_BIND(es->st_info);
         if (bind == STB_LOCAL) continue;
         if (es->st_name == 0) continue;
@@ -371,7 +429,7 @@ int sym_archive_member_needed(InputFile *mf) {
             return 1;
         }
         if (s->state == 3) {
-            if (es->st_shndx != SHN_COMMON && bind != STB_WEAK) return 1;
+            if (shndx != SHN_COMMON && bind != STB_WEAK) return 1;
         }
     }
     return 0;
@@ -644,6 +702,7 @@ void sym_finalize(Link *l) {
     }
     Symbol **all = l->sym_all;
     size_t nall = l->nsym_all;
+    nundef_deferred = 0;
     for (size_t ai = 0; ai < nall; ai++) {
         Symbol *s = all[ai];
         if (s->state != 0) continue;
@@ -668,7 +727,29 @@ void sym_finalize(Link *l) {
             continue;
         }
         DsoHit hit;
-        if (dso_lookup(l, s->name, strlen(s->name), &hit)) {
+        int dso_found = dso_lookup(l, s->name, strlen(s->name), &hit);
+        if (!dso_found) {
+            const char *at = strchr(s->name, '@');
+            if (at) dso_found = dso_lookup(l, s->name, (size_t)(at - s->name), &hit);
+        }
+        if (!dso_found) {
+            size_t nl = strlen(s->name);
+            const char *at = memchr(s->name, '@', nl);
+            Symbol *vd = vdef_find(s->name, at ? (size_t)(at - s->name) : nl);
+            if (vd && vd != s && vd->state == 1) {
+                s->state = 1;
+                s->file = vd->file;
+                s->isec = vd->isec;
+                s->value = vd->value;
+                s->sym_size = vd->sym_size;
+                s->type = vd->type;
+                s->binding = vd->binding;
+                s->abs_sec = vd->abs_sec;
+                s->is_import = 0;
+                continue;
+            }
+        }
+        if (dso_found) {
             InputFile *dso = hit.dso;
             Elf64_Sym *dsym = &dso->dynsyms[hit.sym_idx];
             s->state = 2;
@@ -681,16 +762,23 @@ void sym_finalize(Link *l) {
             s->value = 0;
             dso->needed_live = 1;
                 } else if (s->binding != STB_WEAK && !l->opt.undefined_ok) {
-            const char *disp = s->name;
-            char *dem = NULL;
-            if (l->opt.demangle) disp = dem = tld_demangle(s->name);
             if (l->opt.noinhibit_exec) {
+                const char *disp = s->name;
+                char *dem = NULL;
+                if (l->opt.demangle) disp = dem = tld_demangle(s->name);
                 warn("undefined reference to '%s'", disp);
                 l->opt.had_errors = 1;
                 free(dem);
                 continue;
             }
-            die("undefined reference to '%s'", disp);
+            if (nundef_deferred == capundef_deferred) {
+                capundef_deferred = capundef_deferred ? capundef_deferred * 2 : 16;
+                undef_deferred = xrealloc(undef_deferred,
+                                          capundef_deferred * sizeof(Symbol *));
+            }
+            s->unresolved_deferred = 1;
+            undef_deferred[nundef_deferred++] = s;
+            continue;
         } else {
             s->is_import = 0;
         }
@@ -940,4 +1028,37 @@ void bss_alloc_reserved(Link *l, uint64_t size, uint64_t align, uint64_t *off_ou
     uint64_t off = ALIGN_UP(l->bss_used, align);
     *off_out = off;
     l->bss_used = off + size;
+}
+
+void sym_check_undefined(Link *l) {
+    if (!nundef_deferred) return;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->shdrs || !f->symmap || !f->syms) continue;
+        for (int si = 0; si < f->nisec; si++) {
+            Elf64_Shdr *rsh = &f->shdrs[si];
+            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
+            uint32_t ti = rsh->sh_info;
+            if (ti >= (uint32_t)f->nisec) continue;
+            InputSection *target = &f->isecs[ti];
+            if (target->discarded || target->folded || target->outsec < 0) continue;
+            const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
+            size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+            for (size_t ri = 0; ri < n; ri++) {
+                uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
+                if (symidx == 0 || symidx >= f->nsyms) continue;
+                Symbol *gs = f->symmap[symidx];
+                if (gs && gs->unresolved_deferred) gs->unresolved_live = 1;
+            }
+        }
+    }
+    for (size_t i = 0; i < nundef_deferred; i++) {
+        Symbol *s = undef_deferred[i];
+        if (!s->unresolved_live) continue;
+        const char *disp = s->name;
+        char *dem = NULL;
+        if (l->opt.demangle) disp = dem = tld_demangle(s->name);
+        die("undefined reference to '%s'", disp);
+    }
+    nundef_deferred = 0;
 }

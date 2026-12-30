@@ -256,9 +256,10 @@ static uint64_t dynrel_target(Link *l, DynReloc *d) {
 
 static uint64_t local_sym_addr(InputFile *f, uint32_t idx) {
     Elf64_Sym *es = &f->syms[idx];
-    if (es->st_shndx == SHN_ABS) return es->st_value;
-    if (es->st_shndx >= (uint32_t)f->nisec) return 0;
-    InputSection *is = &f->isecs[es->st_shndx];
+    uint32_t shndx = input_sym_shndx(f, es);
+    if (shndx == SHN_ABS) return es->st_value;
+    if (shndx >= (uint32_t)f->nisec) return 0;
+    InputSection *is = &f->isecs[shndx];
     return isec_addr(L, is, es->st_value);
 }
 

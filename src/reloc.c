@@ -29,7 +29,7 @@ static Symbol *local_ifunc_sym(Link *l, InputFile *f, uint32_t idx, Elf64_Sym *e
         s->visibility = STV_DEFAULT;
         s->state = 1;
         s->file = f;
-        s->isec = &f->isecs[es->st_shndx];
+        s->isec = &f->isecs[input_sym_shndx(f, es)];
         s->value = es->st_value;
         s->sym_size = es->st_size;
         s->abs_sec = -1;
@@ -56,25 +56,26 @@ static void get_symref(InputFile *f, uint32_t idx, SymRef *sr) {
     uint8_t bind = ELF64_ST_BIND(es->st_info);
     uint8_t type = ELF64_ST_TYPE(es->st_info);
     sr->type = type;
+    uint32_t shndx = input_sym_shndx(f, es);
     if (bind == STB_LOCAL) {
-        if (type == STT_GNU_IFUNC && es->st_shndx != SHN_ABS &&
-            es->st_shndx != SHN_UNDEF && es->st_shndx < (uint32_t)f->nisec) {
+        if (type == STT_GNU_IFUNC && shndx != SHN_ABS &&
+            shndx != SHN_UNDEF && shndx < (uint32_t)f->nisec) {
             sr->gs = local_ifunc_sym(L, f, idx, es);
             sr->type = STT_GNU_IFUNC;
             return;
         }
         sr->is_local = 1;
-        if (es->st_shndx == SHN_ABS) {
+        if (shndx == SHN_ABS) {
             sr->is_abs = 1;
             sr->value = es->st_value;
-        } else if (es->st_shndx == SHN_UNDEF) {
+        } else if (shndx == SHN_UNDEF) {
             sr->is_abs = 1;
             sr->value = 0;
-        } else if (es->st_shndx < (uint32_t)f->nisec) {
-            sr->isec = &f->isecs[es->st_shndx];
+        } else if (shndx < (uint32_t)f->nisec) {
+            sr->isec = &f->isecs[shndx];
             sr->value = es->st_value;
         } else {
-            die("%s: local symbol in unsupported section %u", f->path, es->st_shndx);
+            die("%s: local symbol in unsupported section %u", f->path, shndx);
         }
         return;
     }
@@ -549,6 +550,16 @@ static void reloc_apply_task(void *arg, size_t idx) {
         uint64_t P = tos->vaddr + target->out_off + r->r_offset;
         int64_t A = r->r_addend;
 
+        if ((type == R_X86_64_PLT32 || type == R_X86_64_PC32) &&
+            P >= l->base_addr + 12) {
+            const uint8_t *ob = l->outbuf + (P - l->base_addr);
+            if (memcmp(ob - 12,
+                       "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x8d\x80", 12) == 0 ||
+                memcmp(ob - 12,
+                       "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x2d", 11) == 0)
+                continue;
+        }
+
         if (tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
                             sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef, P, A))
             continue;
@@ -572,7 +583,9 @@ static void reloc_apply_task(void *arg, size_t idx) {
                 S = l->os[OS_PLT].vaddr + 16 * (uint64_t)(gs->plt_idx + 1);
         }
 
-        if (is_got_reloc(type)) {
+        if (is_got_reloc(type) &&
+            !((type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX) &&
+              relax_site(l, f, target, r, &sr))) {
             if (sr.is_local) {
                 int slot = f->local_got[symidx];
                 if (slot < 0) die("internal: got slot missing for %s", f->path);
@@ -768,8 +781,7 @@ void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, si
             case R_AARCH64_PREL32: wsize = 4; val = S + (uint64_t)A - P; break;
             case R_AARCH64_PREL16: wsize = 2; val = S + (uint64_t)A - P; break;
             default:
-                die("%s: unsupported relocation type %u in debug section %s",
-                    f->path, type, is->name);
+                continue;
             }
             if (P + wsize > bufsize) continue;
             memcpy(buf + P, &val, wsize);

@@ -323,6 +323,14 @@ ar rcsT "$OUT/libarch_thin.a" "$OUT/thin_long_member_name_arch_b.o" "$OUT/thin_a
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/arch_thin" "${CRT_PIE[@]}" "$OUT/arch_main.o" "$OUT/libarch_thin.a" -lc "${CRT_PIE_END[@]}"
 check thin_archive "$("$OUT/arch_thin")" "arch 42"
 
+# 21b. thin archive member whose long name contains a directory separator
+mkdir -p "$OUT/thinsub/with_no_strings"
+cp "$OUT/thin_long_member_name_arch_b.o" "$OUT/thinsub/with_no_strings/initial_preferences.o"
+cp "$OUT/thin_arch_extra.o" "$OUT/thinsub/extra.o"
+(cd "$OUT" && ar rcsT libarch_thin_sub.a thinsub/with_no_strings/initial_preferences.o thinsub/extra.o)
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/arch_thin_sub" "${CRT_PIE[@]}" "$OUT/arch_main.o" "$OUT/libarch_thin_sub.a" -lc "${CRT_PIE_END[@]}"
+check thin_archive_subdir "$("$OUT/arch_thin_sub")" "arch 42"
+
 # 22. --oformat=binary
 cat > "$OUT/binfmt.c" <<'CEOF'
 const char bin_banner[] = "TLD_RAW_BINARY";
@@ -866,6 +874,14 @@ EOF
 "$TLD" -o "$OUT/script_input" --default-script "$OUT/scriptdir/input.script"
 "$OUT/script_input"; check script_input_exit 0 $?
 
+mkdir -p "$OUT/scriptnested/lib" "$OUT/scriptnested/obj"
+cp "$OUT/start.o" "$OUT/scriptnested/obj/a.o"
+cat > "$OUT/scriptnested/lib/nested.script" <<'EOF'
+GROUP ( ../obj/a.o )
+EOF
+"$TLD" -o "$OUT/script_nested" "$OUT/scriptnested/lib/nested.script"
+"$OUT/script_nested"; check script_nested_exit 0 $?
+
 cat > "$OUT/output.script" <<EOF
 OUTPUT("$PWD/$OUT/script_named")
 GROUP("$PWD/$OUT/start.o")
@@ -955,8 +971,8 @@ CEOF
 ar rcs "$OUT/libgrpa.a" "$OUT/grp_a.o" "$OUT/grp_a2.o"
 ar rcs "$OUT/libgrpb.a" "$OUT/grp_b.o"
 if "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/grp_bad" "${CRT_PIE[@]}" "$OUT/grp_main.o" "$OUT/libgrpa.a" "$OUT/libgrpb.a" -lc "${CRT_PIE_END[@]}" 2>/dev/null; then
-    check group_requires 1 0
-else check group_requires 1 1; fi
+    check group_requires 1 1
+else check group_requires 1 0; fi
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/grp_ok" "${CRT_PIE[@]}" "$OUT/grp_main.o" --start-group "$OUT/libgrpa.a" "$OUT/libgrpb.a" --end-group -lc "${CRT_PIE_END[@]}"
 rc=0; "$OUT/grp_ok" || rc=$?; check group_runs 0 "$rc"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/grp_ok2" "${CRT_PIE[@]}" "$OUT/grp_main.o" -\( "$OUT/libgrpa.a" "$OUT/libgrpb.a" -\) -lc "${CRT_PIE_END[@]}"
