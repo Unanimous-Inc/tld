@@ -561,6 +561,9 @@ static void print_usage(FILE *out) {
         "  --ignore-data-address-equality  Allow folding data sections\n"
         "  --version-script FILE         Control symbol versioning\n"
         "  --relax, --no-relax           Relax GOTPCRELX relocations (default on)\n"
+        "  --warn-rwx-segments, --no-warn-rwx-segments\n"
+        "  --error-rwx-segments, --no-error-rwx-segments\n"
+        "                                RWX loadable segment diagnostics\n"
         "  -T FILE, --script FILE, --default-script FILE\n"
         "  --version, -V                 Print version\n");
 }
@@ -595,6 +598,7 @@ int main(int argc, char **argv) {
     l->opt.enable_new_dtags = 1;
     l->opt.apply_dynamic_relocs = 1;
     l->opt.relax = 1;
+    l->opt.rwx_warn = 1;
 
     InputSpec *specs = NULL;
     size_t nspecs = 0, capspecs = 0;
@@ -944,6 +948,14 @@ int main(int argc, char **argv) {
             l->opt.relax = 1;
         } else if (strcmp(a, "--no-relax") == 0) {
             l->opt.relax = 0;
+        } else if (strcmp(a, "--warn-rwx-segments") == 0) {
+            l->opt.rwx_warn = 1;
+        } else if (strcmp(a, "--no-warn-rwx-segments") == 0) {
+            l->opt.rwx_warn = 0;
+        } else if (strcmp(a, "--error-rwx-segments") == 0) {
+            l->opt.rwx_error = 1;
+        } else if (strcmp(a, "--no-error-rwx-segments") == 0) {
+            l->opt.rwx_error = 0;
         } else if (strcmp(a, "--eh-frame-hdr") == 0 || strcmp(a, "--as-needed") == 0 ||
                    strcmp(a, "--no-as-needed") == 0 || strcmp(a, "-Bstatic") == 0 ||
                    strcmp(a, "-Bdynamic") == 0 ||
@@ -1151,6 +1163,7 @@ int main(int argc, char **argv) {
     prof_mark("prepare");
 
     layout_sections(l);
+    if (!l->opt.oformat_binary) rwx_segment_check(l);
     prof_mark("layout");
     if (l->script) script_finalize(l, l->script);
     sym_finalize_addrs(l);

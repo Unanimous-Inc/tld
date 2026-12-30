@@ -70,7 +70,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Lazy vs immediate binding | `-z lazy`, `-z now` | [x] | lazy PLT implemented; `-z now` sets BIND_NOW |
 | Compressed debug sections | `--compress-debug-sections=...`, `--compact-debug` | [ ] | |
 | Separate debug info / gdb index | `--detach`, `--separate-debug-file`, `--gdb-index` | [ ] | |
-| RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [ ] | |
+| RWX segment checks | `--warn-rwx-segments`, `--error-rwx-segments` | [x] | writable+executable input sections land in a `.rwx` section and its own RWE LOAD segment; warns by default, `--error-rwx-segments` refuses, `--no-warn-rwx-segments` / `--no-error-rwx-segments` turn each off |
 | SHF_MERGE string merging | `.rodata.str*` | [ ] | concatenated today |
 | Note sections | `.note.*` | [x] | concatenated into `.note.gnu.property` / build-id |
 | Init/fini arrays | `.init_array`, `.fini_array`, `.preinit_array` | [x] | relative relocations emitted; priority-suffixed sections sorted ascending before plain sections (mold init-array-priorities) |
@@ -162,7 +162,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--fat-lto-objects`, `--no-fat-lto-objects` | [ ] | |
 | `--compact-debug`, `--compress-debug-sections=...` | [ ] | |
 | `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | |
-| `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [ ] | |
+| `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [x] | RWX LOAD segment diagnostics |
 | `--warn-textrel`, `--warn-shared-textrel` | [ ] | |
 | `--dc`, `--dp`, `-O NUMBER`, `-Q`, `-Y`, `-z common-page-size=`, `-z muldefs` (aliases) | ignored/not parsed | compatibility aliases to cover |
 | `--execute-only` | [x] | executable PT_LOAD segment gets PF_X without PF_R |
