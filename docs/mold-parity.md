@@ -120,16 +120,16 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--zero-to-bss` | [ ] | |
 | `--sort-section`, `--sort-common`, `--warn-common`, `--warn-once` | [ ] | |
 | `--print-map`, `-M`, `--Map FILE` | [x] | basic section table |
-| `--print-gc-sections[=FILE]`, `--print-icf-sections[=FILE]` | [ ] | |
+| `--print-gc-sections[=FILE]`, `--print-icf-sections[=FILE]` | [x] | removed GC sections and ICF-folded sections printed to stderr or FILE (tests: gc_print_sections, print_icf_sections_file, print_icf_sections_stderr) |
 | `--stats`, `--perf` | [x] | |
-| `--quick-exit`, `--no-quick-exit` | [ ] | |
-| `--fork`, `--no-fork` | [ ] | |
-| `--threads`, `--no-threads`, `--thread-count COUNT`, `--threads=COUNT` | [x]/[ ] | fixed 3-worker pthread pool (plus main); flags not parsed yet |
-| `--noinhibit-exec`, `--fatal-warnings`, `--no-fatal-warnings`, `-w`/`--no-warnings` | [ ] | |
-| `--color-diagnostics[=...]`, `--no-color-diagnostics` | [ ] | |
-| `--demangle`, `--no-demangle` | [ ] | |
-| `-t`, `--trace`, `--trace-symbol SYMBOL`/`-y SYMBOL` | [x]/[ ] | trace supported |
-| `--chroot DIR`, `--sysroot DIR` | [ ] | |
+| `--quick-exit`, `--no-quick-exit` | [x] | quick-exit skips teardown and calls `_exit` after flushing (tests: quick_exit, no_quick_exit) |
+| `--fork`, `--no-fork` | [x] | `--fork` links in a forked child and mirrors its exit status (tests: fork_on, fork_off) |
+| `--threads`, `--no-threads`, `--thread-count COUNT`, `--threads=COUNT` | [x] | worker pool size set by the flags (`--no-threads` = single-threaded; default 3 workers plus main) (tests: threads_none, threads_two, threads_count, threads_count3) |
+| `--noinhibit-exec`, `--fatal-warnings`, `--no-fatal-warnings`, `-w`/`--no-warnings` | [x] | unresolved references become warnings under `--noinhibit-exec` (output written, exit status 1); `--fatal-warnings` turns warnings into errors; `-w` silences them (tests: undef_noinhibit_*, fatal_warnings_*, no_fatal_warnings_ok, no_warnings_*) |
+| `--color-diagnostics[=...]`, `--no-color-diagnostics` | [x] | `always`/`never`/`auto` select ANSI-coloured error and warning tags (tests: color_always, color_never, color_auto_pipe) |
+| `--demangle`, `--no-demangle` | [x] | Itanium C++ names demangled in diagnostics and trace output (tests: demangle_on, demangle_off) |
+| `-t`, `--trace`, `--trace-symbol SYMBOL`/`-y SYMBOL` | [x] | `-t`/`--trace` lists input files/archive members; `-y`/`--trace-symbol` reports definitions and references of a symbol (tests: trace_*, trace_symbol_*) |
+| `--chroot DIR`, `--sysroot DIR` | [x] | `--chroot` chroots before opening inputs; `--sysroot` prefixes absolute input and library search paths (tests: chroot_link, chroot_runs, sysroot_input, sysroot_eq_form) |
 | `--run COMMAND ARG...` | [ ] | |
 | `-r`, `-i`, `--relocatable` | [x] | merges sections and symbols, preserves relocations |
 | `--repro` | [ ] | |
@@ -159,7 +159,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--icf=...`, `--no-icf`, `--ignore-data-address-equality` | [x] | `--icf=all|safe|none` |
 | `--gc-sections`, `--no-gc-sections` | [x] | `--gc-keep-exported`, `--entry-symbol`, `--print-gc-sections[=FILE]` also supported |
 | `--relax`, `--no-relax` | [x] | x86-64 GOTPCRELX relaxation |
-| `--fat-lto-objects`, `--no-fat-lto-objects` | [ ] | |
+| `--fat-lto-objects`, `--no-fat-lto-objects` | [x] | fat LTO objects link their native code with `--fat-lto-objects`, LTO IR by default (tests: fat_lto_native_*, fat_lto_ir_*) |
 | `--compact-debug`, `--compress-debug-sections=...` | [ ] | |
 | `--detach`, `--no-detach`, `--separate-debug-file[=FILE]`, `--no-separate-debug-file`, `--gdb-index` | [ ] | |
 | `--error-rwx-segments`, `--no-error-rwx-segments`, `--warn-rwx-segments`, `--no-warn-rwx-segments` | [x] | RWX LOAD segment diagnostics |

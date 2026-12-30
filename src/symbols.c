@@ -577,7 +577,16 @@ void sym_finalize(Link *l) {
             s->is_import = 1;
             s->value = 0;
         } else if (s->binding != STB_WEAK) {
-            die("undefined reference to '%s'", s->name);
+            const char *disp = s->name;
+            char *dem = NULL;
+            if (l->opt.demangle) disp = dem = tld_demangle(s->name);
+            if (l->opt.noinhibit_exec) {
+                warn("undefined reference to '%s'", disp);
+                l->opt.had_errors = 1;
+                free(dem);
+                continue;
+            }
+            die("undefined reference to '%s'", disp);
         } else {
             s->is_import = 0;
         }

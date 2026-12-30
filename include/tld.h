@@ -34,6 +34,10 @@ extern __thread jmp_buf *tld_die_jmp;
 extern __thread char tld_die_msg[512];
 void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 void warn(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+extern int tld_color_diagnostics; /* -1 auto, 0 never, 1 always */
+extern int tld_fatal_warnings;
+extern int tld_no_warnings;
+char *tld_demangle(const char *name);
 void *xmalloc(size_t n);
 void *huge_alloc(size_t n);
 void *thread_alloc(size_t n);
@@ -125,6 +129,23 @@ typedef struct {
     unsigned flags1_extra;
     int z_nodefaultlib;
     int z_origin;
+    const char *chroot_dir;
+    const char *sysroot;
+    char **trace_syms;
+    size_t ntrace_syms;
+    int thread_count;
+    int fork;
+    int noinhibit_exec;
+    int demangle;
+    int quick_exit;
+    int print_icf_sections;
+    const char *icf_file;
+    int fat_lto_objects;
+    int had_errors;
+    int fatal_warnings;
+    int no_warnings;
+    int has_color;
+    int color;
     int undefined_version;
     int machine;      /* ELF e_machine target (0 = detect from inputs) */
     char **libdirs;

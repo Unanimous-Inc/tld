@@ -425,6 +425,28 @@ void icf_fold(Link *l) {
         a->is->folded_into = b->is;
     }
 
+    if (l->opt.print_icf_sections) {
+        FILE *icf_out = stderr;
+        int close_icf = 0;
+        if (l->opt.icf_file) {
+            icf_out = fopen(l->opt.icf_file, "w");
+            if (!icf_out) die("cannot open %s: %s", l->opt.icf_file, strerror(errno));
+            close_icf = 1;
+        }
+        for (size_t oi = 0; oi < l->nordered; oi++) {
+            InputFile *f = l->ordered[oi];
+            if (!f->is_obj || !f->isecs) continue;
+            for (int i = 0; i < f->nisec; i++) {
+                InputSection *is = &f->isecs[i];
+                if (!is->folded || !is->folded_into) continue;
+                fprintf(icf_out, "folded section %s from %s into %s from %s\n",
+                        is->name, f->path, is->folded_into->name,
+                        is->folded_into->file ? is->folded_into->file->path : "?");
+            }
+        }
+        if (close_icf) fclose(icf_out);
+    }
+
     free(leader);
     free(dig);
     free(cls);
