@@ -14,7 +14,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | ELF32 x86 (i386) | `-m elf_i386` | [x] | ELFCLASS32 objects, archives and DSOs; EXEC, PIE and shared output; R_386_32/PC32/GOT32/GOT32X/PLT32/GOTOFF/GOTPC/RELATIVE/GLOB_DAT/JMP_SLOT/COPY |
 | arm64 / AArch64 (LE and BE) | `-m aarch64linux` / `aarch64elf` / `aarch64elfb` | [x] | LE supported: EM_AARCH64 output, adrp/add/ldst relocations with range checks, ADR_GOT_PAGE / LD64_GOT_LO12_NC / LD64_GOTPAGE_LO15, CALL26 / JUMP26, AArch64 PLT layout, .got and RELATIVE / GLOB_DAT / JUMP_SLOT / COPY dynamic relocations; big-endian `aarch64elfb` rejected with a clear error |
 | arm32 EABI | `-m armelf_linux_eabi` | [ ] | |
-| RISC-V 32/64 (LE and BE) | `-m elf64lriscv` / `elf32lriscv` etc. | [ ] | |
+| RISC-V 32/64 (LE and BE) | `-m elf64lriscv` / `elf32lriscv` etc. | [x] | little-endian RV64 and RV32 (`elf64lriscv`/`elf32lriscv`, aliases `riscv64`/`riscv32`): EM_RISCV output, `R_RISCV_HI20`/`LO12_I`/`LO12_S`, `PCREL_HI20`/`PCREL_LO12_I`/`PCREL_LO12_S`, `GOT_HI20`, `CALL`/`CALL_PLT`, `BRANCH`/`JAL`/RVC branches, dynamic `JUMP_SLOT`/`RELATIVE`/32/64 relocations, RISC-V PLT0/stub and GOT layout in both ELF classes; big-endian `elf64briscv`/`elf32briscv` rejected with a clear error |
 | PowerPC 32/64 (BE and LE) | `-m elf64ppc` / `elf64lppc` / `elf32ppc` | [ ] | |
 | s390x | `-m elf64_s390` | [x] | EM_S390 big-endian output; R_390 PC32/PC32DBL/PLT32/PLT32DBL/PLT64, 8/12/16/20/32/64, GOT12/16/20/32/64/GOTENT/GOTOFF/GOTPC/PLTOFF, PLT layout (48-byte header, 16-byte entries) with .got/.got.plt, RELATIVE/GLOB_DAT/JUMP_SLOT/COPY dynamic relocations; clang-assembled static/PIE and explicit-relocation tests |
 | LoongArch 32/64 | `-m elf64loongarch` / `elf32loongarch` | [ ] | |

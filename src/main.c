@@ -557,6 +557,7 @@ int main(int argc, char **argv) {
     int drv_status = 0;
     if (tld_driver_try(argc, argv, &drv_status)) return drv_status;
     if (i386_target_requested(argc, argv)) return i386_main(argc, argv);
+    if (riscv32_target_requested(argc, argv)) return riscv32_main(argc, argv);
     Link *l = xcalloc(1, sizeof(Link));
     int nw = getenv("TLD_WORKERS") ? atoi(getenv("TLD_WORKERS")) : 3;
     pool_init(nw);
@@ -654,7 +655,7 @@ int main(int argc, char **argv) {
             print_usage(stdout);
             return 0;
         } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
-            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux, s390x-linux)\n", TLD_VERSION);
+            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux, s390x-linux, riscv64-linux)\n", TLD_VERSION);
             return 0;
         } else if ((strcmp(a, "-h") == 0 || strcmp(a, "--soname") == 0 || strcmp(a, "-soname") == 0) && i + 1 < argc) {
             l->opt.soname = argv[++i];
@@ -790,6 +791,16 @@ int main(int argc, char **argv) {
                 l->machine = EM_AARCH64;
             } else if (strcmp(m, "aarch64elfb") == 0) {
                 die("big-endian AArch64 output is not supported yet");
+            } else if (strcmp(m, "elf64lriscv") == 0 || strcmp(m, "elf64riscv") == 0 ||
+                       strcmp(m, "riscv64") == 0 || strcmp(m, "riscv64linux") == 0) {
+                l->machine = EM_RISCV;
+            } else if (strcmp(m, "elf64briscv") == 0 || strcmp(m, "riscv64be") == 0) {
+                die("big-endian RISC-V output is not supported yet");
+            } else if (strcmp(m, "elf32lriscv") == 0 || strcmp(m, "elf32riscv") == 0 ||
+                       strcmp(m, "riscv32") == 0 || strcmp(m, "riscv32linux") == 0) {
+                die("32-bit RISC-V output is not supported yet");
+            } else if (strcmp(m, "elf32briscv") == 0 || strcmp(m, "riscv32be") == 0) {
+                die("big-endian RISC-V output is not supported yet");
             } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
                 l->machine = EM_X86_64;
             } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
@@ -804,6 +815,16 @@ int main(int argc, char **argv) {
                 l->machine = EM_AARCH64;
             } else if (strcmp(m, "aarch64elfb") == 0) {
                 die("big-endian AArch64 output is not supported yet");
+            } else if (strcmp(m, "elf64lriscv") == 0 || strcmp(m, "elf64riscv") == 0 ||
+                       strcmp(m, "riscv64") == 0 || strcmp(m, "riscv64linux") == 0) {
+                l->machine = EM_RISCV;
+            } else if (strcmp(m, "elf64briscv") == 0 || strcmp(m, "riscv64be") == 0) {
+                die("big-endian RISC-V output is not supported yet");
+            } else if (strcmp(m, "elf32lriscv") == 0 || strcmp(m, "elf32riscv") == 0 ||
+                       strcmp(m, "riscv32") == 0 || strcmp(m, "riscv32linux") == 0) {
+                die("32-bit RISC-V output is not supported yet");
+            } else if (strcmp(m, "elf32briscv") == 0 || strcmp(m, "riscv32be") == 0) {
+                die("big-endian RISC-V output is not supported yet");
             } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
                 l->machine = EM_X86_64;
             } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
@@ -949,7 +970,7 @@ int main(int argc, char **argv) {
         }
         if (!machine) machine = EM_X86_64;
         if (machine != EM_X86_64 && machine != EM_AARCH64 &&
-            machine != EM_S390)
+            machine != EM_S390 && machine != EM_RISCV)
             die("unsupported ELF machine %d", machine);
         l->machine = machine;
     }

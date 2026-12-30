@@ -546,6 +546,18 @@ void s390x_dyn_prepare(Link *l);
 void s390x_finalize_plt(Link *l);
 void s390x_bswap_image(Link *l);
 
+/* riscv32.c */
+int riscv32_target_requested(int argc, char **argv);
+int riscv32_main(int argc, char **argv);
+
+/* riscv.c */
+void riscv_prescan(Link *l);
+void riscv_apply(Link *l);
+void riscv_dyn_prepare(Link *l);
+void riscv_finalize_plt(Link *l);
+uint64_t riscv_plt_entry_addr(Link *l, int plt_idx);
+
+
 /* main.c */
 void link_enable_dynamic(Link *l, int shared, int pie);
 int link_write(Link *l);
