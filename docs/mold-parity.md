@@ -58,7 +58,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | md5/sha1/sha256 compute the named digest over the zeroed image; fast is 32 bytes; uuid is v4-shaped; HEXSTRING emitted verbatim (mold build-id) |
 | Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [x] | DT_RELR/DT_RELRSZ/DT_RELRENT bitmap encoding in `.relr.dyn`; `relr` and `none` supported, Android APS2 not |
 | RELRO | `-z relro` / `-z norelro` | [x] | PT_GNU_RELRO emitted by default |
-| Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-if-needed` | [ ] | PT_GNU_STACK always RW |
+| Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-noerror`, `-z execstack-if-needed` | [x] | PT_GNU_STACK RW by default; `-z execstack`/`-z execstack-noerror` add PF_X, `-z noexecstack` forces RW, `-z execstack-if-needed` adds PF_X when an object marks `.note.GNU-stack` executable (mold execstack) |
 | Text relocation checks | `-z text`, `-z notext`, `-z textoff` | [ ] | |
 | ICF | `--icf=[all,safe,none]`, `--ignore-data-address-equality` | [x] | hash over contents + relocations, iterative target-class refinement; `safe` skips address-taken code via non-call relocations, reads `.llvm_addrsig` when present |
 | GC sections | `--gc-sections`, `--print-gc-sections[=FILE]` | [x] | mark-and-sweep over sections via relocations; entry/`-u`/`--gc-keep-exported` roots; removed sections printed by `--print-gc-sections` and reported under `--stats` |
@@ -151,7 +151,8 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `-z nocopyreloc` | [x] | refuses copy relocation with an error asking for -fPIC |
 | `-z rewrite-endbr`, `-z norewrite-endbr` | [x] | x86-64 landing pads replaced with NOPs unless the function address is taken or exported; `-z norewrite-endbr` keeps them |
 | `-z sectionheader`, `-z nosectionheader` | [x]/[ ] | |
-| `-z execstack*`, `-z text*` | [ ] | |
+| `-z execstack`, `-z noexecstack`, `-z execstack-noerror`, `-z execstack-if-needed` | [x] | PT_GNU_STACK PF_X control |
+| `-z text`, `-z notext`, `-z textoff` | [ ] | |
 | `--Bsymbolic`, `--Bsymbolic-functions`, `--Bsymbolic-non-weak`, `--Bsymbolic-non-weak-functions`, `--Bno-symbolic` | [x] | shared-library definitions bind locally (no PLT/dynamic preemption) per selected symbol class; `--Bno-symbolic` restores preemptible exports |
 | `--apply-dynamic-relocs`, `--no-apply-dynamic-relocs` | [x] | link-time values written to dynamic relocation targets by default; `--no-apply-dynamic-relocs` leaves them zero |
 | `--pack-dyn-relocs=...`, `-z pack-relative-relocs`, `-z nopack-relative-relocs` | [x] | relr/none via `--pack-dyn-relocs=`, `-z pack-relative-relocs` / `-z nopack-relative-relocs` |
