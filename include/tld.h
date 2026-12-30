@@ -95,6 +95,7 @@ typedef struct {
     int static_pie;
     int pack_dyn_relocs;
     int emit_relocs;
+    int zero_to_bss;
     int no_dynamic_linker;
     int emit_symtab;
     int strip_debug;
@@ -686,6 +687,7 @@ void eh_frame_prepare(Link *l);
 void eh_frame_finalize(Link *l);
 
 /* reloc.c */
+void zero_to_bss_sections(Link *l);
 void reloc_prescan(Link *l);
 void reloc_apply(Link *l);
 void textrel_check(Link *l);
