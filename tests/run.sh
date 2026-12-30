@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TLD="$PWD/tld"
 OUT="tests/out"
-rm -rf "$OUT"; mkdir -p "$OUT"
+rm -rf "$OUT"; mkdir -p "$OUT/elf32"
 GCC=$(command -v gcc)
 CLANG=$(command -v clang || true)
 GCCDIR=$("$GCC" -print-file-name=crtbeginS.o | xargs dirname)
@@ -802,6 +802,16 @@ check output_truncate_size 0 $?
 
 # 37. i386 (ELFCLASS32) target suite
 if bash tests/i386.sh "$TLD" "$OUT"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+
+# 38. ELF32 m68k and SH targets: relocations, GOT and PLT layout
+if python3 tests/check_elf32_targets.py "$TLD" "$OUT/elf32" > "$OUT/elf32.out" 2>&1; then
+    for t in m68k_static m68k_shared sh_static sh_shared; do
+        check "elf32_$t" 0 0
+    done
+else
+    cat "$OUT/elf32.out"
+    check elf32_targets 0 1
+fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

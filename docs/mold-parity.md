@@ -18,7 +18,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | PowerPC 32/64 (BE and LE) | `-m elf64ppc` / `elf64lppc` / `elf32ppc` | [ ] | |
 | s390x | `-m elf64_s390` | [x] | EM_S390 big-endian output; R_390 PC32/PC32DBL/PLT32/PLT32DBL/PLT64, 8/12/16/20/32/64, GOT12/16/20/32/64/GOTENT/GOTOFF/GOTPC/PLTOFF, PLT layout (48-byte header, 16-byte entries) with .got/.got.plt, RELATIVE/GLOB_DAT/JUMP_SLOT/COPY dynamic relocations; clang-assembled static/PIE and explicit-relocation tests |
 | LoongArch 32/64 | `-m elf64loongarch` / `elf32loongarch` | [ ] | |
-| SPARC64, m68k, SH | `-m elf64_sparc`, `-m m68kelf`, `-m shlelf_linux` | [ ] | |
+| SPARC64, m68k, SH | `-m elf64_sparc`, `-m m68kelf`, `-m shlelf_linux` | [ ] | m68k and SH: ELF32 LE backend (ET_REL input, ET_EXEC/ET_DYN output, core relocations, GOT and PLT layouts); SPARC64 not yet implemented |
 | Relocatable object input | `.o` (ET_REL) | [x] | mmap'd, straight from file |
 | Static archive input | `.a` | [x] | sequential symbol-index pull; index speed-up pending |
 | Thin archive input | `.a` with thin members | [x] | member headers resolved relative to archive path |

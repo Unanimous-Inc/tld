@@ -553,6 +553,7 @@ static void parse_pending_task(void *arg, size_t idx) {
 }
 
 int main(int argc, char **argv) {
+    if (elf32_target_requested(argc, argv)) return elf32_target_main(argc, argv);
     int drv_status = 0;
     if (tld_driver_try(argc, argv, &drv_status)) return drv_status;
     if (i386_target_requested(argc, argv)) return i386_main(argc, argv);
