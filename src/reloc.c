@@ -345,6 +345,7 @@ static void prescan_task(void *arg, size_t idx) {
 
 void reloc_prescan(Link *l) {
     if (l->machine == EM_AARCH64) { aarch64_prescan(l); return; }
+    if (l->machine == EM_S390) { s390x_prescan(l); return; }
     size_t ntasks = 0, cap = 0;
     PrescanTask *tasks = NULL;
     for (size_t oi = 0; oi < l->nordered; oi++) {
@@ -534,6 +535,7 @@ static void reloc_apply_task(void *arg, size_t idx) {
 
 void reloc_apply(Link *l) {
     if (l->machine == EM_AARCH64) { aarch64_apply(l); return; }
+    if (l->machine == EM_S390) { s390x_apply(l); return; }
     if (!l->outbuf) die("internal: outbuf not built");
     size_t ntasks = 0, cap = 0;
     RelaTask *tasks = NULL;

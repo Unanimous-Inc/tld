@@ -16,7 +16,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | arm32 EABI | `-m armelf_linux_eabi` | [ ] | |
 | RISC-V 32/64 (LE and BE) | `-m elf64lriscv` / `elf32lriscv` etc. | [ ] | |
 | PowerPC 32/64 (BE and LE) | `-m elf64ppc` / `elf64lppc` / `elf32ppc` | [ ] | |
-| s390x | `-m elf64_s390` | [ ] | |
+| s390x | `-m elf64_s390` | [x] | EM_S390 big-endian output; R_390 PC32/PC32DBL/PLT32/PLT32DBL/PLT64, 8/12/16/20/32/64, GOT12/16/20/32/64/GOTENT/GOTOFF/GOTPC/PLTOFF, PLT layout (48-byte header, 16-byte entries) with .got/.got.plt, RELATIVE/GLOB_DAT/JUMP_SLOT/COPY dynamic relocations; clang-assembled static/PIE and explicit-relocation tests |
 | LoongArch 32/64 | `-m elf64loongarch` / `elf32loongarch` | [ ] | |
 | SPARC64, m68k, SH | `-m elf64_sparc`, `-m m68kelf`, `-m shlelf_linux` | [ ] | |
 | Relocatable object input | `.o` (ET_REL) | [x] | mmap'd, straight from file |

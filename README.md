@@ -158,4 +158,4 @@ bake-off are tracked under **Roadmap**.
 - copy relocations and full non-PIE dynamic data references.
 - `--gc-sections` and ICF.
 - linker-script output layouts beyond library `GROUP`/`INPUT` expansion.
-- the remaining arm64/RISC-V/PowerPC/s390x targets in `docs/mold-parity.md`.
+- the remaining RISC-V/PowerPC/SPARC64/m68k/SH targets in `docs/mold-parity.md`.

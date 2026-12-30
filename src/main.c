@@ -653,7 +653,7 @@ int main(int argc, char **argv) {
             print_usage(stdout);
             return 0;
         } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
-            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux)\n", TLD_VERSION);
+            printf("tld %s (compatible with GNU ld, x86_64-linux, aarch64-linux, s390x-linux)\n", TLD_VERSION);
             return 0;
         } else if ((strcmp(a, "-h") == 0 || strcmp(a, "--soname") == 0 || strcmp(a, "-soname") == 0) && i + 1 < argc) {
             l->opt.soname = argv[++i];
@@ -791,6 +791,8 @@ int main(int argc, char **argv) {
                 die("big-endian AArch64 output is not supported yet");
             } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
                 l->machine = EM_X86_64;
+            } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
+                l->machine = EM_S390;
             } else {
                 die("unsupported target '%s'", m);
             }
@@ -803,6 +805,8 @@ int main(int argc, char **argv) {
                 die("big-endian AArch64 output is not supported yet");
             } else if (strcmp(m, "elf_x86_64") == 0 || strcmp(m, "x86_64linux") == 0) {
                 l->machine = EM_X86_64;
+            } else if (strcmp(m, "elf64_s390") == 0 || strcmp(m, "s390xlinux") == 0) {
+                l->machine = EM_S390;
             } else {
                 die("unsupported target '%s'", m);
             }
@@ -943,7 +947,8 @@ int main(int argc, char **argv) {
                     f->path, f->ehdr->e_machine, machine);
         }
         if (!machine) machine = EM_X86_64;
-        if (machine != EM_X86_64 && machine != EM_AARCH64)
+        if (machine != EM_X86_64 && machine != EM_AARCH64 &&
+            machine != EM_S390)
             die("unsupported ELF machine %d", machine);
         l->machine = machine;
     }

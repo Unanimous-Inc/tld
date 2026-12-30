@@ -122,7 +122,7 @@ void link_build_image(Link *l) {
     eh.e_ident[EI_MAG2] = ELFMAG2;
     eh.e_ident[EI_MAG3] = ELFMAG3;
     eh.e_ident[EI_CLASS] = ELFCLASS64;
-    eh.e_ident[EI_DATA] = ELFDATA2LSB;
+    eh.e_ident[EI_DATA] = (l->machine == EM_S390) ? ELFDATA2MSB : ELFDATA2LSB;
     eh.e_ident[EI_VERSION] = EV_CURRENT;
     eh.e_ident[EI_OSABI] = ELFOSABI_GNU;
     eh.e_type = (uint16_t)l->output_type;
@@ -171,6 +171,7 @@ void link_build_image(Link *l) {
         else if (id == OS_SYMTAB) { s->sh_link = (uint32_t)os[OS_STRTAB].shndx; s->sh_info = 1; }
     }
     build_id_finalize(l);
+    if (l->machine == EM_S390) s390x_bswap_image(l);
 }
 
 static void mem_add_ordered(Link *l, InputFile *f) {
@@ -201,7 +202,8 @@ static int mem_link_run(Link *l, const TldMemObj *objs, size_t n) {
         if (!l->machine) l->machine = f->ehdr->e_machine;
         else if (f->ehdr->e_machine != (uint16_t)l->machine)
             die("%s: ELF machine %u does not match %d", f->path, f->ehdr->e_machine, l->machine);
-        if (l->machine != EM_X86_64 && l->machine != EM_AARCH64)
+        if (l->machine != EM_X86_64 && l->machine != EM_AARCH64 &&
+            l->machine != EM_S390)
             die("unsupported ELF machine %d", l->machine);
         files[i] = f;
         total_syms += f->nsyms;

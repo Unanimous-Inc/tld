@@ -62,6 +62,158 @@ int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
     return OS_RODATA;
 }
 
+static void be_swap(uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n / 2; i++) {
+        uint8_t t = p[i];
+        p[i] = p[n - 1 - i];
+        p[n - 1 - i] = t;
+    }
+}
+
+static uint16_t be16_dec(const uint8_t *p) {
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static uint32_t be32_dec(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+static uint64_t be64_dec(const uint8_t *p) {
+    return ((uint64_t)be32_dec(p) << 32) | be32_dec(p + 4);
+}
+
+/* Rewrite a big-endian ELF image in place into native (little-endian)
+   metadata so the shared pipeline can parse it. Section contents keep their
+   original byte order; the target backend emits big-endian values. */
+static void be_normalize(InputFile *f) {
+    uint8_t *copy = xmalloc(f->size ? f->size : 1);
+    memcpy(copy, f->data, f->size);
+    f->data = copy;
+    uint8_t *d = copy;
+    uint64_t shoff = be64_dec(d + 40);
+    uint16_t shentsize = be16_dec(d + 58);
+    uint16_t shnum = be16_dec(d + 60);
+
+    be_swap(d + 16, 2);
+    be_swap(d + 18, 2);
+    be_swap(d + 20, 4);
+    be_swap(d + 24, 8);
+    be_swap(d + 32, 8);
+    be_swap(d + 40, 8);
+    be_swap(d + 48, 4);
+    be_swap(d + 52, 2);
+    be_swap(d + 54, 2);
+    be_swap(d + 56, 2);
+    be_swap(d + 58, 2);
+    be_swap(d + 60, 2);
+    be_swap(d + 62, 2);
+
+    if (shoff + (uint64_t)shnum * shentsize > f->size) return;
+    for (uint16_t i = 0; i < shnum; i++) {
+        uint8_t *sh = d + shoff + (uint64_t)i * shentsize;
+        be_swap(sh + 0, 4);
+        be_swap(sh + 4, 4);
+        be_swap(sh + 8, 8);
+        be_swap(sh + 16, 8);
+        be_swap(sh + 24, 8);
+        be_swap(sh + 32, 8);
+        be_swap(sh + 40, 4);
+        be_swap(sh + 44, 4);
+        be_swap(sh + 48, 8);
+        be_swap(sh + 56, 8);
+    }
+    for (uint16_t i = 0; i < shnum; i++) {
+        Elf64_Shdr *sh = (Elf64_Shdr *)(d + shoff + (uint64_t)i * shentsize);
+        if (sh->sh_type == SHT_NOBITS || sh->sh_size == 0) continue;
+        if (sh->sh_offset + sh->sh_size > f->size) continue;
+        uint8_t *p = d + sh->sh_offset;
+        size_t n = sh->sh_size;
+        switch (sh->sh_type) {
+        case SHT_SYMTAB:
+        case SHT_DYNSYM:
+            for (size_t k = 0; k + 24 <= n; k += 24) {
+                be_swap(p + k + 0, 4);
+                be_swap(p + k + 6, 2);
+                be_swap(p + k + 8, 8);
+                be_swap(p + k + 16, 8);
+            }
+            break;
+        case SHT_RELA:
+            for (size_t k = 0; k + 24 <= n; k += 24) {
+                be_swap(p + k + 0, 8);
+                be_swap(p + k + 8, 8);
+                be_swap(p + k + 16, 8);
+            }
+            break;
+        case SHT_REL:
+            for (size_t k = 0; k + 16 <= n; k += 16) {
+                be_swap(p + k + 0, 8);
+                be_swap(p + k + 8, 8);
+            }
+            break;
+        case SHT_DYNAMIC:
+            for (size_t k = 0; k + 16 <= n; k += 16) {
+                be_swap(p + k + 0, 8);
+                be_swap(p + k + 8, 8);
+            }
+            break;
+        case SHT_HASH:
+            for (size_t k = 0; k + 4 <= n; k += 4) be_swap(p + k, 4);
+            break;
+        case SHT_GNU_HASH: {
+            if (n < 16) break;
+            uint32_t bloom_size = be32_dec(p + 8);
+            be_swap(p + 0, 4);
+            be_swap(p + 4, 4);
+            be_swap(p + 8, 4);
+            be_swap(p + 12, 4);
+            size_t off = 16;
+            for (uint32_t k = 0; k < bloom_size && off + 8 <= n; k++, off += 8)
+                be_swap(p + off, 8);
+            for (; off + 4 <= n; off += 4) be_swap(p + off, 4);
+            break;
+        }
+        case SHT_GROUP:
+        case SHT_SYMTAB_SHNDX:
+            for (size_t k = 0; k + 4 <= n; k += 4) be_swap(p + k, 4);
+            break;
+        case SHT_GNU_versym:
+            for (size_t k = 0; k + 2 <= n; k += 2) be_swap(p + k, 2);
+            break;
+        case SHT_GNU_verdef: {
+            size_t off = 0;
+            while (off + 20 <= n) {
+                uint8_t *vd = p + off;
+                uint16_t cnt = be16_dec(vd + 6);
+                uint32_t aux = be32_dec(vd + 12);
+                uint32_t next = be32_dec(vd + 16);
+                be_swap(vd + 0, 2);
+                be_swap(vd + 2, 2);
+                be_swap(vd + 4, 2);
+                be_swap(vd + 6, 2);
+                be_swap(vd + 8, 4);
+                be_swap(vd + 12, 4);
+                be_swap(vd + 16, 4);
+                size_t voff = off + aux;
+                for (uint16_t k = 0; k < cnt && voff + 8 <= n; k++) {
+                    uint32_t vnext = be32_dec(p + voff + 4);
+                    be_swap(p + voff + 0, 4);
+                    be_swap(p + voff + 4, 4);
+                    if (!vnext) break;
+                    voff += vnext;
+                }
+                if (!next) break;
+                off += next;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
 int parse_elf_file(InputFile *f) {
     if (f->size < sizeof(Elf64_Ehdr)) die("%s: file too small", f->path);
     const Elf64_Ehdr *eh = (const Elf64_Ehdr *)f->data;
@@ -69,9 +221,17 @@ int parse_elf_file(InputFile *f) {
         die("%s: not an ELF file", f->path);
     if (eh->e_ident[EI_CLASS] != ELFCLASS64)
         die("%s: only 64-bit ELF is supported", f->path);
-    if (eh->e_ident[EI_DATA] != ELFDATA2LSB)
+    if (eh->e_ident[EI_DATA] == ELFDATA2MSB) {
+        if (be16_dec(f->data + 18) != EM_S390)
+            die("%s: unsupported big-endian ELF machine %u", f->path,
+                be16_dec(f->data + 18));
+        be_normalize(f);
+        eh = (const Elf64_Ehdr *)f->data;
+    } else if (eh->e_ident[EI_DATA] != ELFDATA2LSB) {
         die("%s: only little-endian ELF is supported", f->path);
-    if (eh->e_machine != EM_X86_64 && eh->e_machine != EM_AARCH64)
+    }
+    if (eh->e_machine != EM_X86_64 && eh->e_machine != EM_AARCH64 &&
+        eh->e_machine != EM_S390)
         die("%s: unsupported ELF machine %u", f->path, eh->e_machine);
     f->ehdr = (Elf64_Ehdr *)eh;
 

@@ -691,6 +691,29 @@ AEOF
     fi
 fi
 
+# 32b. s390x: EM_S390 big-endian output, R_390 relocations, PLT/GOT layout
+if [[ -n "$CLANG" ]]; then
+    "$CLANG" --target=s390x-linux-gnu -c tests/progs/s390x_static.s -o "$OUT/s390x_static.o"
+    "$TLD" -m elf64_s390 -no-pie -o "$OUT/s390x_static" "$OUT/s390x_static.o"
+    runcheck s390x_static python3 tests/check_s390x.py static "$OUT/s390x_static"
+
+    "$CLANG" --target=s390x-linux-gnu -c tests/progs/s390x_lib.s -o "$OUT/s390x_lib.o"
+    "$CLANG" --target=s390x-linux-gnu -c tests/progs/s390x_pie.s -o "$OUT/s390x_pie.o"
+    "$TLD" -m elf64_s390 -shared -soname libs390ext.so -o "$OUT/libs390ext.so" "$OUT/s390x_lib.o"
+    "$TLD" -m elf64_s390 -pie --dynamic-linker /lib/ld64.so.1 -o "$OUT/s390x_pie" "$OUT/s390x_pie.o" "$OUT/libs390ext.so"
+    runcheck s390x_pie python3 tests/check_s390x.py pie "$OUT/s390x_pie"
+
+    python3 tests/gen_s390x_reloc.py "$OUT/s390x_reloc.o"
+    "$TLD" -m elf64_s390 -no-pie -o "$OUT/s390x_reloc" "$OUT/s390x_reloc.o"
+    runcheck s390x_reloc python3 tests/check_s390x.py reloc "$OUT/s390x_reloc"
+
+    if "$TLD" -m elf64_s390 -no-pie -o "$OUT/s390x_mismatch" "$OUT/start.o" 2>/dev/null; then
+        check s390x_machine_mismatch 1 0
+    else
+        check s390x_machine_mismatch 1 1
+    fi
+fi
+
 # 33. Target machine mismatch is rejected
 if "$TLD" -m aarch64linux -no-pie -o "$OUT/mismatch" "$OUT/start.o" 2>"$OUT/mismatch.err"; then
     check aarch64_machine_mismatch 1 0
