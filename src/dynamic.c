@@ -50,6 +50,7 @@ static size_t count_dynamic_entries(Link *l) {
     if (l->os[OS_INIT_ARRAY].present) n += 2;
     if (l->os[OS_FINI_ARRAY].present) n += 2;
     if (l->os[OS_PREINIT_ARRAY].present) n += 2;
+    if (l->ntextrel && (l->opt.pie || l->opt.shared)) n += 1; /* TEXTREL */
     if ((l->opt.pie && !l->opt.shared) || l->opt.flags1_extra || l->opt.now ||
         l->opt.z_origin || l->opt.z_nodefaultlib) n += 1; /* FLAGS_1 */
     if (l->opt.now || l->opt.z_origin) n += 1; /* FLAGS */
@@ -445,6 +446,8 @@ void dyn_finalize(Link *l) {
         if (fl) dyn_emit(&dyn, DT_FLAGS, fl);
         if (f1) dyn_emit(&dyn, DT_FLAGS_1, f1);
     }
+    if (l->ntextrel && (l->opt.pie || l->opt.shared))
+        dyn_emit(&dyn, DT_TEXTREL, 0);
     dyn_emit(&dyn, DT_NULL, 0);
     for (size_t i = 0; i < l->opt.spare_dynamic_tags; i++)
         dyn_emit(&dyn, DT_NULL, 0);
