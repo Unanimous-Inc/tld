@@ -659,4 +659,8 @@ void script_finalize(Link *l, Script *s);
 int i386_target_requested(int argc, char **argv);
 int i386_main(int argc, char **argv);
 
+/* arm.c */
+int arm32_target_requested(int argc, char **argv);
+int arm32_main(int argc, char **argv);
+
 #endif

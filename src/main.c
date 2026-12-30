@@ -650,6 +650,7 @@ int main(int argc, char **argv) {
     if (tld_driver_try(argc, argv, &drv_status)) return drv_status;
     if (i386_target_requested(argc, argv)) return i386_main(argc, argv);
     if (riscv32_target_requested(argc, argv)) return riscv32_main(argc, argv);
+    if (arm32_target_requested(argc, argv)) return arm32_main(argc, argv);
     Link *l = xcalloc(1, sizeof(Link));
     int nw = getenv("TLD_WORKERS") ? atoi(getenv("TLD_WORKERS")) : 3;
     sym_init(l);
