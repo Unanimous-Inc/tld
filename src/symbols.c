@@ -459,6 +459,10 @@ static uint32_t elf_hash_bytes(const char *name, size_t len) {
     return h;
 }
 
+static int dso_name_eq(const char *dn, const char *name, size_t len) {
+    return strncmp(dn, name, len) == 0 && dn[len] == '\0';
+}
+
 static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_t *out) {
     if (!dso->dynsyms || !dso->dynstr) return 0;
     if (dso->gnu_hash && dso->gnu_hash_size >= 16) {
@@ -478,7 +482,7 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_
                 uint32_t cv = chains[idx - symoff];
                 if ((cv | 1) == (h | 1)) {
                     const char *dn = dso->dynstr + dso->dynsyms[idx].st_name;
-                    if (strcmp(dn, name) == 0 && dso->dynsyms[idx].st_shndx != SHN_UNDEF) {
+                    if (dso_name_eq(dn, name, len) && dso->dynsyms[idx].st_shndx != SHN_UNDEF) {
                         *out = idx;
                         return 1;
                     }
@@ -496,7 +500,7 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_
              i = tab[2 + nbucket + i]) {
             Elf64_Sym *ds = &dso->dynsyms[i];
             if (ds->st_name && ds->st_shndx != SHN_UNDEF &&
-                strcmp(dso->dynstr + ds->st_name, name) == 0) {
+                dso_name_eq(dso->dynstr + ds->st_name, name, len)) {
                 *out = i;
                 return 1;
             }
@@ -506,7 +510,7 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_
     for (uint32_t i = 1; i < dso->ndynsyms; i++) {
         Elf64_Sym *ds = &dso->dynsyms[i];
         if (ds->st_shndx == SHN_UNDEF || !ds->st_name) continue;
-        if (strcmp(dso->dynstr + ds->st_name, name) == 0) {
+        if (dso_name_eq(dso->dynstr + ds->st_name, name, len)) {
             *out = i;
             return 1;
         }

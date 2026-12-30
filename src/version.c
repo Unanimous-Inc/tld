@@ -352,8 +352,15 @@ void version_apply(Link *l) {
         int hidden;
         if (split_symver(s->name, &base, &blen, &ver, &vlen, &hidden)) {
             VersionNode *node = find_ver_node(l, ver, vlen);
-            if (!node || node->index <= 0)
-                die("version node not found for symbol '%s'", s->name);
+            if (!node || node->index <= 0) {
+                if (l->ver_nodes)
+                    die("version node not found for symbol '%s'", s->name);
+                s->ver_base = xstrndup(base, blen);
+                s->ver_idx = 0;
+                s->ver_hidden = hidden;
+                s->ver_local = 0;
+                continue;
+            }
             s->ver_base = xstrndup(base, blen);
             s->ver_idx = node->index;
             s->ver_hidden = hidden;

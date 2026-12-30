@@ -584,6 +584,21 @@ int main(void) { printf("%d %d\n", foo(), foo_old()); return 0; }
 CEOF
 "$GCC" "$OUT/ver_user.c" -L"$OUT" -lver_test -o "$OUT/ver_user"
 check version_runtime "$(LD_LIBRARY_PATH="$OUT" "$OUT/ver_user")" "22 11"
+cat > "$OUT/ver_static_def.c" <<'CEOF'
+int foo_impl(void) { return 7; }
+__asm__(".symver foo_impl,foo@V1");
+CEOF
+cat > "$OUT/ver_static_user.c" <<'CEOF'
+extern int foo_v1(void);
+__asm__(".symver foo_v1,foo@V1");
+int main(void) { return foo_v1() == 7 ? 0 : 1; }
+CEOF
+"$GCC" -fPIC -c "$OUT/ver_static_def.c" -o "$OUT/ver_static_def.o"
+"$GCC" -fPIC -c "$OUT/ver_static_user.c" -o "$OUT/ver_static_user.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/ver_static_user" "${CRT_PIE[@]}" \
+    "$OUT/ver_static_def.o" "$OUT/ver_static_user.o" -lc "${CRT_PIE_END[@]}"
+check version_static_symver_link 0 $?
+"$OUT/ver_static_user"; check version_static_symver_run 0 $?
 cat > "$OUT/bad_ver.map" <<'CEOF'
 V1 { global: no_such_version_symbol; local: *; };
 CEOF
