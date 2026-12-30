@@ -7,7 +7,8 @@ writes into. Runs are interleaved by round so load drift hits every linker
 equally, and each run's sample carries the load average observed after it.
 """
 import argparse
-import glob
+import csv
+import io
 import os
 import platform
 import shutil
@@ -39,16 +40,24 @@ def find_mold():
     return None
 
 
+def is_mold(name, path, mold_path):
+    if name in ("mold", "ld.mold") or "mold" in os.path.basename(path):
+        return True
+    return bool(mold_path) and os.path.realpath(path) == os.path.realpath(mold_path)
+
+
 def resolve_linkers(specs):
     """Parse `name=path` or bare names (`tld`, `mold`, `lld`, or a path)."""
+    mold_path = find_mold()
     out = []
+    seen = set()
     for spec in specs:
         if "=" in spec:
             name, path = spec.split("=", 1)
         elif spec in ("tld",):
             name, path = "tld", os.path.join(REPO, "tld")
         elif spec in ("mold", "ld.mold"):
-            name, path = "mold", find_mold()
+            name, path = "mold", mold_path
         elif spec in ("lld", "ld.lld"):
             name, path = "lld", shutil.which("ld.lld")
         elif os.path.sep in spec:
@@ -57,7 +66,10 @@ def resolve_linkers(specs):
             name, path = spec, shutil.which(spec)
         if not path or not os.path.exists(path):
             raise SystemExit(f"linker not found: {spec}")
-        out.append((name, path))
+        if name in seen:
+            raise SystemExit(f"duplicate linker name: {name}")
+        seen.add(name)
+        out.append((name, path, is_mold(name, path, mold_path)))
     return out
 
 
@@ -75,19 +87,20 @@ def settle():
 def clear_out(wdir):
     outdir = os.path.join(wdir, "out")
     os.makedirs(outdir, exist_ok=True)
-    for p in glob.glob(os.path.join(outdir, "*")):
-        if os.path.isdir(p) and not os.path.islink(p):
-            shutil.rmtree(p)
-        else:
-            os.unlink(p)
+    with os.scandir(outdir) as it:
+        for entry in it:
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path)
+            else:
+                os.unlink(entry.path)
 
 
-def run_once(name, path, wdir, do_settle):
+def run_once(path, wdir, mold, do_settle):
     if do_settle:
         settle()
     clear_out(wdir)
     cmd = [os.path.abspath(path), "@rsp"]
-    if "mold" in os.path.basename(path):
+    if mold:
         cmd.append("--no-fork")
     t0 = time.perf_counter_ns()
     p = subprocess.run(cmd, cwd=wdir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -105,54 +118,65 @@ def main():
     ap.add_argument("--linkers", default="tld,mold",
                     help="comma list of name=path, or tld/mold/lld; default: tld,mold")
     ap.add_argument("--settle", action="store_true", help="sync and wait out dirty writeback before each run")
-    ap.add_argument("--csv", action="store_true", help="print only result rows, no summary")
+    ap.add_argument("--csv", action="store_true", help="print result rows instead of samples and summary")
     args = ap.parse_args()
+    if args.runs <= 0:
+        raise SystemExit("--runs must be positive")
+    if args.warmup < 0:
+        raise SystemExit("--warmup must not be negative")
 
     linkers = resolve_linkers([s for s in args.linkers.split(",") if s])
     rows = []
-    header = f"{'workload':<24} {'linker':<8} {'run':>4} {'seconds':>9} {'rc':>3} {'loadavg'}"
+    errors = []
+    failed = False
     if not args.csv:
         print(f"# host={platform.node()} runs={args.runs} warmup={args.warmup}")
-        print(header)
-    failed = False
+        print(f"{'workload':<24} {'linker':<8} {'run':>4} {'seconds':>9} {'rc':>3} {'loadavg'}")
     summaries = []
-    errors = []
     for wl in args.workload:
         wdir = wl if os.path.isdir(wl) else os.path.join(args.suite, wl)
         if not os.path.isfile(os.path.join(wdir, "rsp")):
             raise SystemExit(f"no rsp in workload {wdir}")
         wname = os.path.basename(os.path.normpath(wdir))
-        samples = {name: [] for name, _ in linkers}
-        for name, path in linkers:
-            for _ in range(args.warmup):
-                run_once(name, path, wdir, args.settle)
-        for i in range(1, args.runs + 1):
-            for name, path in linkers:
-                dt, rc, err, load = run_once(name, path, wdir, args.settle)
+        samples = {name: [] for name, _, _ in linkers}
+        last_load = {}
+        for name, path, mold in linkers:
+            for k in range(1, args.warmup + 1):
+                _, rc, err, _ = run_once(path, wdir, mold, args.settle)
                 if rc != 0:
                     failed = True
-                    errors.append(f"{wname}/{name}: rc={rc} {err.strip()[:300]}")
+                    errors.append(f"{wname}/{name} warmup {k}: rc={rc} {err.strip()[:300]}")
+        for i in range(1, args.runs + 1):
+            for name, path, mold in linkers:
+                dt, rc, err, load = run_once(path, wdir, mold, args.settle)
+                last_load[name] = load
+                if rc != 0:
+                    failed = True
+                    errors.append(f"{wname}/{name} run {i}: rc={rc} {err.strip()[:300]}")
                     continue
                 samples[name].append(dt)
                 rows.append((wname, name, i, dt, rc, load))
                 if not args.csv:
                     print(f"{wname:<24} {name:<8} {i:>4} {dt:>9.3f} {rc:>3} {load}")
-        summaries.append((wname, samples))
+        summaries.append((wname, samples, last_load))
+
     if args.csv:
-        print("workload,linker,run,seconds,rc,loadavg")
-        for w, n, i, dt, rc, load in rows:
-            print(f"{w},{n},{i},{dt:.3f},{rc},{load}")
-        return 1 if failed else 0
-    print()
-    print(f"{'workload':<24} {'linker':<8} {'n':>3} {'median_s':>9} {'min_s':>9} {'max_s':>9}  {'loadavg'}")
-    for wname, samples in summaries:
-        for name, _ in linkers:
-            s = samples[name]
-            if not s:
-                print(f"{wname:<24} {name:<8} {0:>3} {'-':>9} {'-':>9} {'-':>9}  FAILED")
-                continue
-            last_load = [r[5] for r in rows if r[0] == wname and r[1] == name][-1]
-            print(f"{wname:<24} {name:<8} {len(s):>3} {statistics.median(s):>9.3f} {min(s):>9.3f} {max(s):>9.3f}  {last_load}")
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["workload", "linker", "run", "seconds", "rc", "loadavg"])
+        for wn, n, i, dt, rc, load in rows:
+            w.writerow([wn, n, i, f"{dt:.3f}", rc, load])
+        sys.stdout.write(buf.getvalue())
+    else:
+        print()
+        print(f"{'workload':<24} {'linker':<8} {'n':>3} {'median_s':>9} {'min_s':>9} {'max_s':>9}  {'loadavg'}")
+        for wname, samples, last_load in summaries:
+            for name, _, _ in linkers:
+                s = samples[name]
+                if not s:
+                    print(f"{wname:<24} {name:<8} {0:>3} {'-':>9} {'-':>9} {'-':>9}  FAILED")
+                    continue
+                print(f"{wname:<24} {name:<8} {len(s):>3} {statistics.median(s):>9.3f} {min(s):>9.3f} {max(s):>9.3f}  {last_load.get(name, '-')}")
     for err in errors:
         print(f"link failed: {err}", file=sys.stderr)
     return 1 if failed else 0
