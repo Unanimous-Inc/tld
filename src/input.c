@@ -31,6 +31,7 @@ int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
     if (strncmp(name, ".text", 5) == 0 && (name[5] == 0 || name[5] == '.'))
         return OS_TEXT;
     if (strncmp(name, ".gnu.linkonce.t.", 16) == 0) return OS_TEXT;
+    if (strcmp(name, ".toc") == 0 || strcmp(name, ".got") == 0) return OS_GOT;
     if (strcmp(name, ".init") == 0) return OS_INIT;
     if (strcmp(name, ".fini") == 0) return OS_FINI;
     if (strncmp(name, ".rodata", 7) == 0 && (name[7] == 0 || name[7] == '.'))
@@ -222,18 +223,29 @@ int parse_elf_file(InputFile *f) {
         die("%s: not an ELF file", f->path);
     if (eh->e_ident[EI_CLASS] != ELFCLASS64)
         die("%s: only 64-bit ELF is supported", f->path);
-    if (eh->e_ident[EI_DATA] == ELFDATA2MSB) {
-        if (be16_dec(f->data + 18) != EM_S390)
-            die("%s: unsupported big-endian ELF machine %u", f->path,
-                be16_dec(f->data + 18));
-        be_normalize(f);
+    int in_be = eh->e_ident[EI_DATA] == ELFDATA2MSB;
+    if (eh->e_ident[EI_DATA] != ELFDATA2LSB && !in_be)
+        die("%s: unsupported ELF endianness %u", f->path, eh->e_ident[EI_DATA]);
+    const uint8_t *raw = f->data;
+    uint16_t raw_mach = in_be ? be16_dec(raw + 18)
+                              : (uint16_t)(raw[18] | (raw[19] << 8));
+    f->be = in_be;
+    if (in_be) {
+        if (raw_mach == EM_S390) {
+            be_normalize(f);
+        } else if (raw_mach == EM_PPC64) {
+            ppc64_normalize_be(f);
+        } else {
+            die("%s: unsupported big-endian ELF machine %u", f->path, raw_mach);
+        }
         eh = (const Elf64_Ehdr *)f->data;
-    } else if (eh->e_ident[EI_DATA] != ELFDATA2LSB) {
-        die("%s: only little-endian ELF is supported", f->path);
     }
     if (eh->e_machine != EM_X86_64 && eh->e_machine != EM_AARCH64 &&
-        eh->e_machine != EM_S390 && eh->e_machine != EM_RISCV)
-        die("%s: unsupported ELF machine %u", f->path, eh->e_machine);
+        eh->e_machine != EM_S390 && eh->e_machine != EM_RISCV &&
+        eh->e_machine != EM_PPC64)        die("%s: unsupported ELF machine %u", f->path, eh->e_machine);
+    if (eh->e_machine == EM_PPC64 && (eh->e_flags & 3) != 2)
+        die("%s: PowerPC64 ELFv1 ABI is not supported (build objects with -mabi=elfv2)",
+            f->path);
     f->ehdr = (Elf64_Ehdr *)eh;
 
     if (eh->e_type == ET_REL) f->is_obj = 1;

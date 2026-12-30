@@ -227,6 +227,7 @@ typedef struct InputSection {
 
 struct InputFile {
     char *path;
+    int be;               /* input is big-endian */
     uint8_t *data;
     size_t size;
     int is_obj;
@@ -487,6 +488,8 @@ typedef struct Link {
 
     int exited;
     int machine;      /* ELF e_machine of this link */
+    int be;           /* big-endian output (elf64ppc) */
+    int be_set;       /* endianness chosen by -m */
 } Link;
 
 extern Link *L;
@@ -621,8 +624,14 @@ void riscv_apply(Link *l);
 void riscv_dyn_prepare(Link *l);
 void riscv_finalize_plt(Link *l);
 uint64_t riscv_plt_entry_addr(Link *l, int plt_idx);
-
-
+/* ppc64.c */
+void ppc64_prescan(Link *l);
+void ppc64_apply(Link *l);
+void ppc64_dyn_prepare(Link *l);
+void ppc64_finalize_plt(Link *l);
+uint64_t ppc64_plt_entry_addr(Link *l, int plt_idx);
+void ppc64_endian_fixup(Link *l);
+void ppc64_normalize_be(InputFile *f);
 /* main.c */
 void link_enable_dynamic(Link *l, int shared, int pie);
 int link_write(Link *l);

@@ -760,7 +760,71 @@ AEOF
         if grep -q "big-endian RISC-V" "$OUT/rv64be.err"; then check riscv_be_reject 1 1; else check riscv_be_reject 1 0; fi
     fi
 fi
+# PowerPC64 (elf64ppc BE + elf64lppc LE): ELFv2 ABI, TOC/GOT/PLT, relocations
+if [[ -z "$CLANG" ]]; then
+    echo "FAIL ppc64_static: clang is required to assemble the ppc64 fixtures"
+    fail=$((fail+1))
+else
+    for spec in "le|powerpc64le-linux-gnu||elf64lppc" "be|powerpc64-linux-gnu|-mabi=elfv2|elf64ppc"; do
+        IFS='|' read -r ptag ptriple pabi ptarget <<< "$spec"
+        "$CLANG" --target="$ptriple" $pabi -c tests/progs/ppc64_static.s -o "$OUT/ppc64_static_$ptag.o"
+        "$TLD" -m "$ptarget" -no-pie -o "$OUT/ppc64_static_$ptag" "$OUT/ppc64_static_$ptag.o"
+        runcheck "ppc64_static_$ptag" python3 tests/check_ppc64.py static "$ptag" "$OUT/ppc64_static_$ptag"
 
+        "$CLANG" --target="$ptriple" $pabi -c tests/progs/ppc64_lib.s -o "$OUT/ppc64_lib_$ptag.o"
+        "$CLANG" --target="$ptriple" $pabi -c tests/progs/ppc64_pie.s -o "$OUT/ppc64_pie_$ptag.o"
+        "$TLD" -m "$ptarget" -shared -soname libppc64ext.so -o "$OUT/libppc64ext_$ptag.so" "$OUT/ppc64_lib_$ptag.o"
+        "$TLD" -m "$ptarget" -pie --dynamic-linker /lib/ld64.so.2 -o "$OUT/ppc64_pie_$ptag" "$OUT/ppc64_pie_$ptag.o" "$OUT/libppc64ext_$ptag.so"
+        runcheck "ppc64_pie_$ptag" python3 tests/check_ppc64.py pie "$ptag" "$OUT/ppc64_pie_$ptag"
+
+        "$CLANG" --target="$ptriple" $pabi -c -O2 -fPIC tests/progs/ppc64_c.c -o "$OUT/ppc64_c_$ptag.o"
+        "$TLD" -m "$ptarget" -pie --dynamic-linker /lib/ld64.so.2 -o "$OUT/ppc64_c_$ptag" "$OUT/ppc64_c_$ptag.o" "$OUT/libppc64ext_$ptag.so"
+        runcheck "ppc64_c_$ptag" python3 tests/check_ppc64.py cobj "$ptag" "$OUT/ppc64_c_$ptag"
+    done
+
+    # ppc64 out-of-range branch
+    cat > "$OUT/ppc64_bad_call.s" <<'PEOF'
+.abiversion 2
+.text
+.globl _start
+_start:
+    bl far
+    blr
+.bss
+.space 0x8000000
+.globl far
+far:
+    .skip 8
+PEOF
+    "$CLANG" --target=powerpc64le-linux-gnu -c "$OUT/ppc64_bad_call.s" -o "$OUT/ppc64_bad_call.o"
+    if "$TLD" -m elf64lppc -no-pie -o "$OUT/ppc64_bad_call" "$OUT/ppc64_bad_call.o" 2>"$OUT/ppc64_bad_call.err"; then
+        check ppc64_range_rel24 1 0
+    else
+        if grep -q "out of range" "$OUT/ppc64_bad_call.err"; then check ppc64_range_rel24 1 1; else check ppc64_range_rel24 1 0; fi
+    fi
+
+    # endianness mismatch between target and object is rejected
+    if "$TLD" -m elf64ppc -no-pie -o "$OUT/ppc64_bad_endian" "$OUT/ppc64_static_le.o" 2>"$OUT/ppc64_bad_endian.err"; then
+        check ppc64_endian_mismatch 1 0
+    else
+        if grep -q "endianness does not match" "$OUT/ppc64_bad_endian.err"; then check ppc64_endian_mismatch 1 1; else check ppc64_endian_mismatch 1 0; fi
+    fi
+
+    # ELFv1 big-endian objects are refused with a clear message
+    "$CLANG" --target=powerpc64-linux-gnu -c tests/progs/ppc64_c.c -o "$OUT/ppc64_lib_v1.o"
+    if "$TLD" -m elf64ppc -shared -o "$OUT/ppc64_lib_v1.so" "$OUT/ppc64_lib_v1.o" 2>"$OUT/ppc64_lib_v1.err"; then
+        check ppc64_elfv1_rejected 1 0
+    else
+        if grep -q "ELFv1" "$OUT/ppc64_lib_v1.err"; then check ppc64_elfv1_rejected 1 1; else check ppc64_elfv1_rejected 1 0; fi
+    fi
+fi
+
+# 32-bit PowerPC target is not silently mislinked
+if "$TLD" -m elf32ppc -no-pie -o "$OUT/ppc32" "$OUT/start.o" 2>"$OUT/ppc32.err"; then
+    check ppc32_unsupported 1 0
+else
+    if grep -q "not supported" "$OUT/ppc32.err"; then check ppc32_unsupported 1 1; else check ppc32_unsupported 1 0; fi
+fi
 # 33. Target machine mismatch is rejected
 if "$TLD" -m aarch64linux -no-pie -o "$OUT/mismatch" "$OUT/start.o" 2>"$OUT/mismatch.err"; then
     check aarch64_machine_mismatch 1 0
