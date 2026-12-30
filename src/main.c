@@ -2197,9 +2197,7 @@ int main(int argc, char **argv) {
     process_defsyms(l);
     if (l->script) script_assign_inputs(l, l->script);
     if (l->script) script_prepare_symbols(l, l->script);
-    prof_mark("script");
     sym_finalize(l);
-    prof_mark("symfin");
     if (l->opt.relocatable) {
         if (l->machine == EM_PPC64)
             die("relocatable (-r) output is not supported for PowerPC64");
@@ -2230,7 +2228,6 @@ int main(int argc, char **argv) {
     }
     prof_mark("resolve");
     gc_sections(l);
-    prof_mark("gc");
     zero_to_bss_sections(l);
     sym_check_undefined(l);
     prof_mark("gc");
@@ -2246,11 +2243,9 @@ int main(int argc, char **argv) {
                      l->opt.static_pie;
     textrel_check(l);
     if (l->has_dynamic) dyn_prepare(l);
-    prof_mark("dynprep");
     build_id_prepare(l);
     package_metadata_prepare(l);
     symtab_prepare(l);
-    prof_mark("symtabprep");
     emit_relocs_prepare(l);
 
     layout_sections(l);
@@ -2268,9 +2263,7 @@ int main(int argc, char **argv) {
         }
     }
     tls_prepare(l);
-    prof_mark("tlsprep");
     symtab_finalize(l);
-    prof_mark("symtabfin");
     dyn_finalize(l);
     debug_finalize(l);
     emit_relocs_finalize(l);
