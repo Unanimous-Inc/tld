@@ -434,6 +434,7 @@ static void process_archive(Link *l, Archive *ar) {
             if (m->pulled) continue;
             if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
             InputFile *mf = input_load_member(m->data, m->size, m->name);
+            mf->archive_path = ar->path;
             if (!mf->is_obj) continue;
             m->pulled = 1;
             if (l->opt.trace) fprintf(stderr, "%s(%s)\n", ar->path, m->name);
@@ -449,6 +450,7 @@ static void process_archive(Link *l, Archive *ar) {
             if (m->pulled) continue;
             if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
             InputFile *mf = input_load_member(m->data, m->size, m->name);
+            mf->archive_path = ar->path;
             if (!mf->is_obj) { continue; }
             if (sym_archive_member_needed(mf)) {
                 if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
@@ -528,6 +530,94 @@ static void opt_join(char **dst, const char *val) {
 static void opt_add_str(char ***arr, size_t *n, const char *val) {
     *arr = xrealloc(*arr, (*n + 1) * sizeof(char *));
     (*arr)[(*n)++] = xstrdup(val);
+}
+
+static char *read_text_file(const char *path, size_t *len_out) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) die("cannot open %s: %s", path, strerror(errno));
+    struct stat st;
+    if (fstat(fd, &st) < 0) { close(fd); die("cannot stat %s: %s", path, strerror(errno)); }
+    size_t len = (size_t)st.st_size;
+    char *buf = xmalloc(len + 1);
+    size_t done = 0;
+    while (done < len) {
+        ssize_t r = read(fd, buf + done, len - done);
+        if (r < 0) { if (errno == EINTR) continue; close(fd); free(buf); die("cannot read %s: %s", path, strerror(errno)); }
+        if (r == 0) break;
+        done += (size_t)r;
+    }
+    close(fd);
+    buf[done] = 0;
+    *len_out = done;
+    return buf;
+}
+
+static void strlist_add(char ***arr, size_t *n, const char *s, size_t len) {
+    if (len == 0) return;
+    *arr = xrealloc(*arr, (*n + 1) * sizeof(char *));
+    (*arr)[*n] = xstrndup(s, len);
+    (*n)++;
+}
+
+/* Read a symbol-pattern list (plain list or dynamic-list version-script syntax). */
+static void load_symbol_patterns(char ***arr, size_t *n, const char *path, int dynamic_list) {
+    size_t len;
+    char *src = read_text_file(path, &len);
+    size_t i = 0;
+    int after_extern = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') { i++; continue; }
+        if (c == '#') { while (i < len && src[i] != '\n') i++; continue; }
+        if (c == '/' && i + 1 < len && src[i + 1] == '/') { while (i < len && src[i] != '\n') i++; continue; }
+        if (c == '/' && i + 1 < len && src[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < len && !(src[i] == '*' && src[i + 1] == '/')) i++;
+            i = MIN(i + 2, len);
+            continue;
+        }
+        if (c == '{' || c == '}' || c == ';' || c == ':' || c == ',') { i++; continue; }
+        if (c == '"' || c == '\'') {
+            char q = (char)c;
+            i++;
+            size_t start = i;
+            while (i < len && src[i] != q) i++;
+            size_t wlen = i - start;
+            if (i < len) i++;
+            if (after_extern) { after_extern = 0; continue; }
+            if (!dynamic_list) strlist_add(arr, n, src + start, wlen);
+            continue;
+        }
+        size_t start = i;
+        while (i < len) {
+            unsigned char ch = (unsigned char)src[i];
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v' ||
+                ch == '{' || ch == '}' || ch == ';' || ch == ':' || ch == ',' ||
+                ch == '#' || ch == '"' || ch == '\'') break;
+            if (ch == '/' && i + 1 < len && (src[i + 1] == '/' || src[i + 1] == '*')) break;
+            i++;
+        }
+        size_t wlen = i - start;
+        if (wlen == 0) { i++; continue; }
+        if (dynamic_list) {
+            if (wlen == 6 && strncmp(src + start, "extern", 6) == 0) { after_extern = 1; continue; }
+            if (after_extern) { after_extern = 0; continue; }
+            if (wlen == 6 && strncmp(src + start, "global", 6) == 0) continue;
+            if (wlen == 5 && strncmp(src + start, "local", 5) == 0) continue;
+        }
+        strlist_add(arr, n, src + start, wlen);
+    }
+    free(src);
+}
+
+static void add_exclude_libs(Link *l, const char *arg) {
+    const char *p = arg;
+    while (*p) {
+        const char *q = p;
+        while (*q && *q != ',' && *q != ':') q++;
+        if (q > p) strlist_add(&l->exclude_libs, &l->nexclude_libs, p, (size_t)(q - p));
+        p = *q ? q + 1 : q;
+    }
 }
 
 static void print_link_map(Link *l, FILE *out) {
@@ -823,11 +913,33 @@ int main(int argc, char **argv) {
         } else if (strcmp(a, "--no-export-dynamic") == 0) {
             l->opt.export_dynamic = 0;
         } else if (strcmp(a, "--export-dynamic-symbol") == 0 && i + 1 < argc) {
-            l->export_patterns = xrealloc(l->export_patterns, (l->nexport_patterns + 1) * sizeof(char *));
-            l->export_patterns[l->nexport_patterns++] = argv[++i];
+            const char *v = argv[++i];
+            strlist_add(&l->export_patterns, &l->nexport_patterns, v, strlen(v));
         } else if (strncmp(a, "--export-dynamic-symbol=", 24) == 0) {
-            l->export_patterns = xrealloc(l->export_patterns, (l->nexport_patterns + 1) * sizeof(char *));
-            l->export_patterns[l->nexport_patterns++] = (char *)a + 24;
+            strlist_add(&l->export_patterns, &l->nexport_patterns, a + 24, strlen(a + 24));
+        } else if (strcmp(a, "--export-dynamic-symbol-list") == 0 && i + 1 < argc) {
+            load_symbol_patterns(&l->export_patterns, &l->nexport_patterns, argv[++i], 0);
+        } else if (strncmp(a, "--export-dynamic-symbol-list=", 29) == 0) {
+            load_symbol_patterns(&l->export_patterns, &l->nexport_patterns, a + 29, 0);
+        } else if (strcmp(a, "--dynamic-list") == 0 && i + 1 < argc) {
+            load_symbol_patterns(&l->export_patterns, &l->nexport_patterns, argv[++i], 1);
+        } else if (strncmp(a, "--dynamic-list=", 15) == 0) {
+            load_symbol_patterns(&l->export_patterns, &l->nexport_patterns, a + 15, 1);
+        } else if (strcmp(a, "--dynamic-list-data") == 0) {
+            l->opt.dynamic_list_data = 1;
+        } else if (strcmp(a, "--exclude-libs") == 0 && i + 1 < argc) {
+            add_exclude_libs(l, argv[++i]);
+        } else if (strncmp(a, "--exclude-libs=", 15) == 0) {
+            add_exclude_libs(l, a + 15);
+        } else if (strcmp(a, "--retain-symbols-file") == 0 && i + 1 < argc) {
+            load_symbol_patterns(&l->retain_syms, &l->nretain_syms, argv[++i], 0);
+        } else if (strncmp(a, "--retain-symbols-file=", 22) == 0) {
+            load_symbol_patterns(&l->retain_syms, &l->nretain_syms, a + 22, 0);
+        } else if (strcmp(a, "--unique") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            strlist_add(&l->unique_patterns, &l->nunique_patterns, v, strlen(v));
+        } else if (strncmp(a, "--unique=", 9) == 0) {
+            strlist_add(&l->unique_patterns, &l->nunique_patterns, a + 9, strlen(a + 9));
         } else if (strncmp(a, "--build-id", 10) == 0 && (a[10] == 0 || a[10] == '=')) {
             if (a[10] == '=') {
                 const char *v = a + 11;
@@ -1005,7 +1117,24 @@ int main(int argc, char **argv) {
         } else if (strcmp(a, "-r") == 0 || strcmp(a, "--relocatable") == 0) {
             /* accepted; not implemented */
         } else if (strcmp(a, "-s") == 0 || strcmp(a, "--strip-all") == 0) {
-            l->opt.emit_symtab = 1;
+            l->opt.emit_symtab = 0;
+            l->opt.strip_debug = 1;
+        } else if (strcmp(a, "-S") == 0 || strcmp(a, "--strip-debug") == 0) {
+            l->opt.strip_debug = 1;
+        } else if (strcmp(a, "-x") == 0 || strcmp(a, "--discard-all") == 0) {
+            l->opt.discard_all = 1;
+            l->opt.discard_none = 0;
+        } else if (strcmp(a, "-X") == 0 || strcmp(a, "--discard-locals") == 0) {
+            l->opt.discard_locals = 1;
+            l->opt.discard_none = 0;
+        } else if (strcmp(a, "--discard-none") == 0) {
+            l->opt.discard_all = 0;
+            l->opt.discard_locals = 0;
+            l->opt.discard_none = 1;
+        } else if (strcmp(a, "--strip-discarded") == 0) {
+            l->opt.strip_discarded = 1;
+        } else if (strcmp(a, "--no-strip-discarded") == 0) {
+            l->opt.strip_discarded = 0;
         } else if (strcmp(a, "--allow-multiple-definition") == 0) {
             l->opt.allow_multiple_defs = 1;
         } else if (strcmp(a, "-z") == 0 && i + 1 < argc) {

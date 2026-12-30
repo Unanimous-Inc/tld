@@ -1,5 +1,6 @@
 #include "tld.h"
 #include <sys/vfs.h>
+#include <fnmatch.h>
 
 #define BTRFS_SUPER_MAGIC 0x9123683E
 
@@ -65,6 +66,29 @@ void outsec_init(Link *l) {
                         OS_RELA_PLT, OS_PLT, OS_EH_FRAME_HDR, OS_DYNAMIC,
                         OS_GOT_PLT, OS_SYMTAB, OS_STRTAB, OS_SHSTRTAB };
     for (size_t i = 0; i < ARRAY_SIZE(generated); i++) os[generated[i]].is_input = 0;
+    l->nos = OS_COUNT;
+}
+
+static int unique_matches(Link *l, const char *name) {
+    for (size_t i = 0; i < l->nunique_patterns; i++)
+        if (fnmatch(l->unique_patterns[i], name, 0) == 0) return 1;
+    return 0;
+}
+
+static int add_unique_outsec(Link *l, InputSection *is) {
+    if (l->nos >= OS_MAX_OUTSEC)
+        die("too many unique output sections (limit %d)", OS_MAX_OUTSEC);
+    int id = l->nos++;
+    OutSection *o = &l->os[id];
+    memset(o, 0, sizeof(*o));
+    o->name = is->name;
+    o->type = is->type;
+    o->flags = is->flags;
+    o->align = is->align;
+    o->entsize = is->entsize;
+    o->shndx = -1;
+    o->is_input = 1;
+    return id;
 }
 
 static int init_fini_priority(const InputSection *is) {
@@ -104,10 +128,12 @@ static void size_inputs(Link *l) {
             if (is->discarded || is->folded || is->outsec < 0) continue;
             if (is->outsec == OS_COMMENT || is->outsec == OS_SYMTAB) continue;
             if (is->merge_carrier && is->merge_carrier != is) continue;
+            if (l->nunique_patterns && unique_matches(l, is->name))
+                is->outsec = add_unique_outsec(l, is);
             add_insec(&os[is->outsec], is);
         }
     }
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
         if (!o->is_input) continue;
         if (id == OS_INIT_ARRAY || id == OS_FINI_ARRAY || id == OS_PREINIT_ARRAY)
@@ -157,7 +183,7 @@ static void size_inputs(Link *l) {
 
 static void finalize_present(Link *l) {
     OutSection *os = l->os;
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         if (os[id].size > 0 || os[id].nins > 0 || os[id].gen.len > 0) os[id].present = 1;
     }
     if (l->has_dynamic && l->opt.dynamic_linker && !l->opt.shared &&
@@ -237,8 +263,37 @@ void layout_sections(Link *l) {
         if (s == 0) off = hdr_end;
         uint64_t file_end = off;
         uint64_t mem_end = off;
+        int ids[OS_MAX_OUTSEC];
+        int nids = 0;
+        int first_nobits = -1;
+        int extra_at = -1;
         for (int k = 0; seg_order[s][k] >= 0; k++) {
             int id = seg_order[s][k];
+            if ((id == OS_BSS || id == OS_TBSS) && first_nobits < 0)
+                first_nobits = nids;
+            ids[nids++] = id;
+        }
+        if (first_nobits < 0) extra_at = nids; else extra_at = first_nobits;
+        int base_nids = nids;
+        for (int id = OS_COUNT; id < l->nos; id++) {
+            OutSection *o = &os[id];
+            if (!o->present) continue;
+            int seg = (o->flags & SHF_WRITE) ? 2 :
+                      ((o->flags & SHF_EXECINSTR) ? 1 : 0);
+            if (seg != s) continue;
+            if (extra_at > nids) extra_at = nids;
+            (void)base_nids;
+            ids[nids++] = id;
+        }
+        if (nids > 0 && extra_at < nids) {
+            int extras[OS_MAX_OUTSEC];
+            int nextra = 0;
+            for (int i = base_nids; i < nids; i++) extras[nextra++] = ids[i];
+            for (int i = base_nids - 1; i >= extra_at; i--) ids[i + nextra] = ids[i];
+            for (int i = 0; i < nextra; i++) ids[extra_at + i] = extras[i];
+        }
+        for (int k = 0; k < nids; k++) {
+            int id = ids[k];
             OutSection *o = &os[id];
             if (!o->present) continue;
             uint64_t align = o->align ? o->align : 1;
@@ -269,7 +324,7 @@ void layout_sections(Link *l) {
     Buf shstr = {0};
     buf_append_u8(&shstr, 0);
     int shndx = 1;
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &os[id];
         if (!o->present) continue;
         if (id == OS_COMMENT) continue;
@@ -390,7 +445,7 @@ void build_outbuf(Link *l) {
     size_t workers = (size_t)pool_workers();
     size_t cap = 0, n = 0;
     CopyTask *tasks = NULL;
-    for (int id = 0; id < OS_COUNT; id++) {
+    for (int id = 0; id < l->nos; id++) {
         OutSection *o = &l->os[id];
         if (!o->present) continue;
         if (o->nins > 0) {

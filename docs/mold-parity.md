@@ -99,12 +99,12 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--allow-multiple-definition` | [x] | |
 | `--wrap SYMBOL` | [ ] | |
 | `--defsym=SYMBOL=VALUE` | [ ] | |
-| `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [x]/[ ] | first four supported; list pending |
-| `--dynamic-list=FILE`, `--dynamic-list-data` | [ ] | |
-| `--exclude-libs LIB,...` | [ ] | |
-| `--retain-symbols-file FILE` | [ ] | |
-| `-s`, `--strip-all`, `-S`, `--strip-debug`, `-X`, `--discard-locals`, `--discard-none` | [x]/[ ] | `-s` drops `.symtab`; debug stripping not done |
-| `--unique PATTERN` | [ ] | |
+| `-E`, `--export-dynamic`, `--no-export-dynamic`, `--export-dynamic-symbol`, `--export-dynamic-symbol-list=FILE` | [x] | all five supported; symbol lists accept whitespace/newline patterns and globs |
+| `--dynamic-list=FILE`, `--dynamic-list-data` | [x] | version-script-style symbol list exports listed patterns; `--dynamic-list-data` exports all non-function data symbols |
+| `--exclude-libs LIB,...` | [x] | comma/colon-separated archive basenames or `ALL`; excluded archive symbols are not automatically exported |
+| `--retain-symbols-file FILE` | [x] | `.symtab` keeps only listed symbol names (locals dropped) |
+| `-s`, `--strip-all`, `-S`, `--strip-debug`, `-X`, `--discard-locals`, `-x`, `--discard-all`, `--discard-none`, `--strip-discarded` | [x] | `-s` drops `.symtab`/`.strtab`; `-S` keeps `.symtab` (debug sections are not emitted); locals are emitted in `.symtab`, temporary `.L*` locals discarded by default and by `-X`, `-x` drops all locals, `--discard-none` keeps temporaries; `--strip-discarded` drops symbols in discarded sections |
+| `--unique PATTERN` | [x] | each matching input section gets its own output section (glob patterns, fnmatch) |
 | `-n`/`--nmagic`, `--no-nmagic`, `-N`/`--omagic`, `--no-omagic` | [ ] | |
 | `--oformat=binary` | [x] | flat binary, no headers |
 | `--mmap-output-file`, `--no-mmap-output-file` | [x]/[ ] | output file mmap'd MAP_SHARED and prefaulted in parallel; flag accepted |

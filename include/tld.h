@@ -95,6 +95,12 @@ typedef struct {
     int static_pie;
     int no_dynamic_linker;
     int emit_symtab;
+    int strip_debug;
+    int discard_all;
+    int discard_locals;
+    int discard_none;
+    int strip_discarded;
+    int dynamic_list_data;
     int gc_sections;
     int gc_keep_exported;
     int print_gc_sections;
@@ -195,6 +201,8 @@ typedef enum {
     OS_COUNT
 } OutSecId;
 
+#define OS_MAX_OUTSEC 256
+
 typedef struct InputSection {
     InputFile *file;
     const char *name;
@@ -260,6 +268,7 @@ struct InputFile {
     const char *soname;
     int needed;
     int lib_idx;
+    const char *archive_path;
     InputFile *next;
 };
 
@@ -367,6 +376,19 @@ typedef struct OutSection {
 
 typedef struct Script Script;
 
+typedef struct {
+    const char *name;
+    uint32_t name_len;
+    uint32_t symtab_off;
+    InputFile *file;
+    InputSection *isec;
+    uint64_t value;
+    uint64_t size;
+    uint8_t type;
+    uint8_t other;
+    int is_abs;
+} LocalSymOut;
+
 typedef struct LocalGotRef {
     InputFile *f;
     uint32_t symidx;
@@ -380,7 +402,8 @@ typedef struct Link {
     size_t nordered;
     size_t capordered;
     Archive *archives;
-    OutSection os[OS_COUNT];
+    OutSection os[OS_MAX_OUTSEC];
+    int nos;
 
     Symbol **sym_buckets;
     size_t sym_buckets_size;
@@ -409,6 +432,15 @@ typedef struct Link {
     Symbol **out_syms;
     size_t nout_syms;
     size_t cap_out_syms;
+    LocalSymOut *local_out_syms;
+    size_t nlocal_out_syms;
+    size_t cap_local_out_syms;
+    char **retain_syms;
+    size_t nretain_syms;
+    char **exclude_libs;
+    size_t nexclude_libs;
+    char **unique_patterns;
+    size_t nunique_patterns;
     LocalGotRef *local_got_refs;
     size_t nlocal_got_refs;
     size_t cap_local_got_refs;
