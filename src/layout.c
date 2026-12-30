@@ -140,6 +140,8 @@ static int text_prefix_section(Link *l, const char *name) {
     o->shndx = -1;
     o->is_input = 1;
     return id;
+}
+
 static int sec_sort_mode;
 
 static int sec_order_cmp(const void *pa, const void *pb) {
