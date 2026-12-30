@@ -39,12 +39,28 @@ static void gc_mark_sym(InputFile *f, uint32_t idx, GcQueue *q) {
     if (gs->state == 1 && gs->isec) gc_push(q, gs->isec);
 }
 
-static void gc_mark_isec(InputFile *f, InputSection *is, GcQueue *q) {
+typedef struct {
+    InputFile *f;
+    int *head;
+    int *next;
+} GcRelMap;
+
+static GcRelMap *gc_relmap_find(GcRelMap *maps, size_t nmaps,
+                                InputFile **tbl, size_t tcap, InputFile *f) {
+    size_t h = ((uintptr_t)f >> 4) & (tcap - 1);
+    while (tbl[h]) {
+        if (tbl[h] == f) return &maps[h];
+        h = (h + 1) & (tcap - 1);
+    }
+    return NULL;
+}
+
+static void gc_mark_isec(GcRelMap *m, InputSection *is, GcQueue *q) {
     if (strcmp(is->name, ".eh_frame") == 0) return;
-    for (int si = 0; si < f->nisec; si++) {
+    InputFile *f = is->file;
+    if (!m || is->index < 0 || is->index >= f->nisec) return;
+    for (int si = m->head[is->index]; si >= 0; si = m->next[si]) {
         Elf64_Shdr *rsh = &f->shdrs[si];
-        if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
-        if (rsh->sh_info != (uint32_t)is->index) continue;
         if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
         const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
         size_t n = rsh->sh_size / sizeof(Elf64_Rela);
@@ -107,8 +123,37 @@ void gc_sections(Link *l) {
         }
     }
 
+    size_t tcap = 16;
+    while (tcap < l->nordered * 2 + 1) tcap <<= 1;
+    InputFile **tbl = xcalloc(tcap, sizeof(InputFile *));
+    GcRelMap *maps = xcalloc(tcap, sizeof(GcRelMap));
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs || !f->shdrs) continue;
+        int *head = xmalloc((size_t)f->nisec * sizeof(int));
+        int *next = xmalloc((size_t)f->nisec * sizeof(int));
+        for (int i = 0; i < f->nisec; i++) { head[i] = -1; next[i] = -1; }
+        for (int si = 0; si < f->nisec; si++) {
+            Elf64_Shdr *rsh = &f->shdrs[si];
+            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
+            if (rsh->sh_info >= (uint32_t)f->nisec) continue;
+            next[si] = head[rsh->sh_info];
+            head[rsh->sh_info] = si;
+        }
+        size_t h = ((uintptr_t)f >> 4) & (tcap - 1);
+        while (tbl[h]) h = (h + 1) & (tcap - 1);
+        tbl[h] = f;
+        maps[h].f = f;
+        maps[h].head = head;
+        maps[h].next = next;
+    }
     for (size_t qi = 0; qi < q.n; qi++)
-        gc_mark_isec(q.items[qi]->file, q.items[qi], &q);
+        gc_mark_isec(gc_relmap_find(maps, l->nordered, tbl, tcap, q.items[qi]->file),
+                     q.items[qi], &q);
+    for (size_t i = 0; i < tcap; i++)
+        if (tbl[i]) { free(maps[i].head); free(maps[i].next); }
+    free(tbl);
+    free(maps);
 
     FILE *gc_out = NULL;
     int close_out = 0;
