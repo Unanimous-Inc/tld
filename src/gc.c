@@ -65,6 +65,13 @@ static void gc_mark_isec(GcRelMap *m, InputSection *is, GcQueue *q) {
         const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
         size_t n = rsh->sh_size / sizeof(Elf64_Rela);
         for (size_t ri = 0; ri < n; ri++) {
+            if (ri + 16 < n) {
+                uint32_t ps = ELF64_R_SYM(rels[ri + 16].r_info);
+                if (ps && ps < f->nsyms) {
+                    if (f->symmap) __builtin_prefetch(&f->symmap[ps]);
+                    if (f->syms) __builtin_prefetch(&f->syms[ps]);
+                }
+            }
             uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
             if (symidx) gc_mark_sym(f, symidx, q);
         }
