@@ -530,10 +530,12 @@ void version_apply(Link *l) {
             continue;
         }
         ExactEnt *ge = exact_map_find(&vm.global, s->name, s->name_len);
+        ExactEnt *le = exact_map_find(&vm.local, s->name, s->name_len);
         VersionNode *matched = NULL;
         if (ge) matched = wild_match_node(vm.gwild, vm.ngwild, s->name, ge->order);
         if (!matched && ge) matched = ge->node;
-        if (!matched) matched = wild_match_node(vm.gwild, vm.ngwild, s->name, UINT32_MAX);
+        if (!matched && !le)
+            matched = wild_match_node(vm.gwild, vm.ngwild, s->name, UINT32_MAX);
         if (matched) {
             s->ver_idx = matched->index;
             s->ver_hidden = 0;
@@ -547,7 +549,6 @@ void version_apply(Link *l) {
             continue;
         }
         int is_local = 0;
-        ExactEnt *le = exact_map_find(&vm.local, s->name, s->name_len);
         if (le || wild_match_node(vm.lwild, vm.nlwild, s->name, le ? le->order : UINT32_MAX))
             is_local = 1;
         if (is_local) s->ver_local = 1;

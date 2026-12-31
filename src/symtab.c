@@ -9,7 +9,6 @@ static int retain_has(Link *l, const char *name) {
 static int global_sym_eligible(Link *l, Symbol *s) {
     if (s->state == 5 || s->state == 6) return 0;
     if (s->state == 0 && s->binding != STB_WEAK) return 0;
-    if (s->visibility == STV_HIDDEN && s->state == 1) return 0;
     if (l->nretain_syms && !retain_has(l, s->name)) return 0;
     return 1;
 }

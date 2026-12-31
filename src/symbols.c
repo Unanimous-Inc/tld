@@ -1324,6 +1324,8 @@ void sym_finalize(Link *l) {
                     s->dso_ver_hidden = vh_hidden;
                 }
             }
+            if (at_name && !s->ver_base)
+                s->ver_base = xstrndup(s->name, lookup_len);
                 } else if (s->binding != STB_WEAK && !l->opt.undefined_ok) {
             if (l->opt.noinhibit_exec) {
                 if (tld_warnings_enabled()) {
