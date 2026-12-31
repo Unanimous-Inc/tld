@@ -431,6 +431,7 @@ struct Symbol {
     uint32_t unresolved_live : 1;
     uint32_t is_abs : 1;
     uint32_t dso_ver_hidden : 1; /* non-default version from the providing DSO */
+    uint32_t list_mark : 1;      /* seen while building the canonical symbol list */
     uint32_t ver_idx : 16;     /* version definition index, 0 if none */
     uint16_t dso_ver_idx;      /* output .gnu.version index for the needed version */
     union {
