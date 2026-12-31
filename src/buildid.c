@@ -1,5 +1,9 @@
 #include "tld.h"
 #include <sys/random.h>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#define TLD_SHA1_X86 1
+#include <immintrin.h>
+#endif
 
 static uint32_t md5_k[64] = {
     0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
@@ -256,9 +260,85 @@ static void sha1_block(uint32_t *h, const uint8_t *p) {
     h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
 }
 
+#ifdef TLD_SHA1_X86
+/* SSSE3 message schedule interleaved with the scalar round chain: four
+ * schedule words are produced at a time while the four preceding rounds
+ * drain, which keeps the serial round dependency off the schedule. */
+__attribute__((target("ssse3,sse4.1")))
+static void sha1_block_ssse3(uint32_t *h, const uint8_t *p) {
+    __m128i shuf = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+    __m128i w0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)p), shuf);
+    __m128i w1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16)), shuf);
+    __m128i w2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 32)), shuf);
+    __m128i w3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 48)), shuf);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+#define TLD_SHA1_SCHED() do { \
+        __m128i A = w0; \
+        __m128i B = _mm_alignr_epi8(w1, w0, 8); \
+        __m128i Cc = w2; \
+        __m128i z = _mm_xor_si128(_mm_xor_si128(A, B), Cc); \
+        __m128i D = _mm_alignr_epi8(w3, w3, 4); \
+        __m128i x = _mm_xor_si128(z, D); \
+        __m128i r = _mm_or_si128(_mm_slli_epi32(x, 1), _mm_srli_epi32(x, 31)); \
+        __m128i z3 = _mm_shuffle_epi32(z, 0xFF); \
+        __m128i r0 = _mm_shuffle_epi32(r, 0x00); \
+        __m128i fix = _mm_xor_si128(z3, r0); \
+        fix = _mm_or_si128(_mm_slli_epi32(fix, 1), _mm_srli_epi32(fix, 31)); \
+        r = _mm_blend_epi16(r, fix, 0xC0); \
+        w0 = w1; w1 = w2; w2 = w3; w3 = r; \
+    } while (0)
+#define TLD_SHA1_RND(f, k, wv) do { \
+        uint32_t t = SHA1_F##f(b, c, d) + SHA1_ROTL(a, 5) + e + (k) + (wv); \
+        e = d; d = c; c = SHA1_ROTL(b, 30); b = a; a = t; \
+    } while (0)
+#define TLD_SHA1_G4(f, k) do { \
+        uint32_t wv[4] __attribute__((aligned(16))); \
+        _mm_store_si128((__m128i *)wv, w0); \
+        TLD_SHA1_RND(f, k, wv[0]); TLD_SHA1_RND(f, k, wv[1]); \
+        TLD_SHA1_RND(f, k, wv[2]); TLD_SHA1_RND(f, k, wv[3]); \
+        TLD_SHA1_SCHED(); \
+    } while (0)
+    TLD_SHA1_G4(0, 0x5a827999u); TLD_SHA1_G4(0, 0x5a827999u); TLD_SHA1_G4(0, 0x5a827999u);
+    TLD_SHA1_G4(0, 0x5a827999u); TLD_SHA1_G4(0, 0x5a827999u);
+    TLD_SHA1_G4(1, 0x6ed9eba1u); TLD_SHA1_G4(1, 0x6ed9eba1u); TLD_SHA1_G4(1, 0x6ed9eba1u);
+    TLD_SHA1_G4(1, 0x6ed9eba1u); TLD_SHA1_G4(1, 0x6ed9eba1u);
+    TLD_SHA1_G4(2, 0x8f1bbcdcu); TLD_SHA1_G4(2, 0x8f1bbcdcu); TLD_SHA1_G4(2, 0x8f1bbcdcu);
+    TLD_SHA1_G4(2, 0x8f1bbcdcu); TLD_SHA1_G4(2, 0x8f1bbcdcu);
+    TLD_SHA1_G4(1, 0xca62c1d6u); TLD_SHA1_G4(1, 0xca62c1d6u); TLD_SHA1_G4(1, 0xca62c1d6u);
+    TLD_SHA1_G4(1, 0xca62c1d6u);
+    {
+        uint32_t wv[4] __attribute__((aligned(16)));
+        _mm_store_si128((__m128i *)wv, w0);
+        TLD_SHA1_RND(1, 0xca62c1d6u, wv[0]); TLD_SHA1_RND(1, 0xca62c1d6u, wv[1]);
+        TLD_SHA1_RND(1, 0xca62c1d6u, wv[2]); TLD_SHA1_RND(1, 0xca62c1d6u, wv[3]);
+    }
+#undef TLD_SHA1_G4
+#undef TLD_SHA1_RND
+#undef TLD_SHA1_SCHED
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+}
+
+__attribute__((target("ssse3,sse4.1")))
+static void sha1_blocks_ssse3(uint32_t *h, const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n; i++) sha1_block_ssse3(h, p + 64 * i);
+}
+#endif
+
 static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
     uint32_t h[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
     size_t off = 0;
+#ifdef TLD_SHA1_X86
+    static int use_ssse3 = -1;
+    if (use_ssse3 < 0) {
+        __builtin_cpu_init();
+        use_ssse3 = __builtin_cpu_supports("ssse3") && __builtin_cpu_supports("sse4.1");
+    }
+    if (use_ssse3 && len >= 64) {
+        size_t nb = len / 64;
+        sha1_blocks_ssse3(h, data, nb);
+        off = nb * 64;
+    }
+#endif
     for (; off + 64 <= len; off += 64) sha1_block(h, data + off);
     uint8_t tail[128];
     memset(tail, 0, sizeof(tail));
