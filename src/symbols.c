@@ -673,12 +673,47 @@ static void dso_rebuild_needed(Link *l, int filter_unused) {
 /* Parallel registration allocates Symbols in thread arrival order. Order
    symbols by their first (input file, symbol index) appearance so passes over
    sym_all produce identical output for any thread count. */
-static int sym_canon_cmp(const void *pa, const void *pb) {
+static int sym_name_cmp(const void *pa, const void *pb) {
     Symbol *a = *(Symbol *const *)pa;
     Symbol *b = *(Symbol *const *)pb;
-    if (a->canon_min != b->canon_min)
-        return a->canon_min < b->canon_min ? -1 : 1;
     return strcmp(a->name, b->name);
+}
+
+typedef struct { uint64_t key; Symbol *sym; } SymKey;
+
+static void sym_sort_canon(Symbol **all, size_t n) {
+    if (n < 2) return;
+    SymKey *a = xmalloc(n * sizeof(SymKey));
+    SymKey *b = xmalloc(n * sizeof(SymKey));
+    for (size_t i = 0; i < n; i++) {
+        a[i].key = all[i]->canon_min;
+        a[i].sym = all[i];
+    }
+    for (int shift = 0; shift < 64; shift += 16) {
+        uint32_t cnt[65536];
+        memset(cnt, 0, sizeof(cnt));
+        for (size_t i = 0; i < n; i++)
+            cnt[(a[i].key >> shift) & 0xffff]++;
+        uint32_t pos = 0;
+        for (size_t d = 0; d < 65536; d++) {
+            uint32_t c = cnt[d];
+            cnt[d] = pos;
+            pos += c;
+        }
+        for (size_t i = 0; i < n; i++)
+            b[cnt[(a[i].key >> shift) & 0xffff]++] = a[i];
+        SymKey *t = a; a = b; b = t;
+    }
+    for (size_t i = 0; i < n; i++) all[i] = a[i].sym;
+    for (size_t i = 0; i < n; ) {
+        size_t j = i + 1;
+        uint64_t k = a[i].key;
+        while (j < n && a[j].key == k) j++;
+        if (j - i > 1) qsort(all + i, j - i, sizeof(Symbol *), sym_name_cmp);
+        i = j;
+    }
+    free(a);
+    free(b);
 }
 
 void sym_finalize(Link *l) {
@@ -692,7 +727,7 @@ void sym_finalize(Link *l) {
             if (!s) continue;
             all[n++] = s;
         }
-        if (n > 1) qsort(all, n, sizeof(Symbol *), sym_canon_cmp);
+        sym_sort_canon(all, n);
         l->sym_all = all;
         l->nsym_all = n;
     }
