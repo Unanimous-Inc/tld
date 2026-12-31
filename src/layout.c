@@ -1,8 +1,5 @@
 #include "tld.h"
-#include <sys/vfs.h>
 #include <fnmatch.h>
-
-#define BTRFS_SUPER_MAGIC 0x9123683E
 
 static void add_insec(OutSection *os, InputSection *is) {
     if (os->nins == os->capins) {
@@ -717,15 +714,11 @@ void build_outbuf(Link *l) {
         if (fd < 0) die("cannot open %s: %s", l->opt.output, strerror(errno));
         int writing = 0;
         const char *mode = getenv("TLD_OUTBUF");
-        struct statfs sfs;
         if (l->opt.mmap_output_mode == 2) writing = 1;
         else if (l->opt.mmap_output_mode == 1) writing = 0;
         else if (mode && strcmp(mode, "write") == 0) writing = 1;
         else if (mode && strcmp(mode, "mmap") == 0) writing = 0;
-        else if (fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BTRFS_SUPER_MAGIC) writing = 1;
         if (writing) {
-            /* btrfs with compression pays more when the output is dirtied
-               through a shared mapping than for one buffered write. */
             l->out_fd = fd;
             l->outbuf = huge_alloc(mapsize);
         } else {
