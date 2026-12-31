@@ -242,7 +242,6 @@ void merge_sections(Link *l) {
         InputSection *c = g->carrier;
         c->data = g->buf.p;
         c->size = g->buf.len;
-        c->mem_size = g->buf.len;
         free(g->ents);
         free(g->slots);
     }

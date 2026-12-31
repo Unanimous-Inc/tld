@@ -410,7 +410,6 @@ int parse_elf_file(InputFile *f) {
             is->flags = sh->sh_flags;
             is->type = sh->sh_type;
             is->size = sh->sh_size;
-            is->mem_size = sh->sh_size;
             is->align = sh->sh_addralign ? sh->sh_addralign : 1;
             is->entsize = sh->sh_entsize;
             is->link = sh->sh_link;
@@ -439,7 +438,6 @@ int parse_elf_file(InputFile *f) {
                 }
                 is->data = raw;
                 is->size = ch->ch_size;
-                is->mem_size = ch->ch_size;
                 if (ch->ch_addralign) is->align = ch->ch_addralign;
                 is->flags &= ~(uint64_t)SHF_COMPRESSED;
             }
@@ -499,11 +497,10 @@ int parse_elf_file(InputFile *f) {
         }
         if (f->nsyms) {
             size_t ns = f->nsyms;
-            uint8_t *mem = thread_alloc(ns * sizeof(Symbol *) + 2 * ns * sizeof(int));
+            uint8_t *mem = thread_alloc(ns * sizeof(Symbol *) + ns * sizeof(int));
             f->symmap = (Symbol **)mem;
             f->local_got = (int *)(mem + ns * sizeof(Symbol *));
-            f->local_plt = f->local_got + ns;
-            memset(f->local_got, 0xff, 2 * ns * sizeof(int));
+            memset(f->local_got, 0xff, ns * sizeof(int));
         }
     } else {
         /* shared library: dynsym + dynstr */

@@ -264,33 +264,32 @@ typedef enum {
 typedef struct InputSection {
     InputFile *file;
     const char *name;
+    const uint8_t *data;
     uint64_t flags;
-    uint32_t type;
     uint64_t size;        /* bytes present in file */
-    uint64_t mem_size;    /* includes zero tail */
     uint64_t align;
     uint64_t entsize;
-    uint32_t link;
-    uint32_t info;
-    const uint8_t *data;
-    int index;
-    int relsec;          /* matching SHT_RELA section index, -1 if none */
-    int discarded;
-    int gc_live;
-    int address_taken;    /* ICF safe-mode address significance */
-    int folded;           /* removed by ICF, address aliases folded_into */
-    struct InputSection *folded_into;
-    int icf_idx;          /* index in ICF worklist, -1 if not eligible */
-    int outsec;           /* OutSecId or -1 */
     uint64_t out_off;     /* offset within output section */
     uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
-    int reloc_count;
-    uint32_t *reloc_sec;  /* not used yet */
+    struct InputSection *folded_into;
     uint64_t *merge_map;  /* SHF_MERGE entry -> carrier offset */
     uint64_t *merge_orig; /* SHF_STRINGS: entry start offsets, sorted */
     uint64_t merge_n;
-    uint32_t merge_entsize;
     struct InputSection *merge_carrier;
+    uint32_t *reloc_sec;  /* SHT_RELA indices when a section has several */
+    uint32_t type;
+    uint32_t link;
+    uint32_t info;
+    uint32_t index;
+    int relsec;           /* matching SHT_RELA section index, -1 if none */
+    int outsec;           /* OutSecId or -1 */
+    int icf_idx;          /* index in ICF worklist, -1 if not eligible */
+    int reloc_count;
+    uint32_t merge_entsize;
+    uint8_t discarded;
+    uint8_t gc_live;
+    uint8_t address_taken; /* ICF safe-mode address significance */
+    uint8_t folded;        /* removed by ICF, address aliases folded_into */
 } InputSection;
 
 struct InputFile {
@@ -318,7 +317,6 @@ struct InputFile {
     size_t strtab_size;
     Symbol **symmap;      /* per-symtab global symbol */
     int *local_got;       /* per-symtab index, -1 unset */
-    int *local_plt;
     Symbol **local_ifunc; /* per-symtab index, lazily created IFUNC symbols */
     /* dynamic (DSO) symbols */
     Elf64_Sym *dynsyms;
