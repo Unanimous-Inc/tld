@@ -352,7 +352,10 @@ static void prescan_task(void *arg, size_t idx) {
                         }
                         pthread_mutex_unlock(&prescan_mu);
                     }
-                    pc->sym = gs;
+                    if (pc->sym != gs) {
+                        pc->sym = gs;
+                        pc->got = pc->plt32 = pc->pc32 = 0;
+                    }
                     pc->got = 1;
                 }
             }
@@ -370,7 +373,10 @@ static void prescan_task(void *arg, size_t idx) {
                     } else if (gs->state == 1 && gs->type == STT_GNU_IFUNC) {
                         need_plt_parallel(l, gs);
                     }
-                    pc->sym = gs;
+                    if (pc->sym != gs) {
+                        pc->sym = gs;
+                        pc->got = pc->plt32 = pc->pc32 = 0;
+                    }
                     pc->plt32 = 1;
                 }
             }
@@ -393,7 +399,10 @@ static void prescan_task(void *arg, size_t idx) {
                     } else if (gs->state == 1 && gs->type == STT_GNU_IFUNC) {
                         need_plt_parallel(l, gs);
                     }
-                    pc->sym = gs;
+                    if (pc->sym != gs) {
+                        pc->sym = gs;
+                        pc->got = pc->plt32 = pc->pc32 = 0;
+                    }
                     pc->pc32 = 1;
                 }
             }
