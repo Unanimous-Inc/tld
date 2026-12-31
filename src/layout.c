@@ -85,6 +85,12 @@ static int unique_matches(Link *l, const char *name) {
 static int add_unique_outsec(Link *l, InputSection *is) {
     if (l->nos >= OS_MAX_OUTSEC)
         die("too many unique output sections (limit %d)", OS_MAX_OUTSEC);
+    if (l->nos == l->os_cap) {
+        int ncap = l->os_cap * 2;
+        l->os = xrealloc(l->os, (size_t)ncap * sizeof(OutSection));
+        memset(&l->os[l->os_cap], 0, (size_t)(ncap - l->os_cap) * sizeof(OutSection));
+        l->os_cap = ncap;
+    }
     int id = l->nos++;
     OutSection *o = &l->os[id];
     memset(o, 0, sizeof(*o));
@@ -225,6 +231,7 @@ static void size_inputs(Link *l) {
                 strncmp(is->name, ".text.", 6) == 0) {
                 is->outsec = text_prefix_section(l, is->name);
             }
+            os = l->os;
             add_insec(&os[is->outsec], is);
         }
     }
