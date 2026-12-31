@@ -761,7 +761,7 @@ static const char **dso_version_names(InputFile *f, uint32_t *maxidx_out) {
     uint32_t maxidx = 0;
     for (int i = 0; i < f->nisec; i++) {
         Elf64_Shdr *sh = &f->shdrs[i];
-        if (sh->sh_offset + sh->sh_size > f->size) continue;
+        if (sh->sh_offset > f->size || sh->sh_size > f->size - sh->sh_offset) continue;
         if (sh->sh_type == SHT_GNU_verdef) {
             const uint8_t *p = f->data + sh->sh_offset;
             size_t off = 0;
@@ -796,12 +796,12 @@ static const char **dso_version_names(InputFile *f, uint32_t *maxidx_out) {
     const char **names = xcalloc((size_t)maxidx + 1, sizeof(char *));
     for (int i = 0; i < f->nisec; i++) {
         Elf64_Shdr *sh = &f->shdrs[i];
-        if (sh->sh_offset + sh->sh_size > f->size) continue;
+        if (sh->sh_offset > f->size || sh->sh_size > f->size - sh->sh_offset) continue;
         const char *str = f->dynstr;
         size_t strsz = f->dynstr_size;
         if (sh->sh_link < (uint32_t)f->nisec) {
             Elf64_Shdr *ss = &f->shdrs[sh->sh_link];
-            if (ss->sh_offset + ss->sh_size <= f->size) {
+            if (ss->sh_offset <= f->size && ss->sh_size <= f->size - ss->sh_offset) {
                 str = (const char *)(f->data + ss->sh_offset);
                 strsz = ss->sh_size;
             }
@@ -870,7 +870,8 @@ static void dso_ver_build(Link *l) {
         for (int i = 0; i < f->nisec; i++) {
             Elf64_Shdr *sh = &f->shdrs[i];
             if (sh->sh_type == SHT_GNU_versym &&
-                sh->sh_offset + sh->sh_size <= f->size) {
+                sh->sh_offset <= f->size &&
+                sh->sh_size <= f->size - sh->sh_offset) {
                 versym = (const uint16_t *)(f->data + sh->sh_offset);
                 nversym = sh->sh_size / sizeof(uint16_t);
                 break;
@@ -919,8 +920,6 @@ static int dso_lookup_versioned(Link *l, const char *name, size_t len, DsoHit *o
         DsoVerSlot *sl = NULL;
         if (vlen)
             sl = dso_ver_find(dso_ver_slots, dso_ver_cap, name, blen, ver, vlen);
-        if (!sl)
-            sl = dso_ver_find(dso_ver_slots, dso_ver_cap, name, blen, NULL, 0);
         if (!sl)
             sl = dso_ver_find(dso_def_slots, dso_def_cap, name, blen, NULL, 0);
         if (!sl) return 0;
