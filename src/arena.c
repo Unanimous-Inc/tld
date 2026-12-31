@@ -17,6 +17,7 @@ typedef struct ArenaChunk {
 static __thread ArenaChunk *arena_cur;
 
 static ArenaChunk *arena_new_chunk(size_t need) {
+    if (need > SIZE_MAX - sizeof(ArenaChunk)) die("out of memory allocating %zu bytes", need);
     size_t cap = need > ARENA_CHUNK ? need : ARENA_CHUNK;
     size_t bytes = sizeof(ArenaChunk) + cap;
     uint8_t *raw = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
@@ -33,6 +34,7 @@ static ArenaChunk *arena_new_chunk(size_t need) {
 }
 
 void *arena_alloc(size_t n) {
+    if (n > SIZE_MAX - 16) die("out of memory allocating %zu bytes", n);
     n = ALIGN_UP(n ? n : 1, 16);
     ArenaChunk *c = arena_cur;
     if (!c || c->cap - c->used < n) c = arena_new_chunk(n);
@@ -42,6 +44,7 @@ void *arena_alloc(size_t n) {
 }
 
 void *arena_calloc(size_t n, size_t sz) {
+    if (sz && n > SIZE_MAX / sz) die("out of memory allocating %zu*%zu bytes", n, sz);
     size_t total = n * sz;
     void *p = arena_alloc(total);
     if (total) memset(p, 0, total);
@@ -70,6 +73,20 @@ ArenaMark arena_mark(void) {
 }
 
 void arena_reset(ArenaMark m) {
+    if (!m.chunk) {
+        /* Scratch-only scope that predates any chunk: keep one chunk warm so
+           repeated task scopes reuse it instead of mapping per task. */
+        ArenaChunk *keep = arena_cur;
+        if (!keep) return;
+        while (keep->prev) {
+            ArenaChunk *c = keep;
+            keep = c->prev;
+            munmap(c, c->map_len);
+        }
+        keep->used = 0;
+        arena_cur = keep;
+        return;
+    }
     while (arena_cur && arena_cur != (ArenaChunk *)m.chunk) {
         ArenaChunk *c = arena_cur;
         arena_cur = c->prev;
