@@ -52,7 +52,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `.eh_frame` | `--eh-frame-hdr` / `--no-eh-frame-hdr` | [x] / [x] | concatenated; `.eh_frame_hdr` binary-search table emitted by default (CIE/FDE parse, pcrel sdata4 entries, PT_GNU_EH_FRAME), `--no-eh-frame-hdr` drops section and phdr |
 | `.hash` (SysV) | `--hash-style=sysv` | [x] | |
 | `.gnu.hash` | `--hash-style=gnu`, `both`, `none` | [x] | gnu default, sysv, both, none |
-| Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [x] | `--version-script`, `.gnu.version`, `.gnu.version_d`; global patterns export matching defined symbols to `.dynsym`; `.symver` aliases |
+| Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [x] | `--version-script`, `.gnu.version`, `.gnu.version_d`, `.gnu.version_r` (version requirements for imports from versioned DSOs); global patterns export matching defined symbols to `.dynsym`; `.symver` aliases |
 | TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [x] | `.tdata`/`.tbss` mapped into `PT_TLS`; `TPOFF32/64`, `GOTTPOFF`, `DTPMOD64`, `DTPOFF32/64`; static IE and LE models |
 | IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [x] | global and local `STT_GNU_IFUNC` symbols resolve through PLT/GOT/data `R_X86_64_IRELATIVE` relocations; resolver address kept in symbol value |
 | Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | md5/sha1/sha256 compute the named digest over the zeroed image; fast is 32 bytes; uuid is v4-shaped; HEXSTRING emitted verbatim (mold build-id) |

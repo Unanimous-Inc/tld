@@ -44,7 +44,9 @@ static size_t count_dynamic_entries(Link *l) {
     if ((l->opt.pie && !l->opt.shared) || l->opt.flags1_extra || l->opt.now ||
         l->opt.z_origin || l->opt.z_nodefaultlib) n += 1; /* FLAGS_1 */
     if (l->opt.now || l->opt.z_origin) n += 1; /* FLAGS */
-    if (l->verdef_count) n += 3; /* VERSYM, VERDEF, VERDEFNUM */
+    if (l->verdef_count || l->verneed_count) n += 1; /* VERSYM */
+    if (l->verdef_count) n += 2; /* VERDEF, VERDEFNUM */
+    if (l->verneed_count) n += 2; /* VERNEED, VERNEEDNUM */
     n += 1; /* NULL */
     n += l->opt.spare_dynamic_tags;
     return n;
@@ -425,10 +427,15 @@ void dyn_finalize(Link *l) {
         dyn_emit(&dyn, DT_PREINIT_ARRAY, os[OS_PREINIT_ARRAY].vaddr);
         dyn_emit(&dyn, DT_PREINIT_ARRAYSZ, os[OS_PREINIT_ARRAY].size);
     }
-    if (l->verdef_count) {
+    if (l->verdef_count || l->verneed_count)
         dyn_emit(&dyn, DT_VERSYM, os[OS_GNU_VERSION].vaddr);
+    if (l->verdef_count) {
         dyn_emit(&dyn, DT_VERDEF, os[OS_GNU_VERSION_D].vaddr);
         dyn_emit(&dyn, DT_VERDEFNUM, (uint64_t)l->verdef_count);
+    }
+    if (l->verneed_count) {
+        dyn_emit(&dyn, DT_VERNEED, os[OS_GNU_VERSION_R].vaddr);
+        dyn_emit(&dyn, DT_VERNEEDNUM, (uint64_t)l->verneed_count);
     }
     {
         uint32_t fl = 0;

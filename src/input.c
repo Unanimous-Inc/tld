@@ -2,6 +2,10 @@
 #include <zlib.h>
 #include <zstd.h>
 
+#ifndef SHT_CREL
+#define SHT_CREL 0x40000014
+#endif
+
 static int read_file(const char *path, uint8_t **data, size_t *size) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
@@ -336,6 +340,150 @@ static void be_normalize(InputFile *f) {
     }
 }
 
+static int crel_uleb(const uint8_t **pp, const uint8_t *end, uint64_t *out) {
+    const uint8_t *p = *pp;
+    uint64_t v = 0;
+    int shift = 0;
+    for (;;) {
+        if (p >= end || shift > 63) return 0;
+        uint8_t b = *p++;
+        v |= (uint64_t)(b & 0x7f) << shift;
+        if (!(b & 0x80)) break;
+        shift += 7;
+    }
+    *pp = p;
+    *out = v;
+    return 1;
+}
+
+static int crel_sleb(const uint8_t **pp, const uint8_t *end, int64_t *out) {
+    const uint8_t *p = *pp;
+    uint64_t v = 0;
+    int shift = 0;
+    uint8_t b = 0;
+    for (;;) {
+        if (p >= end || shift > 63) return 0;
+        b = *p++;
+        v |= (uint64_t)(b & 0x7f) << shift;
+        shift += 7;
+        if (!(b & 0x80)) break;
+    }
+    if (shift < 64 && (b & 0x40)) v |= ~(uint64_t)0 << shift;
+    *pp = p;
+    *out = (int64_t)v;
+    return 1;
+}
+
+/* Expand SHT_CREL sections into standard SHT_RELA sections appended to the
+   file image, so every relocation pass sees ordinary Elf64_Rela arrays. */
+static void crel_expand(InputFile *f) {
+    int ncrel = 0;
+    for (int i = 0; i < f->nisec; i++)
+        if (f->shdrs[i].sh_type == SHT_CREL) ncrel++;
+    if (!ncrel) return;
+
+    uint64_t *counts = xcalloc((size_t)f->nisec, sizeof(uint64_t));
+    size_t total = 0;
+    for (int i = 0; i < f->nisec; i++) {
+        Elf64_Shdr *sh = &f->shdrs[i];
+        if (sh->sh_type != SHT_CREL) continue;
+        if (sh->sh_offset > f->size || sh->sh_size > f->size - sh->sh_offset)
+            die("%s: truncated CREL section %s", f->path, f->shstr ? f->shstr + sh->sh_name : "");
+        const uint8_t *p = f->data + sh->sh_offset;
+        const uint8_t *end = p + sh->sh_size;
+        uint64_t hdr;
+        if (!crel_uleb(&p, end, &hdr)) die("%s: malformed CREL section", f->path);
+        counts[i] = hdr / 8;
+        if (counts[i] > (SIZE_MAX / sizeof(Elf64_Rela)) - total)
+            die("%s: CREL relocation count overflow", f->path);
+        total += (size_t)counts[i];
+    }
+    size_t rela_bytes = total * sizeof(Elf64_Rela);
+    size_t shoff = (f->size + rela_bytes + 7) & ~(size_t)7;
+    size_t shbytes = (size_t)f->nisec * sizeof(Elf64_Shdr);
+    uint8_t *buf = xmalloc(shoff + shbytes);
+    memcpy(buf, f->data, f->size);
+    if (shoff + shbytes > f->size + rela_bytes)
+        memset(buf + f->size, 0, shoff + shbytes - f->size);
+    const uint8_t *old_data = f->data;
+    Elf64_Shdr *old_shdrs = f->shdrs;
+    Elf64_Shdr *nsh = (Elf64_Shdr *)(buf + shoff);
+    memcpy(nsh, old_shdrs, shbytes);
+    size_t off = f->size;
+    for (int i = 0; i < f->nisec; i++) {
+        Elf64_Shdr *sh = &old_shdrs[i];
+        if (sh->sh_type != SHT_CREL) continue;
+        size_t n = (size_t)counts[i];
+        Elf64_Rela *out = (Elf64_Rela *)(buf + off);
+        const uint8_t *p = old_data + sh->sh_offset;
+        const uint8_t *end = p + sh->sh_size;
+        uint64_t hdr;
+        if (!crel_uleb(&p, end, &hdr)) die("%s: malformed CREL section", f->path);
+        unsigned flagbits = (hdr & 4) ? 3 : 2;
+        unsigned shift = (unsigned)(hdr % 4);
+        int explicit_addend = (hdr & 4) != 0;
+        uint64_t cur_off = 0;
+        int64_t cur_add = 0, cur_sym = 0, cur_type = 0;
+        for (size_t k = 0; k < n; k++) {
+            if (p >= end) die("%s: truncated CREL entry", f->path);
+            uint8_t b = *p++;
+            cur_off += b >> flagbits;
+            if (b >= 0x80) {
+                uint64_t hi;
+                if (!crel_uleb(&p, end, &hi)) die("%s: truncated CREL offset", f->path);
+                cur_off += (hi << (7 - flagbits)) - ((uint64_t)0x80 >> flagbits);
+            }
+            int64_t d;
+            if (b & 1) {
+                if (!crel_sleb(&p, end, &d)) die("%s: truncated CREL symbol", f->path);
+                cur_sym += d;
+            }
+            if (b & 2) {
+                if (!crel_sleb(&p, end, &d)) die("%s: truncated CREL type", f->path);
+                cur_type += d;
+            }
+            if (explicit_addend && (b & 4)) {
+                if (!crel_sleb(&p, end, &d)) die("%s: truncated CREL addend", f->path);
+                cur_add += d;
+            }
+            uint64_t roff = cur_off << shift;
+            int64_t radd = cur_add;
+            if (!explicit_addend) {
+                radd = 0;
+                if (sh->sh_info < (uint32_t)f->nisec) {
+                    Elf64_Shdr *tsh = &old_shdrs[sh->sh_info];
+                    if (tsh->sh_type != SHT_NOBITS &&
+                        tsh->sh_offset <= f->size &&
+                        roff <= tsh->sh_size && tsh->sh_size - roff >= 8)
+                        memcpy(&radd, old_data + tsh->sh_offset + roff, 8);
+                }
+            }
+            out[k].r_offset = roff;
+            out[k].r_info = ((uint64_t)(uint32_t)cur_sym << 32) | (uint32_t)cur_type;
+            out[k].r_addend = radd;
+        }
+        nsh[i].sh_type = SHT_RELA;
+        nsh[i].sh_offset = off;
+        nsh[i].sh_size = n * sizeof(Elf64_Rela);
+        nsh[i].sh_entsize = sizeof(Elf64_Rela);
+        nsh[i].sh_addralign = 8;
+        off += n * sizeof(Elf64_Rela);
+    }
+    free(counts);
+    size_t stroff = 0;
+    int shstr_in_data = f->shstr &&
+        (const uint8_t *)f->shstr >= old_data &&
+        (const uint8_t *)f->shstr <= old_data + f->size;
+    if (shstr_in_data) stroff = (size_t)((const uint8_t *)f->shstr - old_data);
+    f->data = buf;
+    f->size = shoff + shbytes;
+    f->shdrs = nsh;
+    f->ehdr = (Elf64_Ehdr *)buf;
+    if (shstr_in_data) f->shstr = (const char *)(buf + stroff);
+    f->ehdr->e_shoff = shoff;
+    f->ehdr->e_shentsize = sizeof(Elf64_Shdr);
+}
+
 int parse_elf_file(InputFile *f) {
     if (f->size < sizeof(Elf64_Ehdr)) die("%s: file too small", f->path);
     const Elf64_Ehdr *eh = (const Elf64_Ehdr *)f->data;
@@ -397,6 +545,7 @@ int parse_elf_file(InputFile *f) {
         f->shstr = "";
 
     if (f->is_obj) {
+        crel_expand(f);
         f->isecs = thread_alloc((size_t)f->nisec * sizeof(InputSection));
         int xshndx_i = -1;
         const char *shstr = f->shstr;
@@ -514,6 +663,12 @@ int parse_elf_file(InputFile *f) {
             } else if (sh->sh_type == SHT_HASH) {
                 f->sysv_hash = (const uint32_t *)(f->data + sh->sh_offset);
                 f->sysv_hash_size = sh->sh_size;
+            } else if (sh->sh_type == SHT_GNU_versym) {
+                f->versym = (const uint16_t *)(f->data + sh->sh_offset);
+                f->nversym = sh->sh_size / sizeof(uint16_t);
+            } else if (sh->sh_type == SHT_GNU_verdef) {
+                f->verdef = f->data + sh->sh_offset;
+                f->verdef_size = sh->sh_size;
             } else if (sh->sh_type == SHT_DYNAMIC && dyn_i < 0) {
                 dyn_i = i;
             }
