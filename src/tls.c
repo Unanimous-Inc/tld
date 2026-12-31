@@ -352,7 +352,7 @@ static void tls_write_bytes(Link *l, uint64_t vaddr, const void *p, size_t n) {
 int tls_reloc_apply(Link *l, InputFile *f, InputSection *target, const Elf64_Rela *r,
                     Symbol *gs, InputSection *sym_isec, uint64_t sym_value,
                     int is_local, int is_abs, int is_zero, int weak_undef,
-                    uint64_t P, int64_t A) {
+                    uint64_t P, int64_t A, uint64_t *relaxed_call) {
     uint32_t type = ELF64_R_TYPE(r->r_info);
     uint32_t symidx = ELF64_R_SYM(r->r_info);
     if (!is_tls_reloc(type)) return 0;
@@ -461,6 +461,7 @@ int tls_reloc_apply(Link *l, InputFile *f, InputSection *target, const Elf64_Rel
             int32_t v32 = (int32_t)tpoff;
             memcpy(seq + 12, &v32, 4);
             tls_write_bytes(l, start, seq, 16);
+            *relaxed_call = P + 8;
             break;
         }
         uint64_t slot;
@@ -492,6 +493,7 @@ int tls_reloc_apply(Link *l, InputFile *f, InputSection *target, const Elf64_Rel
                 int32_t tp32 = (int32_t)TS.tp_addr;
                 memcpy(seq + 11, &tp32, 4);
                 tls_write_bytes(l, P - 4, seq, 16);
+                *relaxed_call = P + 8;
                 break;
             }
         }

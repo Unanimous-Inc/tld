@@ -538,6 +538,9 @@ static void reloc_apply_task(void *arg, size_t idx) {
     const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
     size_t n = rsh->sh_size / sizeof(Elf64_Rela);
     uint64_t got_base = l->os[OS_GOT].vaddr;
+    uint64_t relaxed_call = UINT64_MAX;
+    uint64_t *pending_calls = NULL;
+    size_t npending_calls = 0, cappending_calls = 0;
     for (size_t ri = 0; ri < n; ri++) {
         if (ri + 1 < n) __builtin_prefetch(&rels[ri + 1], 0, 1);
         const Elf64_Rela *r = &rels[ri];
@@ -550,19 +553,39 @@ static void reloc_apply_task(void *arg, size_t idx) {
         uint64_t P = tos->vaddr + target->out_off + r->r_offset;
         int64_t A = r->r_addend;
 
-        if ((type == R_X86_64_PLT32 || type == R_X86_64_PC32) &&
-            P >= l->base_addr + 12) {
-            const uint8_t *ob = l->outbuf + (P - l->base_addr);
-            if (memcmp(ob - 12,
-                       "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x8d\x80", 12) == 0 ||
-                memcmp(ob - 12,
-                       "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x2d", 11) == 0)
+        if (type == R_X86_64_PLT32 || type == R_X86_64_PC32) {
+            if (P == relaxed_call) {
+                relaxed_call = UINT64_MAX;
                 continue;
+            }
+            int skip = 0;
+            for (size_t k = 0; k < npending_calls; k++) {
+                if (pending_calls[k] == P) {
+                    pending_calls[k] = pending_calls[--npending_calls];
+                    skip = 1;
+                    break;
+                }
+            }
+            if (skip) continue;
         }
 
+        uint64_t tls_relaxed_call = UINT64_MAX;
         if (tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
-                            sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef, P, A))
+                            sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef, P, A,
+                            &tls_relaxed_call)) {
+            if (tls_relaxed_call != UINT64_MAX) {
+                if (relaxed_call != UINT64_MAX) {
+                    if (npending_calls == cappending_calls) {
+                        cappending_calls = cappending_calls ? cappending_calls * 2 : 8;
+                        pending_calls = xrealloc(pending_calls,
+                                                 cappending_calls * sizeof(uint64_t));
+                    }
+                    pending_calls[npending_calls++] = relaxed_call;
+                }
+                relaxed_call = tls_relaxed_call;
+            }
             continue;
+        }
 
         uint64_t S = 0;
         uint64_t G = 0;
@@ -699,6 +722,7 @@ static void reloc_apply_task(void *arg, size_t idx) {
                 target->name);
         }
     }
+    free(pending_calls);
 }
 
 void reloc_apply(Link *l) {

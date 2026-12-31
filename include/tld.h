@@ -854,7 +854,7 @@ int tls_reloc_prescan(Link *l, InputFile *f, InputSection *target, const Elf64_R
 int tls_reloc_apply(Link *l, InputFile *f, InputSection *target, const Elf64_Rela *r,
                     Symbol *gs, InputSection *sym_isec, uint64_t sym_value,
                     int is_local, int is_abs, int is_zero, int weak_undef,
-                    uint64_t P, int64_t A);
+                    uint64_t P, int64_t A, uint64_t *relaxed_call);
 
 /* merge.c */
 void merge_sections(Link *l);
