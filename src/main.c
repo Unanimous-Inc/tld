@@ -2269,6 +2269,7 @@ int main(int argc, char **argv) {
         pid_t pid = fork();
         if (pid < 0) die("fork: %s", strerror(errno));
         if (pid > 0) {
+            sym_stats_disable();
             int st = 0;
             while (waitpid(pid, &st, 0) < 0) {
                 if (errno != EINTR) break;

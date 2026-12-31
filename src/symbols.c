@@ -186,6 +186,10 @@ void sym_stats_finish(void) {
     sym_stats_report();
 }
 
+void sym_stats_disable(void) {
+    sym_stats_on = 0;
+}
+
 static int sym_stats_registered;
 
 void sym_init(Link *l) {
