@@ -472,7 +472,7 @@ void buf_set_u64(Buf *b, size_t off, uint64_t v) {
     buf_put(b, off, &v, 8);
 }
 
-uint32_t hash_bytes(const char *s, size_t len) {
+uint64_t hash_bytes(const char *s, size_t len) {
     uint64_t h = 0x9e3779b97f4a7c15ULL ^ (uint64_t)len;
     while (len >= 8) {
         uint64_t v;
@@ -489,7 +489,7 @@ uint32_t hash_bytes(const char *s, size_t len) {
     h ^= h >> 33;
     h *= 0xc4ceb9fe1a85ec53ULL;
     h ^= h >> 33;
-    return (uint32_t)h;
+    return h;
 }
 
 uint64_t hash_u64(uint64_t x) {

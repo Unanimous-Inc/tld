@@ -575,7 +575,7 @@ static void flush_registered(Link *l, InputFile **batch, size_t n);
 typedef struct {
     const char *name;
     uint32_t len;
-    uint32_t hash;
+    uint64_t hash;
     int32_t state;
     int32_t strong;
 } ShadowEnt;
@@ -607,7 +607,7 @@ static void shadow_free(ShadowTable *t) {
     t->n = t->nslots = t->cap = 0;
 }
 
-static ShadowEnt *shadow_lookup(ShadowTable *t, const char *name, uint32_t len, uint32_t h) {
+static ShadowEnt *shadow_lookup(ShadowTable *t, const char *name, uint32_t len, uint64_t h) {
     if (!t->nslots) return NULL;
     size_t j = h & (t->nslots - 1);
     while (t->slots[j]) {
@@ -633,7 +633,7 @@ static void shadow_grow(ShadowTable *t) {
     t->nslots = ns;
 }
 
-static ShadowEnt *shadow_put(ShadowTable *t, const char *name, uint32_t len, uint32_t h) {
+static ShadowEnt *shadow_put(ShadowTable *t, const char *name, uint32_t len, uint64_t h) {
     if (!t->nslots) shadow_init(t);
     if ((t->n + 1) * 4 >= t->nslots * 3) shadow_grow(t);
     ShadowEnt *e = shadow_lookup(t, name, len, h);
@@ -663,7 +663,7 @@ static int object_needed_shadow(InputFile *mf, ShadowTable *sh) {
         if (shndx == SHN_UNDEF) continue;
         const char *name = mf->strtab + es->st_name;
         size_t len = strlen(name);
-        uint32_t h = hash_bytes(name, len);
+        uint64_t h = hash_bytes(name, len);
         ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
         if (e) {
             if (e->state == 1) continue;
@@ -716,7 +716,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
         if (shndx == SHN_UNDEF) {
             name = shadow_undef_name(l, name);
             size_t len = strlen(name);
-            uint32_t h = hash_bytes(name, len);
+            uint64_t h = hash_bytes(name, len);
             ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
             if (e) {
                 if (e->state == 0 && bind == STB_GLOBAL) e->strong = 1;
@@ -735,7 +735,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
             if (is->discarded || is->outsec < 0) continue;
         }
         size_t len = strlen(name);
-        uint32_t h = hash_bytes(name, len);
+        uint64_t h = hash_bytes(name, len);
         int common = (shndx == SHN_COMMON);
         ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
         if (e) {
@@ -822,7 +822,7 @@ static InputFile *archive_member_file(Archive *ar, ArchiveMember *m) {
 static void archive_index_members(Archive *ar) {
     if (ar->sym_member || !ar->nsyms) return;
     ar->sym_member = xmalloc(ar->nsyms * sizeof(int));
-    ar->sym_hashes = xmalloc(ar->nsyms * sizeof(uint32_t));
+    ar->sym_hashes = xmalloc(ar->nsyms * sizeof(uint64_t));
     ar->sym_lens = xmalloc(ar->nsyms * sizeof(uint32_t));
     for (size_t j = 0; j < ar->nsyms; j++) {
         ar->sym_member[j] = archive_member_by_off(ar, ar->sym_offs[j]);
@@ -844,14 +844,14 @@ static void flush_registered(Link *l, InputFile **batch, size_t n) {
     pool_parallel(register_sym_task, batch, n);
 }
 
-static int archive_shadow_common(ShadowTable *sh, const char *name, uint32_t len, uint32_t h) {
+static int archive_shadow_common(ShadowTable *sh, const char *name, uint32_t len, uint64_t h) {
     ShadowEnt *e = shadow_lookup(sh, name, len, h);
     if (e) return e->state == 3;
     Symbol *s = sym_find_hashed(name, len, h);
     return s && s->state == 3;
 }
 
-static int archive_shadow_need(ShadowTable *sh, const char *name, uint32_t len, uint32_t h) {
+static int archive_shadow_need(ShadowTable *sh, const char *name, uint32_t len, uint64_t h) {
     ShadowEnt *e = shadow_lookup(sh, name, len, h);
     if (e) {
         if (e->state == 1) return 0;
@@ -2280,6 +2280,7 @@ int main(int argc, char **argv) {
         pid_t pid = fork();
         if (pid < 0) die("fork: %s", strerror(errno));
         if (pid > 0) {
+            sym_stats_disable();
             int st = 0;
             while (waitpid(pid, &st, 0) < 0) {
                 if (errno != EINTR) break;
@@ -2596,7 +2597,7 @@ int main(int argc, char **argv) {
         prof_mark("close");
         prof_committed();
         pool_shutdown();
-        if (l->opt.quick_exit) { fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
+        if (l->opt.quick_exit) { sym_stats_finish(); fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
         return l->opt.had_errors ? 1 : 0;
     }
     for (size_t i = 0; i < l->nrequire_defined; i++) {
@@ -2675,6 +2676,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "tld: wrote %s (%llu bytes)\n", l->opt.output,
                 (unsigned long long)l->file_size);
     }
-    if (l->opt.quick_exit) { fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
+    if (l->opt.quick_exit) { sym_stats_finish(); fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
     return l->opt.had_errors ? 1 : 0;
 }
