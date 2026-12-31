@@ -94,6 +94,11 @@ benchmark/bench.py firefox-release -n 5
 benchmark/bench.py clickhouse-release --linkers tld=/path/to/tld,mold --settle
 ```
 
+`bench/firefox_guard.py` links the `firefox-release` workload with tld and mold
+(inputs at `FIREFOX_BENCH`, default
+`~/.capy/work/mold-bench/suite/bench/firefox-release`) and exits non-zero when
+tld's median wall time exceeds twice mold's.
+
 ## Benchmark snapshot
 
 tld on `beasted` (loadavg 3.25 during the run), medians over repeated runs,
