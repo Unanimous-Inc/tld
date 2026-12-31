@@ -965,6 +965,34 @@ static int process_archive_once(Link *l, Archive *ar) {
     }
     if (ar->nsyms && ar->sym_names) {
         archive_index_members(ar);
+        if (ar->nmembers > 1) {
+            /* Parsing a member is pure, and symbol resolution below needs
+               most of the members the index can pull, so parse the candidates
+               in the parallel pool while the main thread is still scanning. */
+            WholeMember *cand = NULL;
+            size_t ncand = 0, capcand = 0;
+            size_t seen_bytes = ((size_t)ar->nmembers + 7) / 8;
+            unsigned char *seen = xcalloc(seen_bytes ? seen_bytes : 1, 1);
+            for (size_t j = 0; j < ar->nsyms; j++) {
+                int mi = ar->sym_member[j];
+                if (mi < 0) continue;
+                ArchiveMember *m = &ar->members[mi];
+                if (m->pulled || m->parsed) continue;
+                if (seen[mi >> 3] & (1u << (mi & 7))) continue;
+                const char *nm = ar->sym_names[j];
+                if (!nm || !*nm) continue;
+                if (!archive_shadow_need(&sh, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
+                seen[mi >> 3] |= (unsigned char)(1u << (mi & 7));
+                if (ncand == capcand) {
+                    capcand = capcand ? capcand * 2 : 64;
+                    cand = xrealloc(cand, capcand * sizeof(WholeMember));
+                }
+                cand[ncand++] = (WholeMember){ .ar = ar, .m = m };
+            }
+            free(seen);
+            if (ncand) pool_parallel(preparse_member_task, cand, ncand);
+            free(cand);
+        }
         for (size_t j = 0; j < ar->nsyms; j++) {
             int mi = ar->sym_member[j];
             if (mi < 0) continue;
