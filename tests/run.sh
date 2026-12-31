@@ -2951,5 +2951,55 @@ else:
 CEOF
 check fused_got_relocated 0 "$(python3 "$OUT/gotin_check.py" "$OUT/gotin_t1")"
 
+# 45. a compressed (SHF_COMPRESSED) .symtab whose on-disk section size is
+# larger than its decompressed size keeps its entry count from the decompressed
+# size, not from the compressed sh_size
+cat > "$OUT/csym.S" <<'CEOF'
+.globl csym_a
+.globl csym_b
+.text
+csym_a: mov $42, %eax; ret
+csym_b: mov $7, %eax; ret
+CEOF
+cat > "$OUT/csym_main.c" <<'CEOF'
+#include <stdio.h>
+int csym_a(void);
+int main(void) { printf("csym %d\n", csym_a()); return 0; }
+CEOF
+"$GCC" -c -fPIE -o "$OUT/csym.o" "$OUT/csym.S"
+"$GCC" -c -fPIE -o "$OUT/csym_main.o" "$OUT/csym_main.c"
+cat > "$OUT/csym_zip.py" <<'CEOF'
+import struct, sys, zlib
+d = bytearray(open(sys.argv[1], "rb").read())
+shoff, = struct.unpack_from("<Q", d, 40)
+shentsize, shnum, shstrndx = struct.unpack_from("<HHH", d, 58)
+def shdr(i):
+    return struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize)
+shstr = shdr(shstrndx)
+shstrtab = bytes(d[shstr[4]:shstr[4] + shstr[5]])
+def secname(i):
+    no = shdr(i)[0]
+    return shstrtab[no:shstrtab.find(b"\0", no)].decode()
+sym_i = next(i for i in range(shnum) if secname(i) == ".symtab")
+st = shdr(sym_i)
+symtab = bytes(d[st[4]:st[4] + st[5]])
+# stored (level 0) deflate: the on-disk section is longer than the table
+payload = struct.pack("<IIQQ", 1, 0, len(symtab), st[8]) + zlib.compress(symtab, 0)
+while len(d) % 8:
+    d.append(0)
+new_off = len(d)
+d += payload
+o = shoff + sym_i * shentsize
+flags, = struct.unpack_from("<Q", d, o + 8)
+struct.pack_into("<QQ", d, o + 24, new_off, len(payload))
+struct.pack_into("<Q", d, o + 8, flags | 0x800)
+assert len(payload) // st[9] * st[9] > len(symtab)
+open(sys.argv[2], "wb").write(d)
+CEOF
+python3 "$OUT/csym_zip.py" "$OUT/csym.o" "$OUT/csym_z.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/csym_prog" "${CRT_PIE[@]}" \
+    "$OUT/csym_main.o" "$OUT/csym_z.o" -lc "${CRT_PIE_END[@]}"
+check compressed_symtab "csym 42" "$("$OUT/csym_prog")"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

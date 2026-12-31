@@ -659,10 +659,14 @@ int parse_elf_file(InputFile *f) {
                 is->flags &= ~(uint64_t)SHF_COMPRESSED;
             }
             if (sh->sh_type == SHT_SYMTAB) {
-                size_t nsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
+                int compressed = (sh->sh_flags & SHF_COMPRESSED) && !(sh->sh_flags & SHF_ALLOC);
+                /* A compressed table's sh_size is the on-disk (Chdr + payload)
+                   size, so its entry count comes from the decompressed is->size. */
+                size_t nsyms = sh->sh_entsize
+                                   ? (compressed ? is->size : sh->sh_size) / sh->sh_entsize
+                                   : 0;
                 size_t sym_bytes = nsyms * sizeof(Elf64_Sym);
-                if ((sh->sh_flags & SHF_COMPRESSED) && !(sh->sh_flags & SHF_ALLOC)) {
-                    /* is->data is the decompressed copy sized is->size */
+                if (compressed) {
                     if (sym_bytes > is->size)
                         die("%s: symbol table out of range", f->path);
                 } else if (sh->sh_offset > f->size ||
