@@ -1050,6 +1050,7 @@ static void apply_rela_task(RelaTask *t) {
         prefetch_rela_sym(tab, nsyms, ELF64_R_SYM(rk->r_info));
         __builtin_prefetch(out_base + rk->r_offset, 1, 3);
     }
+    uint32_t last_type = R_X86_64_NONE;
     for (size_t ri = 0; ri < n; ri++) {
         if (ri + 32 < n) {
             const Elf64_Rela *rn = &rels[ri + 32];
@@ -1060,7 +1061,9 @@ static void apply_rela_task(RelaTask *t) {
         uint64_t info = r->r_info;
         uint32_t type = (uint32_t)info;
         uint32_t symidx = (uint32_t)(info >> 32);
-        uint32_t prev_type = ri ? (uint32_t)rels[ri - 1].r_info : R_X86_64_NONE;
+        if (type == R_X86_64_NONE) continue;
+        uint32_t prev_type = last_type;
+        last_type = type;
         if ((type == R_X86_64_PC32 || type == R_X86_64_PLT32 || type == R_X86_64_64) &&
             symidx < nsyms && prev_type != R_X86_64_TLSGD && prev_type != R_X86_64_TLSLD) {
             uint64_t S = tab[(size_t)symidx * 2 + (type == R_X86_64_64)];
