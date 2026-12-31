@@ -811,7 +811,7 @@ static InputFile *archive_member_file(Archive *ar, ArchiveMember *m) {
 static void archive_index_members(Archive *ar) {
     if (ar->sym_member || !ar->nsyms) return;
     ar->sym_member = xmalloc(ar->nsyms * sizeof(int));
-    ar->sym_hashes = xmalloc(ar->nsyms * sizeof(uint32_t));
+    ar->sym_hashes = xmalloc(ar->nsyms * sizeof(uint64_t));
     ar->sym_lens = xmalloc(ar->nsyms * sizeof(uint32_t));
     for (size_t j = 0; j < ar->nsyms; j++) {
         ar->sym_member[j] = archive_member_by_off(ar, ar->sym_offs[j]);

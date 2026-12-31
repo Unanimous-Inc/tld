@@ -14,6 +14,8 @@ static size_t sym_cap;
 static size_t nsyms_total;
 static int table_ready;
 static int sym_list_built;
+static int sym_stats_on;
+static _Atomic uint64_t st_lookups, st_creates, st_probes, st_hash_collisions;
 Link *L;
 static Symbol **undef_deferred;
 static size_t nundef_deferred, capundef_deferred;
@@ -157,8 +159,37 @@ static void sym_table_alloc(size_t cap) {
     table_ready = 1;
 }
 
-static inline uint64_t sym_meta(uint32_t h, uint32_t len) {
-    return ((uint64_t)(len & 0xffffu) << 32) | h;
+static void sym_stats_report(void) {
+    uint64_t lookups = __atomic_load_n(&st_lookups, __ATOMIC_RELAXED);
+    uint64_t probes = __atomic_load_n(&st_probes, __ATOMIC_RELAXED);
+    uint64_t creates = __atomic_load_n(&st_creates, __ATOMIC_RELAXED);
+    uint64_t hcol = __atomic_load_n(&st_hash_collisions, __ATOMIC_RELAXED);
+    uint64_t coll = probes > lookups ? probes - lookups : 0;
+    double load = sym_cap ? (double)nsyms_total / (double)sym_cap : 0.0;
+    fprintf(stderr, "tld-sym-stats: slots=%zu symbols=%zu load=%.3f lookups=%llu "
+                    "creates=%llu probes=%llu avg_probes=%.3f collision_probes=%llu "
+                    "collision_rate=%.4f hash_collisions=%llu\n",
+            sym_cap, nsyms_total, load,
+            (unsigned long long)lookups, (unsigned long long)creates,
+            (unsigned long long)probes,
+            lookups ? (double)probes / (double)lookups : 0.0,
+            (unsigned long long)coll,
+            probes ? (double)coll / (double)probes : 0.0,
+            (unsigned long long)hcol);
+}
+
+static int sym_stats_registered;
+
+void sym_init(Link *l) {
+    L = l;
+    l->sym_all = NULL;
+    l->nsym_all = 0;
+    if (!sym_stats_registered) {
+        sym_stats_registered = 1;
+        sym_stats_on = getenv("TLD_SYM_STATS") != NULL;
+        if (sym_stats_on) atexit(sym_stats_report);
+    }
+    sym_gen++;
 }
 
 static void sym_rehash_to(size_t cap) {
@@ -167,29 +198,20 @@ static void sym_rehash_to(size_t cap) {
     sym_slots = huge_alloc(cap * sizeof(SymSlot));
     sym_cap = cap;
     for (size_t j = 0; j < oldcap; j++) {
-        uint64_t m = old[j].meta;
-        if (!m) continue;
+        uint64_t h = old[j].meta;
+        if (!h) continue;
         Symbol *s = old[j].ptr;
         if (!s) continue;
-        uint32_t h = (uint32_t)m;
         size_t i = h & (cap - 1);
         while (sym_slots[i].meta) i = (i + 1) & (cap - 1);
-        sym_slots[i].meta = m;
+        sym_slots[i].meta = h;
         sym_slots[i].ptr = s;
     }
     (void)old;
     table_ready = 1;
 }
 
-void sym_init(Link *l) {
-    L = l;
-    l->sym_all = NULL;
-    l->nsym_all = 0;
-    sym_gen++;
-}
-
 static void dso_ver_reset_state(void);
-
 void sym_reset(void) {
     if (sym_slots) memset(sym_slots, 0, sym_cap * sizeof(SymSlot));
     nsyms_total = 0;
@@ -229,18 +251,19 @@ void sym_assign_batch(InputFile **batch, size_t n) {
     else if (want_cap > sym_cap) sym_rehash_to(want_cap);
 }
 
-static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create) {
+static Symbol *sym_find_raw(const char *name, size_t len, uint64_t h, int create) {
     if (!table_ready) {
         if (!create) return NULL;
         sym_table_alloc(2048);
     }
     if (h == 0) h = 1;
-    uint64_t meta = sym_meta(h, (uint32_t)len);
     size_t i = h & (sym_cap - 1);
     size_t probes = 0;
+    if (sym_stats_on) __atomic_fetch_add(&st_lookups, 1, __ATOMIC_RELAXED);
     for (;;) {
         if (++probes > sym_cap + 16)
             die("symbol table full (cap=%zu); too many symbols in one object", sym_cap);
+        if (sym_stats_on) __atomic_fetch_add(&st_probes, 1, __ATOMIC_RELAXED);
         SymSlot *sl = &sym_slots[i];
         uint64_t m = __atomic_load_n(&sl->meta, __ATOMIC_ACQUIRE);
         if (m == 0) {
@@ -252,17 +275,18 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create
             s->state = 0;
             s->sym_lock = 0;
             uint64_t zero = 0;
-            if (__atomic_compare_exchange_n(&sl->meta, &zero, meta, 0,
+            if (__atomic_compare_exchange_n(&sl->meta, &zero, h, 0,
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 s->name = name;
                 __atomic_store_n(&sl->ptr, s, __ATOMIC_RELEASE);
                 tls_new_syms++;
                 if (L) __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
+                if (sym_stats_on) __atomic_fetch_add(&st_creates, 1, __ATOMIC_RELAXED);
                 return s;
             }
             continue;
         }
-        if (m == meta) {
+        if (m == h) {
             Symbol *s = __atomic_load_n(&sl->ptr, __ATOMIC_ACQUIRE);
             while (!s) {
                 __builtin_ia32_pause();
@@ -270,6 +294,7 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create
             }
             if (s->name_len == len && memcmp(s->name, name, len) == 0)
                 return s;
+            if (sym_stats_on) __atomic_fetch_add(&st_hash_collisions, 1, __ATOMIC_RELAXED);
         }
         i = (i + 1) & (sym_cap - 1);
     }
@@ -281,13 +306,13 @@ Symbol *sym_find(const char *name) {
     return sym_find_raw(name, len, hash_bytes(name, len), 0);
 }
 
-Symbol *sym_find_hashed(const char *name, size_t len, uint32_t hash) {
+Symbol *sym_find_hashed(const char *name, size_t len, uint64_t hash) {
     if (!name || !table_ready) return NULL;
     return sym_find_raw(name, len, hash, 0);
 }
 
 Symbol *sym_get_len(const char *name, size_t len) {
-    uint32_t h = hash_bytes(name, len);
+    uint64_t h = hash_bytes(name, len);
     Symbol *s = sym_find_raw(name, len, h, 1);
     tls_flush_new_syms();
     return s;
@@ -502,7 +527,8 @@ void sym_register_object(InputFile *f) {
         const char *name;
         uint64_t key;
         Symbol *hit;
-        uint32_t idx, len, hash, ci;
+        uint32_t idx, len, ci;
+        uint64_t hash;
     } PreSym;
     PreSym pre[128];
     size_t i = 1, n = f->nsyms;
@@ -533,7 +559,7 @@ void sym_register_object(InputFile *f) {
             pre[np].ci = ci;
             pre[np].hit = hit;
             if (!hit) {
-                uint32_t h = hash_bytes(name, nlen);
+                uint64_t h = hash_bytes(name, nlen);
                 pre[np].hash = h;
                 __builtin_prefetch(&sym_slots[h & (sym_cap - 1)], 1, 2);
             }

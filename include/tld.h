@@ -76,7 +76,7 @@ void buf_put(Buf *b, size_t off, const void *p, size_t n);
 void buf_set_u32(Buf *b, size_t off, uint32_t v);
 void buf_set_u64(Buf *b, size_t off, uint64_t v);
 
-uint32_t hash_bytes(const char *s, size_t len);
+uint64_t hash_bytes(const char *s, size_t len);
 uint64_t hash_u64(uint64_t x);
 
 typedef struct {
@@ -375,7 +375,7 @@ typedef struct Archive {
     int out_checked;        /* backing file compared with the output once */
     int out_is_output;
     int *sym_member;        /* index entry -> member index, built once */
-    uint32_t *sym_hashes;   /* cached name hash per index entry */
+    uint64_t *sym_hashes;   /* cached name hash per index entry */
     uint32_t *sym_lens;     /* cached name length per index entry */
     uint64_t last_scan_epoch;
     int scanned;
@@ -384,7 +384,7 @@ typedef struct Archive {
 
 struct Symbol {
     const char *name;
-    uint32_t hash;
+    uint64_t hash;
     uint32_t name_len;
     InputFile *file;
     InputSection *isec;
@@ -715,7 +715,7 @@ void sym_assign_batch(InputFile **batch, size_t n);
 Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);
-Symbol *sym_find_hashed(const char *name, size_t len, uint32_t hash);
+Symbol *sym_find_hashed(const char *name, size_t len, uint64_t hash);
 void sym_ensure_dynsym(Link *l, Symbol *s);
 Symbol *sym_insert(InputFile *f, Elf64_Sym *sym);
 void sym_register_object(InputFile *f);
