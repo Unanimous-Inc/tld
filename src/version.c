@@ -301,6 +301,10 @@ static VersionNode *find_ver_node(Link *l, const char *name, size_t len) {
 }
 
 static int pat_matches(const char *pat, const char *name) {
+    size_t i = 0;
+    while (pat[i] && pat[i] != '*' && pat[i] != '?' && pat[i] != '[' && pat[i] != '\\') i++;
+    if (!pat[i]) return strcmp(pat, name) == 0;
+    if (pat[i] == '*' && pat[i + 1] == '\0') return strncmp(pat, name, i) == 0;
     return fnmatch(pat, name, 0) == 0;
 }
 
