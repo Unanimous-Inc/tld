@@ -12,6 +12,9 @@ typedef struct {
 
 static TlsState TS;
 static pthread_mutex_t tls_mu = PTHREAD_MUTEX_INITIALIZER;
+static int is_tls_reloc(uint32_t type);
+
+int tls_reloc_type(uint32_t type) { return is_tls_reloc(type); }
 
 static int is_tls_reloc(uint32_t type) {
     switch (type) {

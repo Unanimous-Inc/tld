@@ -27,8 +27,10 @@ typedef struct {
 } VDef;
 static VDef *vdefs;
 static size_t nvdefs, capvdefs;
+static pthread_mutex_t vdef_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is_default) {
+    pthread_mutex_lock(&vdef_mu);
     for (size_t i = 0; i < nvdefs; i++) {
         if (vdefs[i].len == len && vdefs[i].hash == h &&
             memcmp(vdefs[i].name, name, len) == 0) {
@@ -36,6 +38,7 @@ static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is
                 vdefs[i].sym = s;
                 vdefs[i].is_default = 1;
             }
+            pthread_mutex_unlock(&vdef_mu);
             return;
         }
     }
@@ -45,6 +48,7 @@ static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is
     }
     vdefs[nvdefs++] = (VDef){ .name = name, .len = len, .hash = h,
                               .sym = s, .is_default = is_default };
+    pthread_mutex_unlock(&vdef_mu);
 }
 
 static Symbol *vdef_find(const char *name, size_t len) {
@@ -100,6 +104,8 @@ static Symbol *sym_alloc(void) {
     s->dynsym_idx = -1;
     s->got_idx = -1;
     s->plt_idx = -1;
+    s->needs_plt = 0;
+    s->needs_copy = 0;
     s->canon_min = UINT64_MAX;
     return s;
 }
@@ -171,6 +177,16 @@ void sym_reserve(Link *l, size_t total, size_t global_entries) {
     if (target < total * 2 + 1024 && global_entries == 0) target = total * 2 + 1024;
     while (want < target) want <<= 1;
     if (!table_ready || sym_cap < want) sym_table_alloc(want);
+}
+
+void sym_assign_batch(InputFile **batch, size_t n) {
+    size_t reserve = 0;
+    for (size_t i = 0; i < n; i++) reserve += batch[i]->nglobal_entries;
+    size_t need = (size_t)nsyms_total + reserve * 2 + 1024;
+    size_t want_cap = table_ready ? sym_cap : 2048;
+    while (need * 10 >= want_cap * 7) want_cap <<= 1;
+    if (!table_ready) sym_table_alloc(want_cap);
+    else if (want_cap > sym_cap) sym_rehash_to(want_cap);
 }
 
 static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create) {
@@ -250,6 +266,8 @@ void sym_ensure_dynsym(Link *l, Symbol *s) {
     l->dynsyms[l->ndynsyms++] = s;
 }
 
+static int file_ord(InputFile *f) { return f ? f->ord : INT_MAX; }
+
 static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
                         uint64_t value, uint8_t type, uint8_t binding, uint64_t sz) {
     if (s->state == 1) {
@@ -260,12 +278,12 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
         } else if (!old_weak && new_weak) {
             return;
         } else if (old_weak && new_weak) {
-            return;
+            if (file_ord(f) >= file_ord(s->file)) return;
         } else if (!L->opt.allow_multiple_defs) {
             die("multiple definition of '%s' (first in %s, again in %s)",
                 s->name, s->file ? s->file->path : "?", f ? f->path : "?");
         } else {
-            return;
+            if (file_ord(f) >= file_ord(s->file)) return;
         }
     }
     s->state = 1;
@@ -325,8 +343,14 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
                 __atomic_store_n(&s->binding, STB_WEAK, __ATOMIC_RELAXED);
         }
-        if (type != STT_NOTYPE && __atomic_load_n(&s->type, __ATOMIC_RELAXED) == STT_NOTYPE)
-            __atomic_store_n(&s->type, type, __ATOMIC_RELAXED);
+        if (type != STT_NOTYPE &&
+            __atomic_load_n(&s->type, __ATOMIC_RELAXED) != type) {
+            sym_lock(s);
+            if (s->state == 0 &&
+                (s->type == STT_NOTYPE || type < s->type))
+                s->type = type;
+            sym_unlock(s);
+        }
         return;
     }
     sym_lock(s);
@@ -351,7 +375,16 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->binding = bind;
         }
     } else if (shndx == SHN_ABS) {
-        if (s->state == 0 || s->state == 3 || s->state == 2) {
+        int replace_abs = 0;
+        if (s->state == 1 && s->abs_sec == SHN_ABS) {
+            int old_weak = s->binding == STB_WEAK;
+            int new_weak = bind == STB_WEAK;
+            if (old_weak && !new_weak)
+                replace_abs = 1;
+            else if (old_weak == new_weak && file_ord(f) < file_ord(s->file))
+                replace_abs = 1;
+        }
+        if (s->state == 0 || s->state == 3 || s->state == 2 || replace_abs) {
             s->state = 1;
             s->file = f;
             s->isec = NULL;
