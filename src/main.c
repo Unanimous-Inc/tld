@@ -558,11 +558,153 @@ static void add_dso(Link *l, InputFile *f) {
     l->dsos[l->ndsos++] = f;
 }
 
-static void process_object(Link *l, InputFile *f) {
-    if (l->opt.relocatable) relocout_mark_sections(f);
-    ordered_add(l, f);
-    comdat_dedup(l);
-    sym_register_object(f);
+static void register_sym_task(void *arg, size_t idx);
+static void flush_registered(Link *l, InputFile **batch, size_t n);
+
+typedef struct {
+    const char *name;
+    uint32_t len;
+    uint32_t hash;
+    int32_t state;
+    int32_t strong;
+} ShadowEnt;
+
+typedef struct {
+    ShadowEnt *ents;
+    uint32_t *slots;
+    size_t n, nslots, cap;
+} ShadowTable;
+
+static void shadow_reset(ShadowTable *t) {
+    if (t->slots) memset(t->slots, 0, t->nslots * sizeof(uint32_t));
+    t->n = 0;
+}
+
+static void shadow_init(ShadowTable *t) {
+    t->nslots = 4096;
+    t->slots = xcalloc(t->nslots, sizeof(uint32_t));
+    t->ents = NULL;
+    t->n = 0;
+    t->cap = 0;
+}
+
+static void shadow_free(ShadowTable *t) {
+    free(t->slots);
+    free(t->ents);
+    t->slots = NULL;
+    t->ents = NULL;
+    t->n = t->nslots = t->cap = 0;
+}
+
+static ShadowEnt *shadow_lookup(ShadowTable *t, const char *name, uint32_t len, uint32_t h) {
+    if (!t->nslots) return NULL;
+    size_t j = h & (t->nslots - 1);
+    while (t->slots[j]) {
+        ShadowEnt *e = &t->ents[t->slots[j] - 1];
+        if (e->hash == h && e->len == len && memcmp(e->name, name, len) == 0)
+            return e;
+        j = (j + 1) & (t->nslots - 1);
+    }
+    return NULL;
+}
+
+static void shadow_grow(ShadowTable *t) {
+    size_t ns = t->nslots ? t->nslots * 2 : 4096;
+    uint32_t *sl = xcalloc(ns, sizeof(uint32_t));
+    for (size_t i = 0; i < t->n; i++) {
+        ShadowEnt *e = &t->ents[i];
+        size_t j = e->hash & (ns - 1);
+        while (sl[j]) j = (j + 1) & (ns - 1);
+        sl[j] = (uint32_t)(i + 1);
+    }
+    free(t->slots);
+    t->slots = sl;
+    t->nslots = ns;
+}
+
+static ShadowEnt *shadow_put(ShadowTable *t, const char *name, uint32_t len, uint32_t h) {
+    if (!t->nslots) shadow_init(t);
+    if ((t->n + 1) * 4 >= t->nslots * 3) shadow_grow(t);
+    ShadowEnt *e = shadow_lookup(t, name, len, h);
+    if (e) return e;
+    if (t->n == t->cap) {
+        t->cap = t->cap ? t->cap * 2 : 256;
+        t->ents = xrealloc(t->ents, t->cap * sizeof(ShadowEnt));
+    }
+    ShadowEnt *ne = &t->ents[t->n];
+    ne->name = name; ne->len = len; ne->hash = h;
+    ne->state = 0; ne->strong = 0;
+    size_t j = h & (t->nslots - 1);
+    while (t->slots[j]) j = (j + 1) & (t->nslots - 1);
+    t->slots[j] = (uint32_t)(t->n + 1);
+    t->n++;
+    return ne;
+}
+
+static int object_needed_shadow(InputFile *mf, ShadowTable *sh) {
+    if (!mf->syms) return 0;
+    for (size_t i = 1; i < mf->nsyms; i++) {
+        Elf64_Sym *es = &mf->syms[i];
+        if (es->st_name == 0) continue;
+        uint8_t bind = ELF64_ST_BIND(es->st_info);
+        if (bind == STB_LOCAL) continue;
+        uint32_t shndx = input_sym_shndx(mf, es);
+        if (shndx == SHN_UNDEF) continue;
+        const char *name = mf->strtab + es->st_name;
+        size_t len = strlen(name);
+        uint32_t h = hash_bytes(name, len);
+        ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
+        if (e) {
+            if (e->state == 1) continue;
+            if (e->state == 3) {
+                if (shndx != SHN_COMMON && bind != STB_WEAK) return 1;
+                continue;
+            }
+            if (e->strong) return 1;
+            continue;
+        }
+        Symbol *s = sym_find(name);
+        if (!s) continue;
+        if (s->state == 0) {
+            if (s->binding == STB_WEAK) continue;
+            return 1;
+        }
+        if (s->state == 3) {
+            if (shndx != SHN_COMMON && bind != STB_WEAK) return 1;
+        }
+    }
+    return 0;
+}
+
+static void object_shadow_add(InputFile *mf, ShadowTable *sh) {
+    if (!mf->syms) return;
+    for (size_t i = 1; i < mf->nsyms; i++) {
+        Elf64_Sym *es = &mf->syms[i];
+        if (es->st_name == 0) continue;
+        uint8_t bind = ELF64_ST_BIND(es->st_info);
+        if (bind == STB_LOCAL) continue;
+        const char *name = mf->strtab + es->st_name;
+        if (!name[0]) continue;
+        uint32_t shndx = input_sym_shndx(mf, es);
+        size_t len = strlen(name);
+        uint32_t h = hash_bytes(name, len);
+        if (shndx == SHN_UNDEF) {
+            ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
+            if (e) {
+                if (e->state == 0 && bind == STB_GLOBAL) e->strong = 1;
+                continue;
+            }
+            if (!sym_find(name)) {
+                e = shadow_put(sh, name, (uint32_t)len, h);
+                e->state = 0;
+                e->strong = (bind == STB_GLOBAL);
+            }
+            continue;
+        }
+        ShadowEnt *e = shadow_put(sh, name, (uint32_t)len, h);
+        if (!e) continue;
+        e->state = (shndx == SHN_COMMON) ? 3 : 1;
+    }
 }
 
 static int archive_member_by_off(Archive *ar, uint64_t hdr_off) {
@@ -645,11 +787,45 @@ static void archive_index_members(Archive *ar) {
     }
 }
 
+static void flush_registered(Link *l, InputFile **batch, size_t n) {
+    if (!n) return;
+    for (size_t i = 0; i < n; i++) {
+        if (l->opt.relocatable) relocout_mark_sections(batch[i]);
+        ordered_add(l, batch[i]);
+        comdat_dedup(l);
+    }
+    pool_parallel(register_sym_task, batch, n);
+}
+
+static int archive_shadow_need(ShadowTable *sh, const char *name, uint32_t len, uint32_t h) {
+    ShadowEnt *e = shadow_lookup(sh, name, len, h);
+    if (e) {
+        if (e->state == 1) return 0;
+        if (e->state == 3) return 1;
+        return e->strong;
+    }
+    Symbol *s = sym_find_hashed(name, len, h);
+    if (!s) return 0;
+    if (s->state == 0) return s->binding != STB_WEAK;
+    return s->state == 3;
+}
+
+static void batch_add(InputFile ***batch, size_t *n, size_t *cap, InputFile *f) {
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 64;
+        *batch = xrealloc(*batch, *cap * sizeof(InputFile *));
+    }
+    (*batch)[(*n)++] = f;
+}
+
 static int process_archive_once(Link *l, Archive *ar) {
     if (ar->scanned && ar->last_scan_epoch == l->sym_epoch) return 0;
     ar->scanned = 1;
     ar->last_scan_epoch = l->sym_epoch;
     int pulled = 0;
+    InputFile **batch = NULL;
+    size_t nbatch = 0, capbatch = 0;
+    ShadowTable sh = {0};
     if (ar->whole) {
         for (int i = 0; i < ar->nmembers; i++) {
             ArchiveMember *m = &ar->members[i];
@@ -658,9 +834,11 @@ static int process_archive_once(Link *l, Archive *ar) {
             if (!mf) continue;
             m->pulled = 1;
             if (l->opt.trace) fprintf(stderr, "%s(%s)\n", ar->path, m->name);
-            process_object(l, mf);
+            batch_add(&batch, &nbatch, &capbatch, mf);
             pulled = 1;
         }
+        flush_registered(l, batch, nbatch);
+        free(batch);
         return pulled;
     }
     if (ar->nsyms && ar->sym_names) {
@@ -672,18 +850,20 @@ static int process_archive_once(Link *l, Archive *ar) {
             if (m->pulled) continue;
             const char *nm = ar->sym_names[j];
             if (!nm || !*nm) continue;
-            Symbol *s = sym_find_hashed(nm, ar->sym_lens[j], ar->sym_hashes[j]);
-            if (!s) continue;
-            int need = (s->state == 0 && s->binding != STB_WEAK) || s->state == 3;
-            if (!need) continue;
+            if (!archive_shadow_need(&sh, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
             InputFile *mf = archive_member_file(ar, m);
             if (!mf) continue;
-            if (s->state == 3 && !sym_archive_member_needed(mf)) continue;
+            Symbol *s = sym_find_hashed(nm, ar->sym_lens[j], ar->sym_hashes[j]);
+            if (s && s->state == 3 && !sym_archive_member_needed(mf)) continue;
             if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
             m->pulled = 1;
-            process_object(l, mf);
+            object_shadow_add(mf, &sh);
+            batch_add(&batch, &nbatch, &capbatch, mf);
             pulled = 1;
         }
+        flush_registered(l, batch, nbatch);
+        free(batch);
+        shadow_free(&sh);
         return pulled;
     }
     for (int i = 0; i < ar->nmembers; i++) {
@@ -691,13 +871,17 @@ static int process_archive_once(Link *l, Archive *ar) {
         if (m->pulled) continue;
         InputFile *mf = archive_member_file(ar, m);
         if (!mf) continue;
-        if (sym_archive_member_needed(mf)) {
+        if (object_needed_shadow(mf, &sh)) {
             if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
             m->pulled = 1;
-            process_object(l, mf);
+            object_shadow_add(mf, &sh);
+            batch_add(&batch, &nbatch, &capbatch, mf);
             pulled = 1;
         }
     }
+    flush_registered(l, batch, nbatch);
+    free(batch);
+    shadow_free(&sh);
     return pulled;
 }
 
@@ -707,19 +891,28 @@ static void process_archive(Link *l, Archive *ar) {
 
 static int process_group(Link *l, PendingGroup *g, int lib_mode) {
     int changed = 1, any = 0;
+    InputFile **batch = NULL;
+    size_t nbatch = 0, capbatch = 0;
+    ShadowTable sh = {0};
     while (changed) {
         changed = 0;
+        shadow_reset(&sh);
         for (size_t i = 0; i < g->n; i++) {
             Pending *p = &g->items[i];
             if (p->kind == 0) {
                 InputFile *mf = p->f;
                 if (mf->loaded) continue;
-                if (lib_mode && !sym_archive_member_needed(mf)) continue;
+                if (lib_mode && !object_needed_shadow(mf, &sh)) continue;
                 if (l->opt.trace) fprintf(stderr, "%s\n", p->path);
-                process_object(l, mf);
+                object_shadow_add(mf, &sh);
+                batch_add(&batch, &nbatch, &capbatch, mf);
                 changed = 1;
                 any = 1;
             } else if (p->kind == 1) {
+                if (nbatch) {
+                    flush_registered(l, batch, nbatch);
+                    nbatch = 0;
+                }
                 if (process_archive_once(l, p->ar)) { changed = 1; any = 1; }
             } else if (p->kind == 2) {
                 if (p->f->loaded) continue;
@@ -730,7 +923,13 @@ static int process_group(Link *l, PendingGroup *g, int lib_mode) {
                 any = 1;
             }
         }
+        if (nbatch) {
+            flush_registered(l, batch, nbatch);
+            nbatch = 0;
+        }
     }
+    free(batch);
+    shadow_free(&sh);
     return any;
 }
 
