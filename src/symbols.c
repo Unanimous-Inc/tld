@@ -689,9 +689,9 @@ static void sym_sort_canon(Symbol **all, size_t n) {
         a[i].key = all[i]->canon_min;
         a[i].sym = all[i];
     }
+    uint32_t *cnt = xmalloc(65536 * sizeof(uint32_t));
     for (int shift = 0; shift < 64; shift += 16) {
-        uint32_t cnt[65536];
-        memset(cnt, 0, sizeof(cnt));
+        memset(cnt, 0, 65536 * sizeof(uint32_t));
         for (size_t i = 0; i < n; i++)
             cnt[(a[i].key >> shift) & 0xffff]++;
         uint32_t pos = 0;
@@ -704,6 +704,7 @@ static void sym_sort_canon(Symbol **all, size_t n) {
             b[cnt[(a[i].key >> shift) & 0xffff]++] = a[i];
         SymKey *t = a; a = b; b = t;
     }
+    free(cnt);
     for (size_t i = 0; i < n; i++) all[i] = a[i].sym;
     for (size_t i = 0; i < n; ) {
         size_t j = i + 1;
