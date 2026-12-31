@@ -120,6 +120,17 @@ static inline void sym_unlock(Symbol *s) {
     __atomic_store_n(&s->sym_lock, 0, __ATOMIC_RELEASE);
 }
 
+#define SYM_CACHE_BITS 11
+#define SYM_CACHE_SIZE (1u << SYM_CACHE_BITS)
+typedef struct {
+    uint64_t key;
+    uint32_t len;
+    uint32_t gen;
+    Symbol *s;
+} SymCache;
+static __thread SymCache sym_cache[SYM_CACHE_SIZE];
+static uint32_t sym_gen = 1;
+
 static void sym_table_alloc(size_t cap) {
     sym_slots = huge_alloc(cap * sizeof(SymSlot));
     sym_cap = cap;
@@ -154,6 +165,7 @@ void sym_init(Link *l) {
     L = l;
     l->sym_all = NULL;
     l->nsym_all = 0;
+    sym_gen++;
 }
 
 void sym_reset(void) {
@@ -161,6 +173,7 @@ void sym_reset(void) {
     nsyms_total = 0;
     sym_list_built = 0;
     table_ready = sym_slots != NULL;
+    sym_gen++;
 }
 
 void sym_reserve(Link *l, size_t total, size_t global_entries) {
@@ -319,9 +332,44 @@ static void sym_note_rank(Symbol *s, uint64_t key) {
                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
 }
 
-static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nlen, uint32_t h) {
+/* Reference-name intern cache: the same name is looked up once per object
+   that references it.  A per-thread direct-mapped table keeps the Symbol
+   for recently seen names so a repeated reference skips hashing the name
+   and probing the global table. */
+static inline uint64_t sym_cache_key(const char *name, size_t len) {
+    uint64_t a = 0, b = 0;
+    if (len >= 8) {
+        memcpy(&a, name, 8);
+        memcpy(&b, name + len - 8, 8);
+    } else {
+        memcpy(&a, name, len);
+    }
+    return a ^ (b * 0x9e3779b97f4a7c15ULL);
+}
+
+static inline uint32_t sym_cache_index(uint64_t key, size_t len) {
+    uint64_t x = (key ^ ((uint64_t)len << 32)) * 0x9e3779b97f4a7c15ULL;
+    return (uint32_t)(x >> (64 - SYM_CACHE_BITS));
+}
+
+static inline Symbol *sym_cache_get(const char *name, size_t len, uint64_t key, uint32_t ci) {
+    SymCache *c = &sym_cache[ci];
+    if (c->gen != sym_gen || c->len != (uint32_t)len || c->key != key) return NULL;
+    Symbol *s = c->s;
+    if (s->name_len == len && memcmp(s->name, name, len) == 0) return s;
+    return NULL;
+}
+
+static inline void sym_cache_put(uint32_t ci, size_t len, uint64_t key, Symbol *s) {
+    SymCache *c = &sym_cache[ci];
+    c->key = key;
+    c->len = (uint32_t)len;
+    c->gen = sym_gen;
+    c->s = s;
+}
+
+static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nlen, Symbol *s) {
     Elf64_Sym *es = &f->syms[i];
-    Symbol *s = sym_find_raw(name, nlen, h, 1);
     uint8_t bind = ELF64_ST_BIND(es->st_info);
     uint8_t type = ELF64_ST_TYPE(es->st_info);
     f->symmap[i] = s;
@@ -416,14 +464,20 @@ void sym_register_object(InputFile *f) {
     while (need * 10 >= want_cap * 7) want_cap <<= 1;
     if (!table_ready) sym_table_alloc(want_cap);
     else if (want_cap > sym_cap) sym_rehash_to(want_cap);
-    typedef struct { uint32_t idx, len, hash; const char *name; } PreSym;
+    typedef struct {
+        const char *name;
+        uint64_t key;
+        Symbol *hit;
+        uint32_t idx, len, hash, ci;
+    } PreSym;
     PreSym pre[128];
     size_t i = 1, n = f->nsyms;
     while (i < n) {
         size_t end = MIN(n, i + ARRAY_SIZE(pre));
         size_t np = 0;
-        /* hash a batch and prefetch each hash slot before probing it, so the
-           table miss is overlapped with hashing the following names. */
+        /* Resolve a batch of names: a cached intern hit skips the hash and
+           table probe entirely, a miss hashes and prefetches its hash slot
+           so the table miss overlaps with hashing the following names. */
         for (size_t j = i; j < end; j++) {
             Elf64_Sym *es = &f->syms[j];
             if (es->st_name == 0) continue;
@@ -435,16 +489,30 @@ void sym_register_object(InputFile *f) {
                 if (mapped != name) name = mapped;
             }
             size_t nlen = strlen(name);
-            uint32_t h = hash_bytes(name, nlen);
+            uint64_t key = sym_cache_key(name, nlen);
+            uint32_t ci = sym_cache_index(key, nlen);
+            Symbol *hit = sym_cache_get(name, nlen, key, ci);
+            pre[np].name = name;
             pre[np].idx = (uint32_t)j;
             pre[np].len = (uint32_t)nlen;
-            pre[np].hash = h;
-            pre[np].name = name;
+            pre[np].key = key;
+            pre[np].ci = ci;
+            pre[np].hit = hit;
+            if (!hit) {
+                uint32_t h = hash_bytes(name, nlen);
+                pre[np].hash = h;
+                __builtin_prefetch(&sym_slots[h & (sym_cap - 1)], 1, 2);
+            }
             np++;
-            __builtin_prefetch(&sym_slots[h & (sym_cap - 1)], 1, 2);
         }
-        for (size_t k = 0; k < np; k++)
-            sym_register_one(f, pre[k].idx, pre[k].name, pre[k].len, pre[k].hash);
+        for (size_t k = 0; k < np; k++) {
+            Symbol *s = pre[k].hit;
+            if (!s) {
+                s = sym_find_raw(pre[k].name, pre[k].len, pre[k].hash, 1);
+                sym_cache_put(pre[k].ci, pre[k].len, pre[k].key, s);
+            }
+            sym_register_one(f, pre[k].idx, pre[k].name, pre[k].len, s);
+        }
         i = end;
     }
     tls_flush_new_syms();
