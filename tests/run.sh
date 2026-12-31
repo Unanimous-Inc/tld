@@ -1936,7 +1936,9 @@ CEOF
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/intern_exe" "${CRT_PIE[@]}" \
     "$OUT/intern1.o" "$OUT/intern2.o" "$OUT/internmain.o" -lc "${CRT_PIE_END[@]}"
 "$OUT/intern_exe"; check intern_run 0 $?
-objcopy --dump-section .strtab="$OUT/intern.strtab" "$OUT/intern_exe"
+readelf -SW "$OUT/intern_exe" | awk '$2==".strtab"{print $5, $6}' > "$OUT/intern.range"
+read str_off str_size < "$OUT/intern.range"
+dd if="$OUT/intern_exe" of="$OUT/intern.strtab" bs=1 skip=$((16#$str_off)) count=$((16#$str_size)) status=none
 n=$(grep -ao 'dup_local' "$OUT/intern.strtab" | wc -l)
 check strtab_intern_dedup 1 "$n"
 readelf -sW "$OUT/intern_exe" | grep -c ' dup_local$' > "$OUT/intern.count"
