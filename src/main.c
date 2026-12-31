@@ -927,21 +927,34 @@ static void flush_registered(Link *l, InputFile **batch, size_t n) {
     pool_parallel(register_sym_task, batch, n);
 }
 
-static int archive_shadow_common(ShadowTable *sh, const char *name, uint32_t len, uint64_t h) {
+/* One archive scan checks the same index entry against the global table twice:
+   once while planning the parallel member parse and once while pulling members.
+   The global table does not change until the batch flushes, so cache the lookup
+   per index entry.  Pointer bit 0 marks an entry as resolved. */
+static Symbol *archive_global_sym(Symbol **cache, const char *name, uint32_t len,
+                                  uint64_t h, size_t j) {
+    uintptr_t v = (uintptr_t)cache[j];
+    if (v) return (Symbol *)(v & ~(uintptr_t)1);
+    Symbol *s = sym_find_hashed(name, len, h);
+    cache[j] = (Symbol *)((uintptr_t)s | 1);
+    return s;
+}
+
+static int archive_shadow_common(ShadowTable *sh, Symbol *s, const char *name,
+                                 uint32_t len, uint64_t h) {
     ShadowEnt *e = shadow_lookup(sh, name, len, h);
     if (e) return e->state == 3;
-    Symbol *s = sym_find_hashed(name, len, h);
     return s && s->state == 3;
 }
 
-static int archive_shadow_need(ShadowTable *sh, const char *name, uint32_t len, uint64_t h) {
+static int archive_shadow_need(ShadowTable *sh, Symbol *s, const char *name,
+                               uint32_t len, uint64_t h) {
     ShadowEnt *e = shadow_lookup(sh, name, len, h);
     if (e) {
         if (e->state == 1) return 0;
         if (e->state == 3) return 1;
         return e->strong;
     }
-    Symbol *s = sym_find_hashed(name, len, h);
     if (!s) return 0;
     if (s->state == 0) return s->binding != STB_WEAK;
     return s->state == 3;
@@ -981,6 +994,7 @@ static int process_archive_once(Link *l, Archive *ar) {
     }
     if (ar->nsyms && ar->sym_names) {
         archive_index_members(ar);
+        Symbol **gcache = xcalloc(ar->nsyms, sizeof(Symbol *));
         if (ar->nmembers > 1) {
             /* Parsing a member is pure, and symbol resolution below needs
                most of the members the index can pull, so parse the candidates
@@ -997,7 +1011,9 @@ static int process_archive_once(Link *l, Archive *ar) {
                 if (seen[mi >> 3] & (1u << (mi & 7))) continue;
                 const char *nm = ar->sym_names[j];
                 if (!nm || !*nm) continue;
-                if (!archive_shadow_need(&sh, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
+                Symbol *gs = archive_global_sym(gcache, nm, ar->sym_lens[j],
+                                                ar->sym_hashes[j], j);
+                if (!archive_shadow_need(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
                 seen[mi >> 3] |= (unsigned char)(1u << (mi & 7));
                 if (ncand == capcand) {
                     capcand = capcand ? capcand * 2 : 64;
@@ -1018,10 +1034,12 @@ static int process_archive_once(Link *l, Archive *ar) {
             if (m->pulled) continue;
             const char *nm = ar->sym_names[j];
             if (!nm || !*nm) continue;
-            if (!archive_shadow_need(&sh, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
+            Symbol *gs = archive_global_sym(gcache, nm, ar->sym_lens[j],
+                                            ar->sym_hashes[j], j);
+            if (!archive_shadow_need(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
             InputFile *mf = archive_member_file(ar, m);
             if (!mf) continue;
-            if (archive_shadow_common(&sh, nm, ar->sym_lens[j], ar->sym_hashes[j]) &&
+            if (archive_shadow_common(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j]) &&
                 !object_needed_shadow(mf, &sh)) continue;
             if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
             m->pulled = 1;
@@ -1032,6 +1050,7 @@ static int process_archive_once(Link *l, Archive *ar) {
         }
         flush_registered(l, batch, nbatch);
         free(batch);
+        free(gcache);
         shadow_free(&sh);
         return pulled;
     }
