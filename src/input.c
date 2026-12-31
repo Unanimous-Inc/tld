@@ -738,12 +738,17 @@ int parse_elf_file(InputFile *f) {
                     Elf64_Shdr *sh = &f->shdrs[i];
                     if (sh->sh_type != SHT_GROUP) continue;
                     if (sh->sh_size < 4) continue;
+                    if (sh->sh_offset > f->size || sh->sh_size > f->size - sh->sh_offset)
+                        die("%s: COMDAT group section out of range", f->path);
                     const uint8_t *gd = f->data + sh->sh_offset;
                     uint32_t flags;
                     memcpy(&flags, gd, 4);
                     if (!(flags & GRP_COMDAT)) continue;
                     if (sh->sh_info >= f->nsyms) continue;
                     Elf64_Sym *sig = &f->syms[sh->sh_info];
+                    if (sig->st_name >= f->strtab_size ||
+                        !memchr(f->strtab + sig->st_name, 0, f->strtab_size - sig->st_name))
+                        die("%s: bad COMDAT group signature name", f->path);
                     const char *sname = f->strtab + sig->st_name;
                     uint64_t h = hash_bytes(sname, strlen(sname));
                     if (!h) h = 1;
@@ -979,8 +984,9 @@ Archive *archive_load(const char *path) {
 }
 
 /* Signature table for COMDAT group deduplication.  Slots hold the group
-   signature hash and a pointer to the name bytes in the mapped input, and the
-   table is sized once from the group count parse_elf_file records. */
+   signature hash and a pointer to the name bytes in the mapped input.  The
+   table is pre-sized from the group count parse_elf_file records and still
+   grows for members parsed after the first call. */
 typedef struct {
     uint64_t hash;
     const char *name;
@@ -1021,7 +1027,6 @@ void comdat_dedup(Link *l) {
         comdat_nb = nb;
         comdat_slots = xcalloc(nb, sizeof(ComdatSlot));
     }
-    if ((comdat_count + 1) * 2 > comdat_nb) comdat_grow();
     ComdatSlot *slots = comdat_slots;
     size_t nb = comdat_nb;
     for (size_t oi = comdat_scanned; oi < l->nordered; oi++) {
@@ -1029,6 +1034,11 @@ void comdat_dedup(Link *l) {
         if (f->comdat_done) continue;
         f->comdat_done = 1;
         for (int gi = 0; gi < f->ncomdat_groups; gi++) {
+            if ((comdat_count + 1) * 2 > comdat_nb) {
+                comdat_grow();
+                slots = comdat_slots;
+                nb = comdat_nb;
+            }
             const ComdatGroup *g = &f->comdat_groups[gi];
             uint64_t h = g->hash;
             size_t idx = (size_t)h & (nb - 1);
