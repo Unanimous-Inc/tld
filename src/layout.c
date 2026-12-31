@@ -748,6 +748,8 @@ void build_outbuf(Link *l) {
         else if (l->opt.mmap_output_mode == 1) writing = 0;
         else if (mode && strcmp(mode, "write") == 0) writing = 1;
         else if (mode && strcmp(mode, "mmap") == 0) writing = 0;
+        struct stat ost;
+        if (!writing && fstat(fd, &ost) == 0 && !S_ISREG(ost.st_mode)) writing = 1;
         if (writing) {
             l->out_fd = fd;
             l->outbuf = huge_alloc(mapsize);
