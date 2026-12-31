@@ -1057,8 +1057,15 @@ void reloc_apply(Link *l) {
         ApplyCtx cx = { .l = l, .work = work, .errs = errs };
         pool_parallel(reloc_apply_task, &cx, ntasks);
         char *first_err = NULL;
+        uint64_t first_addr = 0;
         for (size_t i = 0; i < ntasks; i++) {
-            if (errs[i]) { first_err = errs[i]; break; }
+            if (!errs[i]) continue;
+            InputSection *target = work[i].rel->target;
+            uint64_t addr = l->os[target->outsec].vaddr + target->out_off;
+            if (!first_err || addr < first_addr) {
+                first_err = errs[i];
+                first_addr = addr;
+            }
         }
         if (first_err) die("%s", first_err);
         free(errs);
