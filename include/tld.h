@@ -334,7 +334,8 @@ struct InputFile {
     int nrela;
     Elf64_Sym *syms;
     size_t nsyms;
-    uint64_t *gc_seen;    /* per-symbol-index dedup bits during gc_sections */
+    uint32_t *gc_target;  /* per-symbol target section id during gc_sections */
+    uint64_t *gc_deferred; /* per-symbol unresolved_deferred bits during gc_sections */
     const uint32_t *sym_xshndx;
     size_t sym_nxshndx;
     size_t nglobal_entries;

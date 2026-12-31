@@ -4,6 +4,8 @@
 #define SHF_GNU_RETAIN 0x200000
 #endif
 
+#define GC_NONE UINT32_MAX
+
 typedef struct {
     InputFile *key;
     uint32_t base;
@@ -15,6 +17,9 @@ typedef struct {
     uint32_t *work;
     size_t nwork, workcap;
     uint64_t *live;
+    uint64_t *valid;
+    uint32_t *cands;
+    size_t ncand, candcap;
     GcFileSlot *file_slots;
     size_t file_mask;
 } GcState;
@@ -53,18 +58,26 @@ static int gc_filemap_get(GcState *g, InputFile *f, uint32_t *base) {
     return 0;
 }
 
-static inline int gc_is_live(GcState *g, uint32_t id) {
-    return (int)((g->live[id >> 6] >> (id & 63)) & 1);
+static inline uint32_t gc_section_id(GcState *g, InputSection *is) {
+    if (!is || is->discarded || is->outsec < 0) return GC_NONE;
+    uint32_t base;
+    if (!gc_filemap_get(g, is->file, &base)) return GC_NONE;
+    return base + (uint32_t)is->index;
 }
 
-static void gc_push(GcState *g, InputSection *is) {
-    if (!is || is->discarded || is->outsec < 0) return;
-    uint32_t base;
-    if (!gc_filemap_get(g, is->file, &base)) return;
-    uint32_t id = base + (uint32_t)is->index;
-    uint64_t mask = 1ULL << (id & 63);
-    if (g->live[id >> 6] & mask) return;
-    g->live[id >> 6] |= mask;
+static inline uint32_t gc_valid_target(GcState *g, uint32_t id) {
+    return (g->valid[id >> 6] >> (id & 63)) & 1 ? id : GC_NONE;
+}
+
+static inline int gc_try_mark(GcState *g, uint32_t id) {
+    uint64_t *w = &g->live[id >> 6];
+    uint64_t bit = 1ULL << (id & 63);
+    if (__atomic_load_n(w, __ATOMIC_RELAXED) & bit) return 0;
+    uint64_t old = __atomic_fetch_or(w, bit, __ATOMIC_RELAXED);
+    return (old & bit) == 0;
+}
+
+static inline void gc_work_add(GcState *g, uint32_t id) {
     if (g->nwork == g->workcap) {
         g->workcap = g->workcap ? g->workcap * 2 : 64;
         g->work = xrealloc(g->work, g->workcap * sizeof(uint32_t));
@@ -72,120 +85,99 @@ static void gc_push(GcState *g, InputSection *is) {
     g->work[g->nwork++] = id;
 }
 
-static void gc_mark_sym(InputFile *f, uint32_t idx, GcState *g) {
-    if (idx == 0 || idx >= f->nsyms) return;
-    Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
-    if (gs) {
-        if (gs->unresolved_deferred) gs->unresolved_live = 1;
-        if (gs->state == 1 && gs->isec) gc_push(g, gs->isec);
-        return;
-    }
-    Elf64_Sym *es = &f->syms[idx];
-    if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) {
-        uint32_t shndx = es->st_shndx;
-        if (shndx == SHN_XINDEX && f->sym_xshndx && idx < f->sym_nxshndx)
-            shndx = f->sym_xshndx[idx];
-        if (shndx == SHN_UNDEF || shndx == SHN_ABS) return;
-        if (shndx >= (uint32_t)f->nisec) return;
-        gc_push(g, &f->isecs[shndx]);
-        return;
-    }
-    gs = sym_find(f->strtab + es->st_name);
-    if (!gs) return;
-    if (gs->unresolved_deferred) gs->unresolved_live = 1;
-    if (gs->state == 1 && gs->isec) gc_push(g, gs->isec);
+static inline void gc_mark_id(GcState *g, uint32_t id) {
+    if (!gc_try_mark(g, id)) return;
+    gc_work_add(g, id);
 }
 
-/* .eh_frame is skipped while marking; its relocations are still scanned for
-   deferred undefined references so the diagnostic matches the full walk. */
-static void gc_note_deferred(InputFile *f, const Elf64_Rela *rels, size_t n,
-                             void (*note)(void *, Symbol *), void *ctx) {
-    for (size_t ri = 0; ri < n; ri++) {
-        uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
-        if (!symidx || symidx >= f->nsyms || !f->symmap) continue;
-        Symbol *gs = f->symmap[symidx];
-        if (gs && gs->unresolved_deferred) note(ctx, gs);
-    }
+static void gc_push(GcState *g, InputSection *is) {
+    uint32_t id = gc_section_id(g, is);
+    if (id == GC_NONE) return;
+    gc_mark_id(g, id);
 }
 
-static void gc_note_live(void *ctx, Symbol *gs) {
-    (void)ctx;
-    gs->unresolved_live = 1;
-}
-
-typedef struct {
-    InputFile *f;
-    int *head;
-    int *next;
-} GcRelMap;
-
-static GcRelMap *gc_relmap_find(GcRelMap *maps, size_t nmaps,
-                                InputFile **tbl, size_t tcap, InputFile *f) {
-    (void)nmaps;
-    size_t h = ((uintptr_t)f >> 4) & (tcap - 1);
-    while (tbl[h]) {
-        if (tbl[h] == f) return &maps[h];
-        h = (h + 1) & (tcap - 1);
-    }
-    return NULL;
-}
-
-static void gc_mark_isec(GcRelMap *m, InputSection *is, GcState *g) {
-    InputFile *f = is->file;
-    if (!m || is->index < 0 || is->index >= f->nisec) return;
-    if (strcmp(is->name, ".eh_frame") == 0) {
-        for (int si = m->head[is->index]; si >= 0; si = m->next[si]) {
-            Elf64_Shdr *rsh = &f->shdrs[si];
-            if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
-            gc_note_deferred(f, (const Elf64_Rela *)(f->data + rsh->sh_offset),
-                             rsh->sh_size / sizeof(Elf64_Rela), gc_note_live, NULL);
-        }
-        return;
-    }
-    for (int si = m->head[is->index]; si >= 0; si = m->next[si]) {
-        Elf64_Shdr *rsh = &f->shdrs[si];
-        if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
-        const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
-        size_t n = rsh->sh_size / sizeof(Elf64_Rela);
-        if (!f->gc_seen && f->nsyms)
-            f->gc_seen = xcalloc((f->nsyms + 63) / 64, sizeof(uint64_t));
-        for (size_t ri = 0; ri < n; ri++) {
-            if (ri + 16 < n) {
-                uint32_t ps = ELF64_R_SYM(rels[ri + 16].r_info);
-                if (ps && ps < f->nsyms) {
-                    if (f->symmap) __builtin_prefetch(&f->symmap[ps]);
-                    if (f->syms) __builtin_prefetch(&f->syms[ps]);
+static void gc_build_targets(GcState *g, InputFile *f, uint32_t fbase) {
+    if (!f->nsyms) return;
+    uint32_t *targets = xmalloc(f->nsyms * sizeof(uint32_t));
+    uint64_t *deferred = NULL;
+    size_t nwords = (f->nsyms + 63) / 64;
+    targets[0] = GC_NONE;
+    for (size_t idx = 1; idx < f->nsyms; idx++) {
+        uint32_t id = GC_NONE;
+        Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
+        if (gs) {
+            if (gs->unresolved_deferred) {
+                if (!deferred) deferred = xcalloc(nwords, sizeof(uint64_t));
+                deferred[idx >> 6] |= 1ULL << (idx & 63);
+            }
+            if (gs->state == 1 && gs->isec) {
+                InputSection *is = gs->isec;
+                if (is->file == f) {
+                    if (!is->discarded && is->outsec >= 0) id = fbase + (uint32_t)is->index;
+                } else {
+                    id = gc_section_id(g, is);
                 }
             }
-            uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
-            if (!symidx || symidx >= f->nsyms) continue;
-            if (f->gc_seen) {
-                uint64_t bit = 1ull << (symidx & 63);
-                uint64_t *w = &f->gc_seen[symidx >> 6];
-                if (*w & bit) continue;
-                *w |= bit;
+        } else {
+            Elf64_Sym *es = &f->syms[idx];
+            if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) {
+                uint32_t shndx = es->st_shndx;
+                if (shndx == SHN_XINDEX && f->sym_xshndx && idx < f->sym_nxshndx)
+                    shndx = f->sym_xshndx[idx];
+                if (shndx != SHN_UNDEF && shndx != SHN_ABS &&
+                    shndx < (uint32_t)f->nisec)
+                    id = gc_valid_target(g, fbase + shndx);
+            } else {
+                gs = sym_find(f->strtab + es->st_name);
+                if (gs) {
+                    if (gs->unresolved_deferred) {
+                        if (!deferred) deferred = xcalloc(nwords, sizeof(uint64_t));
+                        deferred[idx >> 6] |= 1ULL << (idx & 63);
+                    }
+                    if (gs->state == 1 && gs->isec) id = gc_section_id(g, gs->isec);
+                }
             }
-            gc_mark_sym(f, symidx, g);
         }
+        targets[idx] = id;
     }
+    f->gc_target = targets;
+    f->gc_deferred = deferred;
 }
 
 typedef struct {
     GcState *g;
-    GcRelMap *maps;
-    InputFile **tbl;
-    size_t tcap;
+    InputFile **files;
+    uint32_t *bases;
+} GcTargetJob;
+
+static void gc_build_targets_task(void *arg, size_t idx) {
+    GcTargetJob *job = (GcTargetJob *)arg;
+    gc_build_targets(job->g, job->files[idx], job->bases[idx]);
+}
+
+static inline int gc_is_eh_frame(const InputSection *is) {
+    const char *n = is->name;
+    return n[0] == '.' && n[1] == 'e' && strcmp(n, ".eh_frame") == 0;
+}
+
+typedef struct {
+    GcState *g;
     uint32_t *ids;
     size_t n;
     uint32_t *out;
     size_t nout, capout;
-    uint32_t *seen;
-    size_t seencap, nseen;
     Symbol **deferred;
     size_t ndef, capdef;
 } GcBatch;
 
+static Symbol *gc_symbol_for(InputFile *f, uint32_t idx) {
+    Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
+    if (!gs && f->strtab) gs = sym_find(f->strtab + f->syms[idx].st_name);
+    return gs;
+}
+
 static void gc_batch_deferred(GcBatch *b, Symbol *gs) {
+    if (!gs) return;
     if (b->ndef == b->capdef) {
         b->capdef = b->capdef ? b->capdef * 2 : 8;
         b->deferred = xrealloc(b->deferred, b->capdef * sizeof(Symbol *));
@@ -193,50 +185,8 @@ static void gc_batch_deferred(GcBatch *b, Symbol *gs) {
     b->deferred[b->ndef++] = gs;
 }
 
-static void gc_note_deferred_batch(void *ctx, Symbol *gs) {
-    gc_batch_deferred(ctx, gs);
-}
-
-static uint32_t gc_batch_hash(uint32_t id) {
-    uint32_t x = id * 2654435761u;
-    return x ^ (x >> 16);
-}
-
-static int gc_batch_add(GcBatch *b, uint32_t id) {
-    if (!b->seencap) {
-        b->seencap = 64;
-        b->seen = xcalloc(b->seencap, sizeof(uint32_t));
-    } else if ((b->nseen + 1) * 2 > b->seencap) {
-        size_t cap = b->seencap * 2, mask = cap - 1;
-        uint32_t *seen = xcalloc(cap, sizeof(uint32_t));
-        for (size_t i = 0; i < b->seencap; i++) {
-            uint32_t v = b->seen[i];
-            if (!v) continue;
-            size_t slot = gc_batch_hash(v - 1) & mask;
-            while (seen[slot]) slot = (slot + 1) & mask;
-            seen[slot] = v;
-        }
-        free(b->seen);
-        b->seen = seen;
-        b->seencap = cap;
-    }
-    size_t mask = b->seencap - 1;
-    size_t slot = gc_batch_hash(id) & mask;
-    while (b->seen[slot]) {
-        if (b->seen[slot] == id + 1) return 0;
-        slot = (slot + 1) & mask;
-    }
-    b->seen[slot] = id + 1;
-    b->nseen++;
-    return 1;
-}
-
-static void gc_push_par(GcBatch *b, InputSection *is) {
-    if (!is || is->discarded || is->outsec < 0) return;
-    uint32_t base;
-    if (!gc_filemap_get(b->g, is->file, &base)) return;
-    uint32_t id = base + (uint32_t)is->index;
-    if (!gc_batch_add(b, id)) return;
+static inline void gc_batch_push(GcBatch *b, uint32_t id) {
+    if (!gc_try_mark(b->g, id)) return;
     if (b->nout == b->capout) {
         b->capout = b->capout ? b->capout * 2 : 64;
         b->out = xrealloc(b->out, b->capout * sizeof(uint32_t));
@@ -244,63 +194,131 @@ static void gc_push_par(GcBatch *b, InputSection *is) {
     b->out[b->nout++] = id;
 }
 
-static void gc_mark_sym_par(InputFile *f, uint32_t idx, GcBatch *b) {
-    if (idx == 0 || idx >= f->nsyms) return;
-    Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
-    if (gs) {
-        if (gs->unresolved_deferred) gc_batch_deferred(b, gs);
-        if (gs->state == 1 && gs->isec) gc_push_par(b, gs->isec);
-        return;
+static inline void gc_mark_relsec(const Elf64_Shdr *rsh, InputFile *f,
+                                  const uint32_t *targets, GcBatch *b) {
+    if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) return;
+    const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
+    size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+    size_t nsyms = f->nsyms;
+    for (size_t ri = 0; ri < n; ri++) {
+        if (ri + 24 < n) {
+            uint32_t ps = ELF64_R_SYM(rels[ri + 24].r_info);
+            if (ps < nsyms) __builtin_prefetch((void *)&targets[ps]);
+        }
+        uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
+        if (symidx >= nsyms) continue;
+        const uint64_t *defer = f->gc_deferred;
+        if (defer && ((defer[symidx >> 6] >> (symidx & 63)) & 1))
+            gc_batch_deferred(b, gc_symbol_for(f, symidx));
+        uint32_t id = targets[symidx];
+        if (id == GC_NONE) continue;
+        gc_batch_push(b, id);
     }
-    Elf64_Sym *es = &f->syms[idx];
-    if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) {
-        uint32_t shndx = es->st_shndx;
-        if (shndx == SHN_XINDEX && f->sym_xshndx && idx < f->sym_nxshndx)
-            shndx = f->sym_xshndx[idx];
-        if (shndx == SHN_UNDEF || shndx == SHN_ABS) return;
-        if (shndx >= (uint32_t)f->nisec) return;
-        gc_push_par(b, &f->isecs[shndx]);
-        return;
-    }
-    gs = sym_find(f->strtab + es->st_name);
-    if (!gs) return;
-    if (gs->unresolved_deferred) gc_batch_deferred(b, gs);
-    if (gs->state == 1 && gs->isec) gc_push_par(b, gs->isec);
 }
 
-static void gc_mark_isec_par(GcRelMap *m, InputSection *is, GcBatch *b) {
-    InputFile *f = is->file;
-    if (!m || is->index < 0 || is->index >= f->nisec) return;
-    if (strcmp(is->name, ".eh_frame") == 0) {
-        for (int si = m->head[is->index]; si >= 0; si = m->next[si]) {
-            Elf64_Shdr *rsh = &f->shdrs[si];
-            if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
-            gc_note_deferred(f, (const Elf64_Rela *)(f->data + rsh->sh_offset),
-                             rsh->sh_size / sizeof(Elf64_Rela),
-                             gc_note_deferred_batch, b);
-        }
-        return;
-    }
-    for (int si = m->head[is->index]; si >= 0; si = m->next[si]) {
-        Elf64_Shdr *rsh = &f->shdrs[si];
+static void gc_note_deferred_par(InputSection *is, InputFile *f, GcBatch *b) {
+    if (!f->gc_deferred || is->relsec < 0) return;
+    int nr = is->reloc_sec ? is->reloc_count : 1;
+    size_t nsyms = f->nsyms;
+    const uint64_t *defer = f->gc_deferred;
+    for (int k = 0; k < nr; k++) {
+        uint32_t si = is->reloc_sec ? is->reloc_sec[k] : (uint32_t)is->relsec;
+        if (si >= (uint32_t)f->nisec) continue;
+        const Elf64_Shdr *rsh = &f->shdrs[si];
         if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
         const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
         size_t n = rsh->sh_size / sizeof(Elf64_Rela);
         for (size_t ri = 0; ri < n; ri++) {
             uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
-            if (!symidx || symidx >= f->nsyms) continue;
-            gc_mark_sym_par(f, symidx, b);
+            if (symidx >= nsyms) continue;
+            if ((defer[symidx >> 6] >> (symidx & 63)) & 1)
+                gc_batch_deferred(b, gc_symbol_for(f, symidx));
+        }
+    }
+}
+
+static void gc_mark_isec_par(InputSection *is, GcBatch *b) {
+    if (gc_is_eh_frame(is)) {
+        gc_note_deferred_par(is, is->file, b);
+        return;
+    }
+    InputFile *f = is->file;
+    if (is->index < 0 || is->index >= f->nisec) return;
+    const uint32_t *targets = f->gc_target;
+    if (!targets || is->relsec < 0) return;
+    if (is->reloc_sec) {
+        for (int k = 0; k < is->reloc_count; k++) {
+            uint32_t si = is->reloc_sec[k];
+            if (si >= (uint32_t)f->nisec) continue;
+            gc_mark_relsec(&f->shdrs[si], f, targets, b);
+        }
+    } else {
+        gc_mark_relsec(&f->shdrs[is->relsec], f, targets, b);
+    }
+}
+
+static void gc_mark_isec(InputSection *is, GcState *g) {
+    if (gc_is_eh_frame(is)) {
+        InputFile *f = is->file;
+        if (f->gc_deferred && is->relsec >= 0) {
+            int nr = is->reloc_sec ? is->reloc_count : 1;
+            const uint64_t *defer = f->gc_deferred;
+            size_t nsyms = f->nsyms;
+            for (int k = 0; k < nr; k++) {
+                uint32_t si = is->reloc_sec ? is->reloc_sec[k] : (uint32_t)is->relsec;
+                if (si >= (uint32_t)f->nisec) continue;
+                const Elf64_Shdr *rsh = &f->shdrs[si];
+                if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
+                const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
+                size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+                for (size_t ri = 0; ri < n; ri++) {
+                    uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
+                    if (symidx >= nsyms) continue;
+                    if ((defer[symidx >> 6] >> (symidx & 63)) & 1) {
+                        Symbol *gs = gc_symbol_for(f, symidx);
+                        if (gs) gs->unresolved_live = 1;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    InputFile *f = is->file;
+    if (is->index < 0 || is->index >= f->nisec) return;
+    const uint32_t *targets = f->gc_target;
+    if (!targets || is->relsec < 0) return;
+    int nr = is->reloc_sec ? is->reloc_count : 1;
+    size_t nsyms = f->nsyms;
+    for (int k = 0; k < nr; k++) {
+        uint32_t si = is->reloc_sec ? is->reloc_sec[k] : (uint32_t)is->relsec;
+        if (si >= (uint32_t)f->nisec) continue;
+        const Elf64_Shdr *rsh = &f->shdrs[si];
+        if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
+        const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
+        size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+        for (size_t ri = 0; ri < n; ri++) {
+            if (ri + 24 < n) {
+                uint32_t ps = ELF64_R_SYM(rels[ri + 24].r_info);
+                if (ps < nsyms) __builtin_prefetch((void *)&targets[ps]);
+            }
+            uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
+            if (symidx >= nsyms) continue;
+            const uint64_t *defer = f->gc_deferred;
+            if (defer && ((defer[symidx >> 6] >> (symidx & 63)) & 1)) {
+                Symbol *gs = gc_symbol_for(f, symidx);
+                if (gs) gs->unresolved_live = 1;
+            }
+            uint32_t id = targets[symidx];
+            if (id == GC_NONE) continue;
+            gc_mark_id(g, id);
         }
     }
 }
 
 static void gc_batch_task(void *arg, size_t idx) {
     GcBatch *b = &((GcBatch *)arg)[idx];
-    for (size_t i = 0; i < b->n; i++) {
-        InputSection *is = b->g->all[b->ids[i]];
-        gc_mark_isec_par(gc_relmap_find(b->maps, 0, b->tbl, b->tcap, is->file),
-                         is, b);
-    }
+    for (size_t i = 0; i < b->n; i++)
+        gc_mark_isec_par(b->g->all[b->ids[i]], b);
 }
 
 static void gc_mark_named(Link *l, const char *name, GcState *g) {
@@ -313,8 +331,11 @@ static int gc_section_is_root(InputSection *is) {
     if (is->flags & SHF_GNU_RETAIN) return 1;
     if (is->type == SHT_INIT_ARRAY || is->type == SHT_FINI_ARRAY ||
         is->type == SHT_PREINIT_ARRAY || is->type == SHT_NOTE) return 1;
-    if (strcmp(is->name, ".init") == 0 || strcmp(is->name, ".fini") == 0) return 1;
-    if (strcmp(is->name, ".eh_frame") == 0) return 1;
+    const char *n = is->name;
+    if (n[0] != '.') return 0;
+    if (n[1] == 'e') return strcmp(n, ".eh_frame") == 0;
+    if (n[1] == 'i') return strcmp(n, ".init") == 0;
+    if (n[1] == 'f') return strcmp(n, ".fini") == 0;
     return 0;
 }
 
@@ -337,6 +358,9 @@ void gc_sections(Link *l) {
     }
     g.all = xmalloc((total ? total : 1) * sizeof(InputSection *));
     g.live = xcalloc((total + 63) / 64 + 1, sizeof(uint64_t));
+    g.valid = xcalloc((total + 63) / 64 + 1, sizeof(uint64_t));
+    g.cands = xmalloc((total ? total : 1) * sizeof(uint32_t));
+    g.candcap = total ? total : 1;
     gc_filemap_init(&g, nfiles);
 
     uint32_t id = 0;
@@ -344,14 +368,44 @@ void gc_sections(Link *l) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs || !f->shdrs) continue;
         gc_filemap_put(&g, f, id);
+        f->gc_target = NULL;
+        f->gc_deferred = NULL;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
-            g.all[id++] = is;
-            if (is->discarded || is->outsec < 0) continue;
-            if (gc_section_is_root(is)) gc_push(&g, is);
+            g.all[id] = is;
+            if (!is->discarded && is->outsec >= 0) {
+                g.valid[id >> 6] |= 1ULL << (id & 63);
+                if (is->outsec < OS_COUNT) g.cands[g.ncand++] = id;
+                if (gc_section_is_root(is)) gc_mark_id(&g, id);
+            }
+            id++;
         }
     }
     g.nsec = id;
+
+    {
+        InputFile **files = xmalloc((nfiles ? nfiles : 1) * sizeof(InputFile *));
+        uint32_t *bases = xmalloc((nfiles ? nfiles : 1) * sizeof(uint32_t));
+        size_t nf = 0;
+        uint32_t b = 0;
+        for (size_t oi = 0; oi < l->nordered; oi++) {
+            InputFile *f = l->ordered[oi];
+            if (!f->is_obj || !f->isecs || !f->shdrs) continue;
+            files[nf] = f;
+            bases[nf] = b;
+            nf++;
+            b += (uint32_t)f->nisec;
+        }
+        if (pool_workers() > 1 && nf >= 64) {
+            GcTargetJob job = { &g, files, bases };
+            pool_parallel(gc_build_targets_task, &job, nf);
+        } else {
+            for (size_t fi = 0; fi < nf; fi++)
+                gc_build_targets(&g, files[fi], bases[fi]);
+        }
+        free(files);
+        free(bases);
+    }
 
     const char *entry = l->opt.entry ? l->opt.entry : "_start";
     gc_mark_named(l, entry, &g);
@@ -374,32 +428,6 @@ void gc_sections(Link *l) {
         }
     }
 
-    size_t tcap = 16;
-    while (tcap < l->nordered * 2 + 1) tcap <<= 1;
-    InputFile **tbl = xcalloc(tcap, sizeof(InputFile *));
-    GcRelMap *maps = xcalloc(tcap, sizeof(GcRelMap));
-    for (size_t oi = 0; oi < l->nordered; oi++) {
-        InputFile *f = l->ordered[oi];
-        if (!f->is_obj || !f->isecs || !f->shdrs) continue;
-        if (f->nsyms && !f->gc_seen)
-            f->gc_seen = xcalloc((f->nsyms + 63) / 64, sizeof(uint64_t));
-        int *head = xmalloc((size_t)f->nisec * sizeof(int));
-        int *next = xmalloc((size_t)f->nisec * sizeof(int));
-        for (int i = 0; i < f->nisec; i++) { head[i] = -1; next[i] = -1; }
-        for (int si = 0; si < f->nisec; si++) {
-            Elf64_Shdr *rsh = &f->shdrs[si];
-            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
-            if (rsh->sh_info >= (uint32_t)f->nisec) continue;
-            next[si] = head[rsh->sh_info];
-            head[rsh->sh_info] = si;
-        }
-        size_t h = ((uintptr_t)f >> 4) & (tcap - 1);
-        while (tbl[h]) h = (h + 1) & (tcap - 1);
-        tbl[h] = f;
-        maps[h].f = f;
-        maps[h].head = head;
-        maps[h].next = next;
-    }
     size_t front = 0;
     while (front < g.nwork) {
         size_t end = g.nwork;
@@ -409,45 +437,26 @@ void gc_sections(Link *l) {
             GcBatch *batches = xcalloc(nb, sizeof(GcBatch));
             for (size_t b = 0; b < nb; b++) {
                 batches[b].g = &g;
-                batches[b].maps = maps;
-                batches[b].tbl = tbl;
-                batches[b].tcap = tcap;
                 batches[b].ids = g.work + front + b * GC_BATCH;
                 batches[b].n = MIN((size_t)GC_BATCH, end - front - b * GC_BATCH);
             }
             pool_parallel(gc_batch_task, batches, nb);
             for (size_t b = 0; b < nb; b++) {
                 GcBatch *bb = &batches[b];
-                for (size_t k = 0; k < bb->nout; k++) {
-                    uint32_t wid = bb->out[k];
-                    uint64_t mask = 1ULL << (wid & 63);
-                    if (g.live[wid >> 6] & mask) continue;
-                    g.live[wid >> 6] |= mask;
-                    if (g.nwork == g.workcap) {
-                        g.workcap = g.workcap ? g.workcap * 2 : 64;
-                        g.work = xrealloc(g.work, g.workcap * sizeof(uint32_t));
-                    }
-                    g.work[g.nwork++] = wid;
-                }
+                for (size_t k = 0; k < bb->nout; k++)
+                    gc_work_add(&g, bb->out[k]);
                 for (size_t k = 0; k < bb->ndef; k++)
                     bb->deferred[k]->unresolved_live = 1;
                 free(bb->deferred);
                 free(bb->out);
-                free(bb->seen);
             }
             free(batches);
         } else {
-            for (size_t qi = front; qi < end; qi++) {
-                InputSection *is = g.all[g.work[qi]];
-                gc_mark_isec(gc_relmap_find(maps, l->nordered, tbl, tcap, is->file), is, &g);
-            }
+            for (size_t qi = front; qi < end; qi++)
+                gc_mark_isec(g.all[g.work[qi]], &g);
         }
         front = end;
     }
-    for (size_t i = 0; i < tcap; i++)
-        if (tbl[i]) { free(maps[i].head); free(maps[i].next); }
-    free(tbl);
-    free(maps);
 
     FILE *gc_out = NULL;
     int close_out = 0;
@@ -465,11 +474,10 @@ void gc_sections(Link *l) {
 
     size_t removed = 0;
     uint64_t removed_bytes = 0;
-    for (uint32_t sid = 0; sid < g.nsec; sid++) {
+    for (size_t ci = 0; ci < g.ncand; ci++) {
+        uint32_t sid = g.cands[ci];
+        if ((g.live[sid >> 6] >> (sid & 63)) & 1) continue;
         InputSection *is = g.all[sid];
-        if (is->discarded || is->outsec < 0) continue;
-        if (is->outsec >= OS_COUNT) continue;
-        if (gc_is_live(&g, sid)) continue;
         is->discarded = 1;
         removed++;
         removed_bytes += is->size;
@@ -494,10 +502,15 @@ void gc_sections(Link *l) {
 
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
-        if (f->is_obj) { free(f->gc_seen); f->gc_seen = NULL; }
+        if (f->is_obj) {
+            free(f->gc_target); f->gc_target = NULL;
+            free(f->gc_deferred); f->gc_deferred = NULL;
+        }
     }
     free(g.all);
     free(g.live);
+    free(g.valid);
+    free(g.cands);
     free(g.work);
     free(g.file_slots);
 }
