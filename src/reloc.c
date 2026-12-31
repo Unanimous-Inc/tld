@@ -1550,7 +1550,9 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     size_t *heads = xmalloc((ntasks ? ntasks : 1) * sizeof(size_t));
     for (size_t i = 0; i < ntasks; i++) heads[i] = SIZE_MAX;
     size_t *next = xmalloc((nwork ? nwork : 1) * sizeof(size_t));
-    for (size_t k = 0; k < nwork; k++) {
+    /* prepend in reverse so a region's relocation list runs in work order
+       and the last relocation section targeting a section still wins */
+    for (size_t k = nwork; k-- > 0; ) {
         InputSection *target = work[k].rel->target;
         int sid = target->outsec;
         size_t r0 = sec_first[sid], rc = sec_count[sid];
