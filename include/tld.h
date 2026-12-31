@@ -709,6 +709,7 @@ void comdat_reset(void);
 
 /* symbols.c */
 void sym_init(Link *l);
+void sym_stats_finish(void);
 void sym_reset(void);
 void sym_reserve(Link *l, size_t total_syms, size_t global_entries);
 void sym_assign_batch(InputFile **batch, size_t n);

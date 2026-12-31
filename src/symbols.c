@@ -159,7 +159,11 @@ static void sym_table_alloc(size_t cap) {
     table_ready = 1;
 }
 
+static int sym_stats_printed;
+
 static void sym_stats_report(void) {
+    if (!sym_stats_on || sym_stats_printed) return;
+    sym_stats_printed = 1;
     uint64_t lookups = __atomic_load_n(&st_lookups, __ATOMIC_RELAXED);
     uint64_t probes = __atomic_load_n(&st_probes, __ATOMIC_RELAXED);
     uint64_t creates = __atomic_load_n(&st_creates, __ATOMIC_RELAXED);
@@ -178,6 +182,10 @@ static void sym_stats_report(void) {
             (unsigned long long)hcol);
 }
 
+void sym_stats_finish(void) {
+    sym_stats_report();
+}
+
 static int sym_stats_registered;
 
 void sym_init(Link *l) {
@@ -187,7 +195,7 @@ void sym_init(Link *l) {
     if (!sym_stats_registered) {
         sym_stats_registered = 1;
         sym_stats_on = getenv("TLD_SYM_STATS") != NULL;
-        if (sym_stats_on) atexit(sym_stats_report);
+        if (sym_stats_on) { atexit(sym_stats_finish); }
     }
     sym_gen++;
 }

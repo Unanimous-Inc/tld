@@ -2585,7 +2585,7 @@ int main(int argc, char **argv) {
         prof_mark("close");
         prof_committed();
         pool_shutdown();
-        if (l->opt.quick_exit) { fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
+        if (l->opt.quick_exit) { sym_stats_finish(); fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
         return l->opt.had_errors ? 1 : 0;
     }
     for (size_t i = 0; i < l->nrequire_defined; i++) {
@@ -2664,6 +2664,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "tld: wrote %s (%llu bytes)\n", l->opt.output,
                 (unsigned long long)l->file_size);
     }
-    if (l->opt.quick_exit) { fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
+    if (l->opt.quick_exit) { sym_stats_finish(); fflush(NULL); _exit(l->opt.had_errors ? 1 : 0); }
     return l->opt.had_errors ? 1 : 0;
 }
