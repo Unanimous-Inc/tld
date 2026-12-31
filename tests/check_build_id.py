@@ -3,19 +3,72 @@ import hashlib
 import struct
 import sys
 
-def tree_sha1(data):
+MASK64 = (1 << 64) - 1
+
+def rotl64(x, r):
+    return ((x << r) | (x >> (64 - r))) & MASK64
+
+def mix64(x):
+    x &= MASK64
+    x ^= x >> 30
+    x = (x * 0xbf58476d1ce4e5b9) & MASK64
+    x ^= x >> 27
+    x = (x * 0x94d049bb133111eb) & MASK64
+    x ^= x >> 31
+    return x
+
+def rd64le(b, o):
+    return int.from_bytes(b[o:o + 8], "little")
+
+def fast256(data):
+    a = 0x243f6a8885a308d3
+    b = 0x13198a2e03707344
+    c = 0xa4093822299f31d0
+    d = 0x082efa98ec4e6c89
+    n = len(data)
+    for i in range(n >> 5):
+        q = 32 * i
+        v0, v1 = rd64le(data, q), rd64le(data, q + 8)
+        v2, v3 = rd64le(data, q + 16), rd64le(data, q + 24)
+        a = (rotl64((a + v0 * 0x9e3779b185ebca87) & MASK64, 31) * 0xc2b2ae3d27d4eb4f) & MASK64
+        b = (rotl64((b + v1 * 0xc2b2ae3d27d4eb4f) & MASK64, 31) * 0x165667b19e3779f9) & MASK64
+        c = (rotl64((c + v2 * 0x165667b19e3779f9) & MASK64, 31) * 0x85ebca77c2b2ae63) & MASK64
+        d = (rotl64((d + v3 * 0x85ebca77c2b2ae63) & MASK64, 31) * 0x27d4eb2f165667c5) & MASK64
+    rem = n & 31
+    if rem:
+        tail = bytes(data[n - rem:]) + b"\0" * (32 - rem)
+        v0, v1 = rd64le(tail, 0), rd64le(tail, 8)
+        v2, v3 = rd64le(tail, 16), rd64le(tail, 24)
+        a = (rotl64((a + v0 * 0x9e3779b185ebca87) & MASK64, 31) * 0xc2b2ae3d27d4eb4f) & MASK64
+        b = (rotl64((b + v1 * 0xc2b2ae3d27d4eb4f) & MASK64, 31) * 0x165667b19e3779f9) & MASK64
+        c = (rotl64((c + v2 * 0x165667b19e3779f9) & MASK64, 31) * 0x85ebca77c2b2ae63) & MASK64
+        d = (rotl64((d + v3 * 0x85ebca77c2b2ae63) & MASK64, 31) * 0x27d4eb2f165667c5) & MASK64
+    a ^= (n * 0x9e3779b185ebca87) & MASK64
+    b ^= (n * 0xc2b2ae3d27d4eb4f) & MASK64
+    c ^= (n * 0x165667b19e3779f9) & MASK64
+    d ^= (n * 0x85ebca77c2b2ae63) & MASK64
+    x0 = a ^ rotl64(b, 13) ^ rotl64(c, 29) ^ rotl64(d, 47)
+    x1 = b ^ rotl64(c, 13) ^ rotl64(d, 29) ^ rotl64(a, 47)
+    x2 = c ^ rotl64(d, 13) ^ rotl64(a, 29) ^ rotl64(b, 47)
+    x3 = d ^ rotl64(a, 13) ^ rotl64(b, 29) ^ rotl64(c, 47)
+    return b"".join(mix64(x).to_bytes(8, "little") for x in (x0, x1, x2, x3))
+
+def fast20(data):
+    return fast256(data)[:20]
+
+def fast_tree(data):
     n = len(data)
     chunk = n // 4
     parts = []
     for i in range(4):
         off = chunk * i
         end = off + chunk if i < 3 else n
-        parts.append(hashlib.sha1(data[off:end]).digest())
-    return hashlib.sha1(b"".join(parts)).digest()
+        parts.append(fast20(data[off:end]))
+    return fast20(b"".join(parts))
 
 def main():
     if len(sys.argv) != 3:
-        print("usage: check_build_id.py md5|sha1|sha256|tree-sha1 FILE", file=sys.stderr)
+        print("usage: check_build_id.py md5|sha1|sha256|fast|fast32|fast-tree FILE", file=sys.stderr)
         return 1
     algo, path = sys.argv[1], sys.argv[2]
     data = bytearray(open(path, "rb").read())
@@ -44,8 +97,12 @@ def main():
         desc = bytes(data[desc_off:desc_off + descsz])
         for k in range(desc_off, desc_off + descsz):
             data[k] = 0
-        if algo == "tree-sha1":
-            h = tree_sha1(bytes(data))
+        if algo == "fast":
+            h = fast20(bytes(data))
+        elif algo == "fast32":
+            h = fast256(bytes(data))
+        elif algo == "fast-tree":
+            h = fast_tree(bytes(data))
         else:
             h = getattr(hashlib, algo)(data).digest()
         return 0 if h[:descsz] == desc else 1

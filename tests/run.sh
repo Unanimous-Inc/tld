@@ -589,9 +589,10 @@ check build_id_sha1_digest 0 "$(python3 tests/check_build_id.py sha1 "$OUT/bi_sh
 check build_id_sha256_digest 0 "$(python3 tests/check_build_id.py sha256 "$OUT/bi_sha256"; echo $?)"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_fast" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=fast
 check build_id_fast 0 "$(readelf -n "$OUT/bi_fast" | grep -q 'GNU.*0x00000020.*NT_GNU_BUILD_ID'; echo $?)"
+check build_id_fast_digest 0 "$(python3 tests/check_build_id.py fast32 "$OUT/bi_fast"; echo $?)"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_hex" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=0xdeadbeefdeadbeef
 check build_id_hex 0 "$(readelf -n "$OUT/bi_hex" | grep -q 'Build ID: deadbeefdeadbeef'; echo $?)"
-check build_id_default_small_digest 0 "$(python3 tests/check_build_id.py sha1 "$OUT/bi_default"; echo $?)"
+check build_id_default_small_digest 0 "$(python3 tests/check_build_id.py fast "$OUT/bi_default"; echo $?)"
 cat > "$OUT/bi_big.S" <<'CEOF'
 .section .data
 .globl bi_big_data
@@ -602,7 +603,7 @@ CEOF
 "$TLD" --build-id -o "$OUT/bi_big" "$OUT/start.o" "$OUT/bi_big.o"
 "$TLD" --build-id --threads 1 -o "$OUT/bi_big_t1" "$OUT/start.o" "$OUT/bi_big.o"
 "$TLD" --build-id --threads 4 -o "$OUT/bi_big_t4" "$OUT/start.o" "$OUT/bi_big.o"
-check build_id_big_digest 0 "$(python3 tests/check_build_id.py tree-sha1 "$OUT/bi_big"; echo $?)"
+check build_id_big_digest 0 "$(python3 tests/check_build_id.py fast-tree "$OUT/bi_big"; echo $?)"
 if cmp -s "$OUT/bi_big" "$OUT/bi_big_t1"; then check build_id_big_threads1 0 0; else check build_id_big_threads1 0 1; fi
 if cmp -s "$OUT/bi_big" "$OUT/bi_big_t4"; then check build_id_big_threads4 0 0; else check build_id_big_threads4 0 1; fi
 "$TLD" --build-id=sha1 -o "$OUT/bi_big_sha1" "$OUT/start.o" "$OUT/bi_big.o"
