@@ -144,7 +144,7 @@ the linker cannot avoid.
 
 | phase | ms |
 |---|---:|
-| map (open + read all inputs into huge pages) | 0.89 |
+| map (open + mmap all inputs) | 0.89 |
 | parse (parallel) | 0.08 |
 | register symbols (parallel) | 1.18 |
 | resolve imports | 0.30 |
