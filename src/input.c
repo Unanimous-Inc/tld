@@ -17,19 +17,19 @@ static int read_file(const char *path, uint8_t **data, size_t *size) {
     return 0;
 }
 
-int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
-    if (!(flags & SHF_ALLOC)) return -1;
-    if (flags & SHF_EXCLUDE) return -1;
-    if (flags & SHF_TLS) {
-        if (type == SHT_NOBITS || strncmp(name, ".tbss", 5) == 0) return OS_TBSS;
-        return OS_TDATA;
-    }
-    if ((flags & SHF_EXECINSTR) && (flags & SHF_WRITE)) return OS_RWX;
-    if (type == SHT_NOBITS) return OS_BSS;
-    if (type == SHT_INIT_ARRAY) return OS_INIT_ARRAY;
-    if (type == SHT_FINI_ARRAY) return OS_FINI_ARRAY;
-    if (type == SHT_PREINIT_ARRAY) return OS_PREINIT_ARRAY;
+#define SECNAME_CACHE_SIZE 1024
+#define SECNAME_CACHE_MAX 32
 
+typedef struct {
+    uint32_t hash;
+    int16_t outsec; /* -2 = no name match, -1 = explicitly excluded */
+    uint8_t used;
+    char name[SECNAME_CACHE_MAX];
+} SecNameEntry;
+
+static _Thread_local SecNameEntry secname_cache[SECNAME_CACHE_SIZE];
+
+static int outsec_for_name_raw(const char *name) {
     if (name[0] == '.') {
         switch (name[1]) {
         case 't':
@@ -91,10 +91,97 @@ int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
             break;
         }
     }
+    return -2;
+}
+
+static uint32_t secname_hash(const char *s) {
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= *p;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/* The common output-section prefixes (`.text*`, `.rodata*`, `.data*`,
+   `.bss*`, `.eh_frame*`) classify directly on the name from the shstrtab
+   view. Names that miss those always-frequent cases repeat across the
+   objects in a link, so memoize their classification per thread. */
+static int classify_secname(const char *name) {
+    if (name[0] == '.') {
+        switch (name[1]) {
+        case 't':
+            if (strncmp(name, ".text", 5) == 0 && (name[5] == 0 || name[5] == '.'))
+                return OS_TEXT;
+            break;
+        case 'r':
+            if (strncmp(name, ".rodata", 7) == 0 && (name[7] == 0 || name[7] == '.'))
+                return OS_RODATA;
+            break;
+        case 'd':
+            if (strncmp(name, ".data.rel.ro", 12) == 0) return OS_DATA_REL_RO;
+            if (strncmp(name, ".data", 5) == 0 && (name[5] == 0 || name[5] == '.'))
+                return OS_DATA;
+            break;
+        case 'b':
+            if (strncmp(name, ".bss", 4) == 0 && (name[4] == 0 || name[4] == '.'))
+                return OS_BSS;
+            break;
+        case 'e':
+            if (strncmp(name, ".eh_frame", 9) == 0) {
+                if (strcmp(name, ".eh_frame_hdr") == 0) return -1;
+                if (strcmp(name, ".eh_frame") == 0) return OS_EH_FRAME;
+                return -1;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    size_t len = strnlen(name, SECNAME_CACHE_MAX);
+    if (len >= SECNAME_CACHE_MAX) return outsec_for_name_raw(name);
+    uint32_t hash = secname_hash(name);
+    unsigned mask = SECNAME_CACHE_SIZE - 1;
+    unsigned idx = hash & mask;
+    for (unsigned probe = 0; probe < 8; probe++, idx = (idx + 1) & mask) {
+        SecNameEntry *e = &secname_cache[idx];
+        if (!e->used) {
+            int r = outsec_for_name_raw(name);
+            e->hash = hash;
+            e->outsec = (int16_t)r;
+            memcpy(e->name, name, len + 1);
+            e->used = 1;
+            return r;
+        }
+        if (e->hash == hash && memcmp(e->name, name, len + 1) == 0)
+            return e->outsec;
+    }
+    return outsec_for_name_raw(name);
+}
+
+int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
+    if (!(flags & SHF_ALLOC)) return -1;
+    if (flags & SHF_EXCLUDE) return -1;
+    if (flags & SHF_TLS) {
+        if (type == SHT_NOBITS || strncmp(name, ".tbss", 5) == 0) return OS_TBSS;
+        return OS_TDATA;
+    }
+    if ((flags & SHF_EXECINSTR) && (flags & SHF_WRITE)) return OS_RWX;
+    if (type == SHT_NOBITS) return OS_BSS;
+    if (type == SHT_INIT_ARRAY) return OS_INIT_ARRAY;
+    if (type == SHT_FINI_ARRAY) return OS_FINI_ARRAY;
+    if (type == SHT_PREINIT_ARRAY) return OS_PREINIT_ARRAY;
+
+    int r = classify_secname(name);
+    if (r != -2) return r;
 
     if (flags & SHF_EXECINSTR) return OS_TEXT;
     if (flags & SHF_WRITE) return OS_DATA;
     return OS_RODATA;
+}
+
+static int input_is_debug_section(const char *name) {
+    return strncmp(name, ".debug", 6) == 0 || strncmp(name, ".zdebug", 7) == 0;
 }
 
 static void be_swap(uint8_t *p, size_t n) {
@@ -312,12 +399,13 @@ int parse_elf_file(InputFile *f) {
     if (f->is_obj) {
         f->isecs = thread_alloc((size_t)f->nisec * sizeof(InputSection));
         int xshndx_i = -1;
+        const char *shstr = f->shstr;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             Elf64_Shdr *sh = &f->shdrs[i];
             is->file = f;
             is->index = i;
-            is->name = sh->sh_name && f->shstr ? f->shstr + sh->sh_name : "";
+            is->name = sh->sh_name && shstr ? shstr + sh->sh_name : "";
             is->flags = sh->sh_flags;
             is->type = sh->sh_type;
             is->size = sh->sh_size;
@@ -375,8 +463,7 @@ int parse_elf_file(InputFile *f) {
                 sh->sh_type != SHT_REL && sh->sh_type != SHT_GROUP) {
                 if (sh->sh_flags & SHF_ALLOC) {
                     is->outsec = outsec_for_input(is->name, is->flags, is->type);
-                } else if (strncmp(is->name, ".debug", 6) == 0 ||
-                           strncmp(is->name, ".zdebug", 7) == 0 ||
+                } else if (input_is_debug_section(is->name) ||
                            (sh->sh_flags & SHF_COMPRESSED)) {
                     is->outsec = -2;
                 }
