@@ -576,6 +576,28 @@ const char *sym_dyn_name(const Symbol *s) {
     return s->ver_base ? s->ver_base : s->name;
 }
 
+static int dso_has_verdef_name(InputFile *dso, const char *want, uint32_t *hash) {
+    if (!dso->verdef || !dso->dynstr) return 0;
+    const uint8_t *base = dso->verdef;
+    size_t off = 0;
+    while (off + sizeof(Elf64_Verdef) <= dso->verdef_size) {
+        const Elf64_Verdef *vd = (const Elf64_Verdef *)(base + off);
+        if ((vd->vd_ndx & 0x7fff) >= 2 && vd->vd_cnt) {
+            size_t aoff = off + vd->vd_aux;
+            if (aoff + sizeof(Elf64_Verdaux) <= dso->verdef_size) {
+                const Elf64_Verdaux *aux = (const Elf64_Verdaux *)(base + aoff);
+                if (strcmp(dso->dynstr + aux->vda_name, want) == 0) {
+                    if (hash) *hash = vd->vd_hash;
+                    return 1;
+                }
+            }
+        }
+        if (!vd->vd_next) break;
+        off += vd->vd_next;
+    }
+    return 0;
+}
+
 void version_prepare(Link *l, Buf *str) {
     OutSection *os = l->os;
     if (l->verdef_count) {
@@ -701,6 +723,53 @@ void version_prepare(Link *l, Buf *str) {
             nvers++;
         }
         s->dso_ver_idx = vers[vi].index;
+    }
+    if (l->opt.pack_dyn_relocs) {
+        static const char relr_ver[] = "GLIBC_ABI_DT_RELR";
+        for (size_t di = 0; di < l->ndsos; di++) {
+            InputFile *d = l->dsos[di];
+            uint32_t vh = 0;
+            if (!dso_has_verdef_name(d, relr_ver, &vh)) continue;
+            size_t ni = 0;
+            for (; ni < ndsos; ni++)
+                if (dsos[ni].dso == d) break;
+            if (ni == ndsos) {
+                if (ndsos == cdsos) {
+                    cdsos = cdsos ? cdsos * 2 : 8;
+                    dsos = xrealloc(dsos, cdsos * sizeof(*dsos));
+                }
+                const char *fn = d->soname && *d->soname ? d->soname : d->path;
+                if (!d->soname || !*d->soname) {
+                    const char *sl = strrchr(fn, '/');
+                    if (sl) fn = sl + 1;
+                }
+                dsos[ndsos].dso = d;
+                dsos[ndsos].n = 0;
+                dsos[ndsos].fname_off = (uint32_t)str->len;
+                buf_append_str(str, fn);
+                buf_append_u8(str, 0);
+                ndsos++;
+            }
+            size_t vi = 0;
+            for (; vi < nvers; vi++)
+                if (vers[vi].dso == d && strcmp(vers[vi].name, relr_ver) == 0) break;
+            if (vi == nvers) {
+                if (nvers == cvers) {
+                    cvers = cvers ? cvers * 2 : 16;
+                    vers = xrealloc(vers, cvers * sizeof(*vers));
+                }
+                vers[nvers].dso = d;
+                vers[nvers].name = relr_ver;
+                vers[nvers].hash = vh;
+                vers[nvers].name_off = (uint32_t)str->len;
+                buf_append_str(str, relr_ver);
+                buf_append_u8(str, 0);
+                vers[nvers].index = (uint16_t)next_idx++;
+                dsos[ni < ndsos ? ni : ndsos - 1].n++;
+                nvers++;
+            }
+            break;
+        }
     }
     if (nvers) {
         Buf vn = {0};
