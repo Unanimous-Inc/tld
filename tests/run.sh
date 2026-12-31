@@ -686,12 +686,15 @@ int v_foo_1(void) { return 1; }
 int x_mid_b(void) { return 2; }
 int b_mid_x(void) { return 3; }
 int zfoo(void) { return 4; }
+int f1x(void) { return 5; }
+int f12x(void) { return 6; }
 CEOF
 cat > "$OUT/vglob2.map" <<'CEOF'
 VG_2 {
   global:
     *foo*;
     *mid*b;
+    f?x;
   local:
     *;
 };
@@ -701,7 +704,8 @@ CEOF
     -o "$OUT/libvglob2.so" "$OUT/vglob2.o"
 readelf --dyn-syms -W "$OUT/libvglob2.so" > "$OUT/check.out"
 grep -q 'v_foo_1@@VG_2' "$OUT/check.out" && grep -q 'zfoo@@VG_2' "$OUT/check.out" \
-    && grep -q 'x_mid_b@@VG_2' "$OUT/check.out" && ! grep -q 'b_mid_x' "$OUT/check.out"
+    && grep -q 'x_mid_b@@VG_2' "$OUT/check.out" && ! grep -q 'b_mid_x' "$OUT/check.out" \
+    && grep -q 'f1x@@VG_2' "$OUT/check.out" && ! grep -q 'f12x' "$OUT/check.out"
 check version_glob_segment_match 0 $?
 cat > "$OUT/bad_ver.map" <<'CEOF'
 V1 { global: no_such_version_symbol; local: *; };

@@ -412,7 +412,10 @@ static int wild_split_segments(const char *pat, const char **segs, uint32_t *len
         if (*p == '?' || *p == '[' || *p == ']' || *p == '\\') return -1;
         if (*p == '*') { p++; continue; }
         const char *q = p;
-        while (*q && *q != '*') q++;
+        while (*q && *q != '*') {
+            if (*q == '?' || *q == '[' || *q == ']' || *q == '\\') return -1;
+            q++;
+        }
         if (n >= max) return -1;
         segs[n] = p;
         lens[n] = (uint32_t)(q - p);
