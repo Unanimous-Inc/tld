@@ -699,16 +699,10 @@ void reloc_prescan(Link *l) {
     }
 }
 
-static void write_at(Link *l, uint64_t vaddr, const void *p, size_t n) {
-    uint64_t off = vaddr - l->base_addr;
-    if (off + n > l->outbuf_size) die("internal: write past output");
-    memcpy(l->outbuf + off, p, n);
-}
-
-static void write_u64(Link *l, uint64_t vaddr, uint64_t v) { write_at(l, vaddr, &v, 8); }
-static void write_u32(Link *l, uint64_t vaddr, uint32_t v) { write_at(l, vaddr, &v, 4); }
-static void write_u16(Link *l, uint64_t vaddr, uint16_t v) { write_at(l, vaddr, &v, 2); }
-static void write_u8(Link *l, uint64_t vaddr, uint8_t v) { write_at(l, vaddr, &v, 1); }
+static inline void write_u64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+static inline void write_u32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static inline void write_u16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
+static inline void write_u8(uint8_t *p, uint8_t v) { *p = v; }
 
 typedef struct {
     Link *l;
@@ -759,6 +753,11 @@ static void reloc_apply_task(void *arg, size_t idx) {
     const Elf64_Rela *rels = t->rels;
     size_t n = t->n;
     uint64_t got_base = l->os[OS_GOT].vaddr;
+    uint64_t out_vaddr = tos->vaddr + target->out_off;
+    if (out_vaddr < l->base_addr ||
+        out_vaddr - l->base_addr + target->size > l->outbuf_size)
+        die("internal: relocation target outside output");
+    uint8_t *out_base = l->outbuf + (out_vaddr - l->base_addr);
     for (size_t ri = 0; ri < n; ri++) {
         if (ri + 1 < n) __builtin_prefetch(&rels[ri + 1], 0, 1);
         const Elf64_Rela *r = &rels[ri];
@@ -768,7 +767,8 @@ static void reloc_apply_task(void *arg, size_t idx) {
         SymRef sr;
         get_symref(f, symidx, &sr);
 
-        uint64_t P = tos->vaddr + target->out_off + r->r_offset;
+        uint64_t P = out_vaddr + r->r_offset;
+        uint8_t *wp = out_base + r->r_offset;
         int64_t A = r->r_addend;
 
         if ((type == R_X86_64_PLT32 || type == R_X86_64_PC32) &&
@@ -825,7 +825,7 @@ static void reloc_apply_task(void *arg, size_t idx) {
         switch (type) {
         case R_X86_64_64:
             val64 = S + (uint64_t)A;
-            write_u64(l, P, val64);
+            write_u64(wp, val64);
             break;
         case R_X86_64_PC32:
         case R_X86_64_PLT32: {
@@ -835,34 +835,34 @@ static void reloc_apply_task(void *arg, size_t idx) {
                     f->path, type == R_X86_64_PLT32 ? "PLT32" : "PC32",
                     target->name, (long long)sval);
             int32_t v32 = (int32_t)sval;
-            write_u32(l, P, (uint32_t)v32);
+            write_u32(wp, (uint32_t)v32);
             break;
         }
         case R_X86_64_32:
             val64 = S + (uint64_t)A;
             if (val64 > UINT32_MAX) die("%s: R_X86_64_32 overflow", f->path);
-            write_u32(l, P, (uint32_t)val64);
+            write_u32(wp, (uint32_t)val64);
             break;
         case R_X86_64_32S:
             sval = (int64_t)(S + (uint64_t)A);
             if (sval < INT32_MIN || sval > INT32_MAX)
                 die("%s: R_X86_64_32S overflow", f->path);
-            write_u32(l, P, (uint32_t)(int32_t)sval);
+            write_u32(wp, (uint32_t)(int32_t)sval);
             break;
         case R_X86_64_16:
-            write_u16(l, P, (uint16_t)(S + A));
+            write_u16(wp, (uint16_t)(S + A));
             break;
         case R_X86_64_PC16:
-            write_u16(l, P, (uint16_t)(S + A - P));
+            write_u16(wp, (uint16_t)(S + A - P));
             break;
         case R_X86_64_8:
-            write_u8(l, P, (uint8_t)(S + A));
+            write_u8(wp, (uint8_t)(S + A));
             break;
         case R_X86_64_PC8:
-            write_u8(l, P, (uint8_t)(S + A - P));
+            write_u8(wp, (uint8_t)(S + A - P));
             break;
         case R_X86_64_PC64:
-            write_u64(l, P, S + (uint64_t)A - P);
+            write_u64(wp, S + (uint64_t)A - P);
             break;
         case R_X86_64_GOTPCREL:
         case R_X86_64_GOTPCRELX:
@@ -872,45 +872,45 @@ static void reloc_apply_task(void *arg, size_t idx) {
                 sval = (int64_t)(S + (uint64_t)A - P);
                 if (sval < INT32_MIN || sval > INT32_MAX)
                     die("%s: relaxed LEA out of range", f->path);
-                write_u8(l, P - 2, 0x8d);
-                write_u32(l, P, (uint32_t)(int32_t)sval);
+                write_u8(wp - 2, 0x8d);
+                write_u32(wp, (uint32_t)(int32_t)sval);
                 break;
             }
             if (rk == 2) {
                 sval = (int64_t)(S + (uint64_t)A - P) + 1;
                 if (sval < INT32_MIN || sval > INT32_MAX)
                     die("%s: relaxed CALL out of range", f->path);
-                write_u8(l, P - 2, 0xe8);
-                write_u32(l, P - 1, (uint32_t)(int32_t)sval);
-                write_u8(l, P + 3, 0x90);
+                write_u8(wp - 2, 0xe8);
+                write_u32(wp - 1, (uint32_t)(int32_t)sval);
+                write_u8(wp + 3, 0x90);
                 break;
             }
             sval = (int64_t)(G + (uint64_t)A - P);
             if (sval < INT32_MIN || sval > INT32_MAX)
                 die("%s: GOTPCREL out of range", f->path);
-            write_u32(l, P, (uint32_t)(int32_t)sval);
+            write_u32(wp, (uint32_t)(int32_t)sval);
             break;
         }
         case R_X86_64_GOT32:
-            write_u32(l, P, (uint32_t)((G - got_base) + (uint64_t)A));
+            write_u32(wp, (uint32_t)((G - got_base) + (uint64_t)A));
             break;
         case R_X86_64_GOT64:
-            write_u64(l, P, (G - got_base) + (uint64_t)A);
+            write_u64(wp, (G - got_base) + (uint64_t)A);
             break;
         case R_X86_64_GOTPC32:
-            write_u32(l, P, (uint32_t)((int64_t)(got_base + (uint64_t)A - P)));
+            write_u32(wp, (uint32_t)((int64_t)(got_base + (uint64_t)A - P)));
             break;
         case R_X86_64_GOTPC64:
-            write_u64(l, P, got_base + (uint64_t)A - P);
+            write_u64(wp, got_base + (uint64_t)A - P);
             break;
         case R_X86_64_GOTOFF64:
-            write_u64(l, P, S + (uint64_t)A - got_base);
+            write_u64(wp, S + (uint64_t)A - got_base);
             break;
         case R_X86_64_SIZE32:
-            write_u32(l, P, (uint32_t)((sr.gs ? sr.gs->sym_size : 0) + A));
+            write_u32(wp, (uint32_t)((sr.gs ? sr.gs->sym_size : 0) + A));
             break;
         case R_X86_64_SIZE64:
-            write_u64(l, P, (sr.gs ? sr.gs->sym_size : 0) + (uint64_t)A);
+            write_u64(wp, (sr.gs ? sr.gs->sym_size : 0) + (uint64_t)A);
             break;
         case 250: /* GNU_VTINHERIT */
         case 251: /* GNU_VTENTRY */
