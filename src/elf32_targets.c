@@ -2098,17 +2098,26 @@ static uint8_t *read_whole(const char *path, size_t *size) {
     struct stat st;
     if (fstat(fd, &st) < 0) die("cannot stat %s", path);
     size_t sz = (size_t)st.st_size;
-    uint8_t *p = xmalloc(sz ? sz : 1);
-    size_t off = 0;
-    while (off < sz) {
-        ssize_t r = read(fd, p + off, sz - off);
-        if (r < 0) { if (errno == EINTR) continue; die("cannot read %s", path); }
+    if (S_ISREG(st.st_mode) && sz > 0) {
+        uint8_t *p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+        if (p != MAP_FAILED) {
+            madvise(p, sz, MADV_WILLNEED);
+            close(fd);
+            *size = sz;
+            return p;
+        }
+    }
+    uint8_t *buf = xmalloc(sz ? sz : 1);
+    size_t done = 0;
+    while (done < sz) {
+        ssize_t r = read(fd, buf + done, sz - done);
+        if (r < 0) { if (errno == EINTR) continue; close(fd); die("cannot read %s", path); }
         if (r == 0) break;
-        off += (size_t)r;
+        done += (size_t)r;
     }
     close(fd);
-    *size = off;
-    return p;
+    *size = done;
+    return buf;
 }
 
 int elf32_target_main(int argc, char **argv) {

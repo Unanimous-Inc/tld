@@ -659,6 +659,7 @@ InputFile *input_map_file(const char *path);
 InputFile *input_load_member(const uint8_t *data, size_t size, const char *name);
 uint32_t input_sym_shndx(const InputFile *f, const Elf64_Sym *es);
 Archive *archive_load(const char *path);
+Archive *archive_load_data(const char *path, uint8_t *data, size_t size);
 void input_add_ordered(InputFile *f);
 void archive_probe(Archive *ar);
 void archive_pull(Archive *ar, Link *l);

@@ -821,7 +821,10 @@ static void be_swap_rela(uint8_t *p) {
 }
 
 void elf64_be_normalize(InputFile *f) {
-    uint8_t *d = f->data;
+    uint8_t *copy = xmalloc(f->size ? f->size : 1);
+    memcpy(copy, f->data, f->size);
+    f->data = copy;
+    uint8_t *d = copy;
     be_swap_ehdr(d);
     Elf64_Ehdr *eh = (Elf64_Ehdr *)d;
     if (eh->e_shoff == 0 || eh->e_shnum == 0) return;
