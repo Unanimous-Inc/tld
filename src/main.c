@@ -674,7 +674,7 @@ static int object_needed_shadow(InputFile *mf, ShadowTable *sh) {
             if (e->strong) return 1;
             continue;
         }
-        Symbol *s = sym_find(name);
+        Symbol *s = sym_find_hashed(name, len, h);
         if (!s) continue;
         if (s->state == 0) {
             if (s->binding == STB_WEAK) continue;
@@ -722,7 +722,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
                 if (e->state == 0 && bind == STB_GLOBAL) e->strong = 1;
                 continue;
             }
-            Symbol *s = sym_find(name);
+            Symbol *s = sym_find_hashed(name, len, h);
             if (s && s->state != 0) continue;
             e = shadow_put(sh, name, (uint32_t)len, h);
             e->state = 0;
@@ -743,7 +743,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
             e->state = common ? 3 : 1;
             continue;
         }
-        Symbol *s = sym_find(name);
+        Symbol *s = sym_find_hashed(name, len, h);
         int gstate = s ? s->state : 0;
         if (gstate == 1) continue;
         e = shadow_put(sh, name, (uint32_t)len, h);
