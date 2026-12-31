@@ -24,19 +24,35 @@ typedef struct {
     uint32_t hash;
     Symbol *sym;
     int is_default;
+    uint64_t rank;
 } VDef;
+typedef struct {
+    Symbol *sym;
+    InputFile *a;
+    InputFile *b;
+} DupDef;
+static DupDef *dups;
+static size_t ndups, capdups;
+static pthread_mutex_t dup_mu = PTHREAD_MUTEX_INITIALIZER;
+
 static VDef *vdefs;
 static size_t nvdefs, capvdefs;
 static pthread_mutex_t vdef_mu = PTHREAD_MUTEX_INITIALIZER;
 
-static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is_default) {
+static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s,
+                     int is_default, uint64_t rank) {
     pthread_mutex_lock(&vdef_mu);
     for (size_t i = 0; i < nvdefs; i++) {
         if (vdefs[i].len == len && vdefs[i].hash == h &&
             memcmp(vdefs[i].name, name, len) == 0) {
-            if (is_default && !vdefs[i].is_default) {
+            /* a default version beats a non-default one; equal priority
+               keeps the earliest input occurrence, not the first lock */
+            int take = is_default != vdefs[i].is_default ? is_default
+                                                          : rank < vdefs[i].rank;
+            if (take) {
                 vdefs[i].sym = s;
-                vdefs[i].is_default = 1;
+                vdefs[i].is_default = is_default;
+                vdefs[i].rank = rank;
             }
             pthread_mutex_unlock(&vdef_mu);
             return;
@@ -47,7 +63,7 @@ static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is
         vdefs = xrealloc(vdefs, capvdefs * sizeof(VDef));
     }
     vdefs[nvdefs++] = (VDef){ .name = name, .len = len, .hash = h,
-                              .sym = s, .is_default = is_default };
+                              .sym = s, .is_default = is_default, .rank = rank };
     pthread_mutex_unlock(&vdef_mu);
 }
 
@@ -159,7 +175,18 @@ void sym_reset(void) {
     if (sym_slots) memset(sym_slots, 0, sym_cap * sizeof(SymSlot));
     nsyms_total = 0;
     sym_list_built = 0;
+    ndups = 0;
     table_ready = sym_slots != NULL;
+}
+
+void sym_reserve_batch(InputFile **objs, size_t n) {
+    size_t total = 1024;
+    for (size_t i = 0; i < n; i++) total += objs[i]->nglobal_entries;
+    size_t need = (size_t)nsyms_total + total + 1024;
+    size_t want = table_ready ? sym_cap : 2048;
+    while (need * 10 >= want * 7) want <<= 1;
+    if (!table_ready) sym_table_alloc(want);
+    else if (want > sym_cap) sym_rehash_to(want);
 }
 
 void sym_reserve(Link *l, size_t total, size_t global_entries) {
@@ -255,6 +282,44 @@ void sym_ensure_dynsym(Link *l, Symbol *s) {
     l->dynsyms[l->ndynsyms++] = s;
 }
 
+static int file_rank_lt(const InputFile *a, const InputFile *b) {
+    return a->sym_rank < b->sym_rank;
+}
+
+/* Keep the two earliest input files among duplicate definitions of one
+   symbol; the diagnostic is deferred to sym_finalize so it does not depend
+   on which worker registered which object first. */
+static void dup_record(Symbol *s, InputFile *fa, InputFile *fb) {
+    if (!fa || !fb) return;
+    pthread_mutex_lock(&dup_mu);
+    DupDef *d = NULL;
+    for (size_t i = 0; i < ndups; i++)
+        if (dups[i].sym == s) { d = &dups[i]; break; }
+    if (!d) {
+        if (ndups == capdups) {
+            capdups = capdups ? capdups * 2 : 16;
+            dups = xrealloc(dups, capdups * sizeof(DupDef));
+        }
+        d = &dups[ndups++];
+        d->sym = s;
+        d->a = d->b = NULL;
+    }
+    InputFile *cand[4] = { d->a, d->b, fa, fb };
+    d->a = d->b = NULL;
+    for (size_t i = 0; i < 4; i++) {
+        InputFile *c = cand[i];
+        if (!c) continue;
+        if (c == d->a || c == d->b) continue;
+        if (!d->a || file_rank_lt(c, d->a)) {
+            d->b = d->a;
+            d->a = c;
+        } else if (!d->b || file_rank_lt(c, d->b)) {
+            d->b = c;
+        }
+    }
+    pthread_mutex_unlock(&dup_mu);
+}
+
 static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
                         uint64_t value, uint8_t type, uint8_t binding, uint64_t sz) {
     if (s->state == 1) {
@@ -268,16 +333,9 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
             /* the earliest input object wins, whatever order the workers
                registered the objects in */
             if (!(f && s->file && f->sym_rank < s->file->sym_rank)) return;
-        } else if (!L->opt.allow_multiple_defs) {
-            InputFile *first = s->file, *again = f;
-            if (f && s->file && f->sym_rank < s->file->sym_rank) {
-                first = f;
-                again = s->file;
-            }
-            die("multiple definition of '%s' (first in %s, again in %s)",
-                s->name, first ? first->path : "?", again ? again->path : "?");
         } else {
-            return;
+            if (!L->opt.allow_multiple_defs) dup_record(s, s->file, f);
+            if (!(f && s->file && f->sym_rank < s->file->sym_rank)) return;
         }
     }
     s->state = 1;
@@ -318,15 +376,17 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
     Symbol *s = sym_find_raw(name, nlen, h, 1);
     uint8_t bind = ELF64_ST_BIND(es->st_info);
     uint8_t type = ELF64_ST_TYPE(es->st_info);
+    uint64_t key = ((uint64_t)f->sym_rank << 32) | (uint32_t)i;
     f->symmap[i] = s;
-    sym_note_rank(s, ((uint64_t)f->sym_rank << 32) | (uint32_t)i);
+    sym_note_rank(s, key);
 
     uint32_t shndx = input_sym_shndx(f, es);
     if (shndx != SHN_UNDEF && nlen > 0) {
         const char *at = memchr(name, '@', nlen);
         if (at) {
             size_t blen = (size_t)(at - name);
-            vdef_add(name, blen, hash_bytes(name, blen), s, at + 1 < name + nlen && at[1] == '@');
+            vdef_add(name, blen, hash_bytes(name, blen), s,
+                     at + 1 < name + nlen && at[1] == '@', key);
         }
     }
     if (shndx == SHN_UNDEF) {
@@ -388,16 +448,18 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
     sym_unlock(s);
 }
 
-void sym_register_object(InputFile *f) {
+static void sym_register_object_inner(InputFile *f, int allow_grow) {
     if (!f->syms) return;
-    size_t need = (size_t)nsyms_total + tls_new_syms + f->nglobal_entries + 64;
-    size_t want_cap = table_ready ? sym_cap : 2048;
-    while (need * 10 >= want_cap * 7) want_cap <<= 1;
-    if (!table_ready || want_cap > sym_cap) {
-        pthread_mutex_lock(&sym_grow_mu);
-        if (!table_ready) sym_table_alloc(want_cap);
-        else if (want_cap > sym_cap) sym_rehash_to(want_cap);
-        pthread_mutex_unlock(&sym_grow_mu);
+    if (allow_grow) {
+        size_t need = (size_t)nsyms_total + tls_new_syms + f->nglobal_entries + 64;
+        size_t want_cap = table_ready ? sym_cap : 2048;
+        while (need * 10 >= want_cap * 7) want_cap <<= 1;
+        if (!table_ready || want_cap > sym_cap) {
+            pthread_mutex_lock(&sym_grow_mu);
+            if (!table_ready) sym_table_alloc(want_cap);
+            else if (want_cap > sym_cap) sym_rehash_to(want_cap);
+            pthread_mutex_unlock(&sym_grow_mu);
+        }
     }
     typedef struct { uint32_t idx, len, hash; const char *name; } PreSym;
     PreSym pre[128];
@@ -434,6 +496,16 @@ void sym_register_object(InputFile *f) {
         i = end;
     }
     tls_flush_new_syms();
+}
+
+void sym_register_object(InputFile *f) {
+    sym_register_object_inner(f, 1);
+}
+
+/* Parallel registration: sym_reserve_batch() already grew the table while
+   no worker was probing, so the table is never rehashed under other threads. */
+void sym_register_object_pooled(InputFile *f) {
+    sym_register_object_inner(f, 0);
 }
 
 /* archive probing: does this member define a symbol we still need? */
@@ -732,6 +804,24 @@ static void sym_sort_canon(Symbol **all, size_t n) {
 }
 
 void sym_finalize(Link *l) {
+    if (ndups) {
+        DupDef *best = NULL;
+        for (size_t i = 0; i < ndups; i++) {
+            DupDef *d = &dups[i];
+            if (!d->a) continue;
+            if (!best || file_rank_lt(d->a, best->a) ||
+                (d->a->sym_rank == best->a->sym_rank &&
+                 (d->b && (!best->b || file_rank_lt(d->b, best->b) ||
+                           (d->b->sym_rank == best->b->sym_rank &&
+                            strcmp(d->sym->name, best->sym->name) < 0))))) {
+                best = d;
+            }
+        }
+        if (best)
+            die("multiple definition of '%s' (first in %s, again in %s)",
+                best->sym->name, best->a ? best->a->path : "?",
+                best->b ? best->b->path : "?");
+    }
     if (!sym_list_built) {
         sym_list_built = 1;
         Symbol **all = xmalloc((nsyms_total + 1) * sizeof(Symbol *));

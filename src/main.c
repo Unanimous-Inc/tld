@@ -722,7 +722,7 @@ int link_write(Link *l) {
 }
 
 static void register_sym_task(void *arg, size_t idx) {
-    sym_register_object(((InputFile **)arg)[idx]);
+    sym_register_object_pooled(((InputFile **)arg)[idx]);
 }
 
 static void expand_response_files(int argc, char **argv, int *out_argc, char ***out_argv) {
@@ -2214,6 +2214,7 @@ int main(int argc, char **argv) {
             batch[nbatch++] = p->f;
         } else {
             if (nbatch) {
+                sym_reserve_batch(batch, nbatch);
                 pool_parallel(register_sym_task, batch, nbatch);
                 nbatch = 0;
             }
@@ -2223,6 +2224,7 @@ int main(int argc, char **argv) {
         }
     }
     if (nbatch) {
+        sym_reserve_batch(batch, nbatch);
         pool_parallel(register_sym_task, batch, nbatch);
         nbatch = 0;
     }

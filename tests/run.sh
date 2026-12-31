@@ -2695,12 +2695,17 @@ CEOF
 cat > "$OUT/reg/def_b.c" <<'CEOF'
 int reg_conflict(void) { return 2; }
 CEOF
+cat > "$OUT/reg/def_c.c" <<'CEOF'
+int reg_conflict(void) { return 3; }
+CEOF
 "$GCC" -c -fPIE "$OUT/reg/def_a.c" -o "$OUT/reg/def_a.o"
 "$GCC" -c -fPIE "$OUT/reg/def_b.c" -o "$OUT/reg/def_b.o"
+"$GCC" -c -fPIE "$OUT/reg/def_c.c" -o "$OUT/reg/def_c.o"
 reg_msg_bad=0
 for i in 1 2 3 4 5 6; do
     if err=$("$TLD" -pie --dynamic-linker "$DL" -o "$OUT/reg_bad" \
-        "${CRT_PIE[@]}" "$OUT/reg/def_a.o" "$OUT/reg/def_b.o" -lc "${CRT_PIE_END[@]}" 2>&1); then
+        "${CRT_PIE[@]}" "$OUT/reg/def_a.o" "$OUT/reg/def_b.o" "$OUT/reg/def_c.o" \
+        -lc "${CRT_PIE_END[@]}" 2>&1); then
         reg_msg_bad=$((reg_msg_bad+1))
     else
         case "$err" in
@@ -2710,6 +2715,19 @@ for i in 1 2 3 4 5 6; do
     fi
 done
 check register_dup_error_order 0 $reg_msg_bad
+cat > "$OUT/reg/main_conf.c" <<'CEOF'
+int reg_conflict(void);
+int main(void) { return reg_conflict(); }
+CEOF
+"$GCC" -c -fPIE "$OUT/reg/main_conf.c" -o "$OUT/reg/main_conf.o"
+reg_allow_bad=0
+for i in 1 2 3 4 5 6; do
+    "$TLD" -pie --dynamic-linker "$DL" --allow-multiple-definition \
+        -o "$OUT/reg_allow" "${CRT_PIE[@]}" "$OUT/reg/main_conf.o" \
+        "$OUT/reg/def_a.o" "$OUT/reg/def_b.o" -lc "${CRT_PIE_END[@]}"
+    "$OUT/reg_allow"; [ $? -eq 1 ] || reg_allow_bad=$((reg_allow_bad+1))
+done
+check register_allow_multiple_first_wins 0 $reg_allow_bad
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

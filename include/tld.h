@@ -678,6 +678,8 @@ Symbol *sym_find_hashed(const char *name, size_t len, uint32_t hash);
 void sym_ensure_dynsym(Link *l, Symbol *s);
 Symbol *sym_insert(InputFile *f, Elf64_Sym *sym);
 void sym_register_object(InputFile *f);
+void sym_register_object_pooled(InputFile *f);
+void sym_reserve_batch(InputFile **objs, size_t n);
 void sym_finalize(Link *l);
 void sym_check_undefined(Link *l);
 void sym_finalize_addrs(Link *l);
