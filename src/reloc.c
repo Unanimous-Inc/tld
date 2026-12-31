@@ -1460,9 +1460,10 @@ static void overlap_task(void *arg, size_t idx) {
     fuse_item_run(c, ti);
     if (c->hash_mode == 2) {
         __atomic_store_n(&c->item_done[ti], 1, __ATOMIC_RELEASE);
-        pthread_mutex_lock(&c->hash_mu);
-        stream_advance(c);
-        pthread_mutex_unlock(&c->hash_mu);
+        if (pthread_mutex_trylock(&c->hash_mu) == 0) {
+            stream_advance(c);
+            pthread_mutex_unlock(&c->hash_mu);
+        }
         return;
     }
     FuseItem *it = &c->items[ti];
@@ -1606,10 +1607,31 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
 
     DynWrite *dw = NULL;
     size_t ndw = dyn_reloc_writes(l, &dw);
+    for (int e = 0; e < 2; e++) {
+        /* dynamic writes into .eh_frame must run after eh_frame_finalize has
+           read the FDE addresses, so keep this image on the unfused order */
+        OutSection *o = &l->os[e == 0 ? OS_EH_FRAME : OS_EH_FRAME_HDR];
+        if (!o->present || o->size == 0) continue;
+        for (size_t k = 0; k < ndw; k++) {
+            if (dw[k].off >= o->offset && dw[k].off < o->offset + o->size) {
+                free(dw);
+                free(order);
+                free(items);
+                free(heads);
+                free(next);
+                free(errs);
+                free(work);
+                return 0;
+            }
+        }
+    }
     size_t *dyn_head = xmalloc((ntasks ? ntasks : 1) * sizeof(size_t));
     for (size_t i = 0; i < ntasks; i++) dyn_head[i] = SIZE_MAX;
     size_t *dyn_next = xmalloc((ndw ? ndw : 1) * sizeof(size_t));
-    for (size_t k = 0; k < ndw; k++) {
+    unsigned char *dyn_attached = xcalloc(ndw ? ndw : 1, 1);
+    /* prepend in reverse so a region's list keeps dyn_reloc_writes order
+       and a later relocation record still wins on an overlapping target */
+    for (size_t k = ndw; k-- > 0; ) {
         uint64_t off = dw[k].off;
         size_t lo = 0, hi = ntasks;
         while (lo < hi) {
@@ -1622,11 +1644,13 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
             if (off >= items[ti].lo && off + 8 <= items[ti].hi) {
                 dyn_next[k] = dyn_head[ti];
                 dyn_head[ti] = k;
-                continue;
+                dyn_attached[k] = 1;
             }
         }
-        memcpy(l->outbuf + off, &dw[k].val, 8);
     }
+    for (size_t k = 0; k < ndw; k++)
+        if (!dyn_attached[k]) memcpy(l->outbuf + dw[k].off, &dw[k].val, 8);
+    free(dyn_attached);
     ctx.dyn_head = dyn_head;
     ctx.dyn_next = dyn_next;
     ctx.dw = dw;
