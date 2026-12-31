@@ -314,6 +314,13 @@ typedef struct RelaWork {
     InputFile *f;
     const InputRela *rel;
 } RelaWork;
+/* One COMDAT group entry, precomputed in parse_elf_file (parallel parse). */
+typedef struct ComdatGroup {
+    uint64_t hash;
+    const char *name;
+    const uint8_t *members; /* group section bytes after the flag word */
+    uint32_t nmembers;
+} ComdatGroup;
 
 struct InputFile {
     char *path;
@@ -325,6 +332,8 @@ struct InputFile {
     int is_archive_member;
     int loaded;           /* ordered into link */
     int comdat_done;
+    ComdatGroup *comdat_groups;
+    int ncomdat_groups;
     Elf64_Ehdr *ehdr;
     Elf64_Shdr *shdrs;
     const char *shstr;

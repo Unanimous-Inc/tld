@@ -546,6 +546,8 @@ static void crel_expand(InputFile *f) {
     f->ehdr->e_shentsize = sizeof(Elf64_Shdr);
 }
 
+static size_t comdat_expected;
+
 int parse_elf_file(InputFile *f) {
     if (f->size < sizeof(Elf64_Ehdr)) die("%s: file too small", f->path);
     const Elf64_Ehdr *eh = (const Elf64_Ehdr *)f->data;
@@ -657,12 +659,30 @@ int parse_elf_file(InputFile *f) {
                 is->flags &= ~(uint64_t)SHF_COMPRESSED;
             }
             if (sh->sh_type == SHT_SYMTAB) {
+                int compressed = (sh->sh_flags & SHF_COMPRESSED) && !(sh->sh_flags & SHF_ALLOC);
+                /* A compressed table's sh_size is the on-disk (Chdr + payload)
+                   size, so its entry count comes from the decompressed is->size. */
+                size_t nsyms = sh->sh_entsize
+                                   ? (compressed ? is->size : sh->sh_size) / sh->sh_entsize
+                                   : 0;
+                size_t sym_bytes = nsyms * sizeof(Elf64_Sym);
+                if (compressed) {
+                    if (sym_bytes > is->size)
+                        die("%s: symbol table out of range", f->path);
+                } else if (sh->sh_offset > f->size ||
+                           sh->sh_size > f->size - sh->sh_offset ||
+                           sym_bytes > sh->sh_size) {
+                    die("%s: symbol table out of range", f->path);
+                }
                 f->syms = (Elf64_Sym *)is->data;
-                f->nsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
+                f->nsyms = nsyms;
                 f->nglobal_entries = sh->sh_info <= f->nsyms ? f->nsyms - sh->sh_info : f->nsyms;
                 if (sh->sh_link < (uint32_t)f->nisec) {
-                    f->strtab = (const char *)(f->data + f->shdrs[sh->sh_link].sh_offset);
-                    f->strtab_size = f->shdrs[sh->sh_link].sh_size;
+                    Elf64_Shdr *ss = &f->shdrs[sh->sh_link];
+                    if (ss->sh_offset > f->size || ss->sh_size > f->size - ss->sh_offset)
+                        die("%s: string table out of range", f->path);
+                    f->strtab = (const char *)(f->data + ss->sh_offset);
+                    f->strtab_size = ss->sh_size;
                 }
             }
             if (sh->sh_type == SHT_SYMTAB_SHNDX && xshndx_i < 0 &&
@@ -722,6 +742,46 @@ int parse_elf_file(InputFile *f) {
             f->local_got = (int *)(mem + ns * sizeof(Symbol *));
             f->local_plt = f->local_got + ns;
             memset(f->local_got, 0xff, 2 * ns * sizeof(int));
+        }
+        /* Collect GRP_COMDAT group signatures here, in the parallel parse, so
+           registration only looks names up in the dedup table. */
+        if (f->syms && f->strtab) {
+            int ng = 0;
+            for (int i = 0; i < f->nisec; i++)
+                if (f->shdrs[i].sh_type == SHT_GROUP) ng++;
+            if (ng) {
+                ComdatGroup *cg = thread_alloc((size_t)ng * sizeof(ComdatGroup));
+                int n = 0;
+                for (int i = 0; i < f->nisec; i++) {
+                    Elf64_Shdr *sh = &f->shdrs[i];
+                    if (sh->sh_type != SHT_GROUP) continue;
+                    if (sh->sh_size < 4) continue;
+                    if (sh->sh_offset > f->size || sh->sh_size > f->size - sh->sh_offset)
+                        die("%s: COMDAT group section out of range", f->path);
+                    const uint8_t *gd = f->data + sh->sh_offset;
+                    uint32_t flags;
+                    memcpy(&flags, gd, 4);
+                    if (!(flags & GRP_COMDAT)) continue;
+                    if (sh->sh_info >= f->nsyms) continue;
+                    Elf64_Sym *sig = &f->syms[sh->sh_info];
+                    if (sig->st_name >= f->strtab_size ||
+                        !memchr(f->strtab + sig->st_name, 0, f->strtab_size - sig->st_name))
+                        die("%s: bad COMDAT group signature name", f->path);
+                    const char *sname = f->strtab + sig->st_name;
+                    uint64_t h = hash_bytes(sname, strlen(sname));
+                    if (!h) h = 1;
+                    cg[n].hash = h;
+                    cg[n].name = sname;
+                    cg[n].members = gd + 4;
+                    cg[n].nmembers = (uint32_t)((sh->sh_size - 4) / 4);
+                    n++;
+                }
+                if (n) {
+                    f->comdat_groups = cg;
+                    f->ncomdat_groups = n;
+                    __atomic_add_fetch(&comdat_expected, (size_t)n, __ATOMIC_RELAXED);
+                }
+            }
         }
     } else {
         /* shared library: dynsym + dynstr */
@@ -941,70 +1001,79 @@ Archive *archive_load(const char *path) {
     return archive_load_data(path, data, size, 0);
 }
 
-static const char **comdat_names;
+/* Signature table for COMDAT group deduplication.  Slots hold the group
+   signature hash and a pointer to the name bytes in the mapped input.  The
+   table is pre-sized from the group count parse_elf_file records and still
+   grows for members parsed after the first call. */
+typedef struct {
+    uint64_t hash;
+    const char *name;
+} ComdatSlot;
+
+static ComdatSlot *comdat_slots;
 static size_t comdat_nb;
 
 static size_t comdat_count;
 static size_t comdat_scanned;
 
 void comdat_reset(void) {
-    if (comdat_names) memset(comdat_names, 0, comdat_nb * sizeof(char *));
+    if (comdat_slots) memset(comdat_slots, 0, comdat_nb * sizeof(ComdatSlot));
     comdat_count = 0;
     comdat_scanned = 0;
 }
 
 static void comdat_grow(void) {
     size_t new_nb = comdat_nb * 2;
-    const char **nn = xcalloc(new_nb, sizeof(char *));
+    ComdatSlot *nn = xcalloc(new_nb, sizeof(ComdatSlot));
     for (size_t i = 0; i < comdat_nb; i++) {
-        if (!comdat_names[i]) continue;
-        size_t idx = hash_bytes(comdat_names[i], strlen(comdat_names[i])) & (new_nb - 1);
-        while (nn[idx]) idx = (idx + 1) & (new_nb - 1);
-        nn[idx] = comdat_names[i];
+        if (!comdat_slots[i].name) continue;
+        size_t idx = (size_t)comdat_slots[i].hash & (new_nb - 1);
+        while (nn[idx].name) idx = (idx + 1) & (new_nb - 1);
+        nn[idx] = comdat_slots[i];
     }
-    free(comdat_names);
-    comdat_names = nn;
+    free(comdat_slots);
+    comdat_slots = nn;
     comdat_nb = new_nb;
 }
 
 /* COMDAT group deduplication: discard later copies of a signature */
 void comdat_dedup(Link *l) {
-    if (!comdat_names) { comdat_nb = 1 << 14; comdat_names = xcalloc(comdat_nb, sizeof(char *)); }
-    if ((comdat_count + 1) * 2 > comdat_nb) comdat_grow();
-    const char **names = comdat_names;
+    if (!comdat_slots) {
+        size_t want = comdat_expected + 1;
+        size_t nb = 1 << 14;
+        while (nb < want * 2) nb <<= 1;
+        comdat_nb = nb;
+        comdat_slots = xcalloc(nb, sizeof(ComdatSlot));
+    }
+    ComdatSlot *slots = comdat_slots;
     size_t nb = comdat_nb;
     for (size_t oi = comdat_scanned; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
-        if (!f->is_obj || !f->shdrs || f->comdat_done) continue;
+        if (f->comdat_done) continue;
         f->comdat_done = 1;
-        for (int i = 0; i < f->nisec; i++) {
-            Elf64_Shdr *sh = &f->shdrs[i];
-            if (sh->sh_type != SHT_GROUP) continue;
-            const uint8_t *gd = f->data + sh->sh_offset;
-            if (sh->sh_size < 4) continue;
-            uint32_t flags;
-            memcpy(&flags, gd, 4);
-            if (!(flags & GRP_COMDAT)) continue;
-            if (sh->sh_info >= f->nsyms) continue;
-            Elf64_Sym *sig = &f->syms[sh->sh_info];
-            const char *sname = f->strtab + sig->st_name;
-            size_t slen = strlen(sname);
-            size_t idx = hash_bytes(sname, slen) & (nb - 1);
+        for (int gi = 0; gi < f->ncomdat_groups; gi++) {
+            if ((comdat_count + 1) * 2 > comdat_nb) {
+                comdat_grow();
+                slots = comdat_slots;
+                nb = comdat_nb;
+            }
+            const ComdatGroup *g = &f->comdat_groups[gi];
+            uint64_t h = g->hash;
+            size_t idx = (size_t)h & (nb - 1);
             int seen = 0;
-            while (names[idx]) {
-                if (strcmp(names[idx], sname) == 0) { seen = 1; break; }
+            while (slots[idx].name) {
+                if (slots[idx].hash == h && strcmp(slots[idx].name, g->name) == 0) { seen = 1; break; }
                 idx = (idx + 1) & (nb - 1);
             }
             if (!seen) {
-                char *pooled = thread_alloc(slen + 1);
-                memcpy(pooled, sname, slen + 1);
-                names[idx] = pooled;
+                slots[idx].hash = h;
+                slots[idx].name = g->name;
                 comdat_count++;
             } else {
-                size_t members = (sh->sh_size - 4) / 4;
-                for (size_t m = 0; m < members; m++) {
+                const uint8_t *pm = g->members;
+                for (uint32_t m = 0; m < g->nmembers; m++) {
                     uint32_t midx;
-                    memcpy(&midx, gd + 4 + 4 * m, 4);
+                    memcpy(&midx, pm + 4 * m, 4);
                     if (midx < (uint32_t)f->nisec) f->isecs[midx].discarded = 1;
                 }
             }
