@@ -210,17 +210,125 @@ static void mark_copy_symbol(Link *l, Symbol *s, uint64_t off) {
     sym_ensure_dynsym(l, s);
 }
 
-static void ensure_copy_reloc(Link *l, Symbol *gs) {
+/* Symbols imported from the same DSO at the same st_value share one copy
+   relocation. Every lookup below used to scan sym_all, which is quadratic on
+   a shared library with many copy relocations; index the imported symbols
+   once by (dso, dso_value) instead. */
+typedef struct {
+    Symbol *s;
+    size_t next;
+} CopyPeer;
+
+typedef struct {
+    InputFile *dso;
+    uint64_t value;
+    uint64_t off;
+    int has_copy;
+    size_t head, tail;
+} CopyGroup;
+
+typedef struct {
+    CopyGroup *groups;
+    size_t ngroups, capgroups;
+    size_t *slots;
+    size_t nslots;
+    CopyPeer *peers;
+    size_t npeers, cappeers;
+} CopyIndex;
+
+static size_t copy_index_hash(InputFile *dso, uint64_t value) {
+    return (size_t)hash_u64(value ^ (uint64_t)(uintptr_t)dso);
+}
+
+static CopyGroup *copy_index_find(CopyIndex *ci, InputFile *dso, uint64_t value) {
+    if (!ci->nslots) return NULL;
+    size_t j = copy_index_hash(dso, value) & (ci->nslots - 1);
+    while (ci->slots[j]) {
+        CopyGroup *g = &ci->groups[ci->slots[j] - 1];
+        if (g->dso == dso && g->value == value) return g;
+        j = (j + 1) & (ci->nslots - 1);
+    }
+    return NULL;
+}
+
+static CopyGroup *copy_index_get(CopyIndex *ci, InputFile *dso, uint64_t value) {
+    if (!ci->nslots) {
+        ci->nslots = 4096;
+        ci->slots = xcalloc(ci->nslots, sizeof(size_t));
+    }
+    for (;;) {
+        size_t j = copy_index_hash(dso, value) & (ci->nslots - 1);
+        while (ci->slots[j]) {
+            CopyGroup *g = &ci->groups[ci->slots[j] - 1];
+            if (g->dso == dso && g->value == value) return g;
+            j = (j + 1) & (ci->nslots - 1);
+        }
+        if ((ci->ngroups + 1) * 4 >= ci->nslots * 3) {
+            size_t n = ci->nslots * 2;
+            size_t *sl = xcalloc(n, sizeof(size_t));
+            for (size_t i = 0; i < ci->ngroups; i++) {
+                CopyGroup *g = &ci->groups[i];
+                size_t k = copy_index_hash(g->dso, g->value) & (n - 1);
+                while (sl[k]) k = (k + 1) & (n - 1);
+                sl[k] = i + 1;
+            }
+            free(ci->slots);
+            ci->slots = sl;
+            ci->nslots = n;
+            continue;
+        }
+        if (ci->ngroups == ci->capgroups) {
+            ci->capgroups = ci->capgroups ? ci->capgroups * 2 : 256;
+            ci->groups = xrealloc(ci->groups, ci->capgroups * sizeof(CopyGroup));
+        }
+        CopyGroup *g = &ci->groups[ci->ngroups];
+        g->dso = dso;
+        g->value = value;
+        g->off = 0;
+        g->has_copy = 0;
+        g->head = g->tail = SIZE_MAX;
+        ci->slots[j] = ++ci->ngroups;
+        return g;
+    }
+}
+
+static void copy_index_add(CopyIndex *ci, CopyGroup *g, Symbol *s) {
+    if (ci->npeers == ci->cappeers) {
+        ci->cappeers = ci->cappeers ? ci->cappeers * 2 : 256;
+        ci->peers = xrealloc(ci->peers, ci->cappeers * sizeof(CopyPeer));
+    }
+    size_t idx = ci->npeers++;
+    ci->peers[idx].s = s;
+    ci->peers[idx].next = SIZE_MAX;
+    if (g->tail == SIZE_MAX) g->head = idx;
+    else ci->peers[g->tail].next = idx;
+    g->tail = idx;
+}
+
+static void copy_index_build(Link *l, CopyIndex *ci) {
+    memset(ci, 0, sizeof(*ci));
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *s = l->sym_all[si];
+        CopyGroup *g = copy_index_get(ci, s->dso, s->dso_value);
+        copy_index_add(ci, g, s);
+    }
+}
+
+static void copy_index_free(CopyIndex *ci) {
+    free(ci->groups);
+    free(ci->slots);
+    free(ci->peers);
+}
+
+static void ensure_copy_reloc(Link *l, Symbol *gs, CopyIndex *ci) {
     if (gs->is_copy) return;
     if (l->opt.nocopyreloc)
         die("-z nocopyreloc: cannot create a copy relocation for symbol '%s'; recompile with -fPIC",
             gs->name);
-    for (size_t si = 0; si < l->nsym_all; si++) {
-        Symbol *s = l->sym_all[si];
-        if (s->is_copy && s->dso == gs->dso && s->dso_value == gs->dso_value) {
-            mark_copy_symbol(l, gs, s->common_off);
-            return;
-        }
+    CopyGroup *g = copy_index_find(ci, gs->dso, gs->dso_value);
+    if (g && g->has_copy) {
+        mark_copy_symbol(l, gs, g->off);
+        return;
     }
     uint64_t align = gs->dso_size >= 16 ? 16 : (gs->dso_size >= 8 ? 8 : (gs->dso_size >= 4 ? 4 : 1));
     uint64_t off;
@@ -231,6 +339,16 @@ static void ensure_copy_reloc(Link *l, Symbol *gs) {
     d->sym = gs;
     d->got_kind = 3;
     d->got_off = off;
+    if (g) {
+        g->has_copy = 1;
+        g->off = off;
+        for (size_t idx = g->head; idx != SIZE_MAX; idx = ci->peers[idx].next) {
+            Symbol *s = ci->peers[idx].s;
+            if (s != gs && !s->is_copy && s->state == 2)
+                mark_copy_symbol(l, s, off);
+        }
+        return;
+    }
     for (size_t si = 0; si < l->nsym_all; si++) {
         Symbol *s = l->sym_all[si];
         if (s != gs && !s->is_copy && s->state == 2 &&
@@ -559,9 +677,19 @@ static void alloc_global_got_slot(Link *l, Symbol *gs) {
 
 /* Phase 2 replays every recorded request in task, then relocation, order. */
 static void prescan_serial(Link *l, PrescanCtx *cx, size_t ntasks) {
+    int any_copy = 0;
     for (size_t si = 0; si < l->nsym_all; si++) {
         Symbol *s = l->sym_all[si];
-        if (s->needs_copy && !s->is_copy) ensure_copy_reloc(l, s);
+        if (s->needs_copy && !s->is_copy) { any_copy = 1; break; }
+    }
+    if (any_copy) {
+        CopyIndex ci;
+        copy_index_build(l, &ci);
+        for (size_t si = 0; si < l->nsym_all; si++) {
+            Symbol *s = l->sym_all[si];
+            if (s->needs_copy && !s->is_copy) ensure_copy_reloc(l, s, &ci);
+        }
+        copy_index_free(&ci);
     }
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
