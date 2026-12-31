@@ -341,6 +341,7 @@ struct InputFile {
     const char *strtab;
     size_t strtab_size;
     Symbol **symmap;      /* per-symtab global symbol */
+    uint64_t *apply_syms; /* reloc apply table: 2 targets per symtab index */
     int *local_got;       /* per-symtab index, -1 unset */
     int *local_plt;
     Symbol **local_ifunc; /* per-symtab index, lazily created IFUNC symbols */
@@ -403,6 +404,35 @@ typedef struct Archive {
 
 struct Symbol {
     const char *name;
+    uint64_t final_addr;
+    uint64_t value;       /* st_value within section, or abs value, or common size */
+    uint64_t sym_size;
+    int32_t plt_idx;
+    int32_t got_idx;
+    uint32_t hash;
+    uint32_t name_len;
+    /* fields read concurrently by prescan tasks stay in separate bytes */
+    uint8_t binding;
+    uint8_t type;
+    uint8_t state;
+    uint8_t is_copy;
+    uint8_t is_dynamic;
+    uint8_t needs_plt;
+    uint8_t needs_copy;
+    uint8_t sym_lock;
+    uint32_t visibility : 2;
+    uint32_t is_import : 1;
+    uint32_t is_exported : 1;
+    uint32_t preemptible : 1;  /* shared-lib export that can be interposed */
+    uint32_t start_stop : 2;   /* 0=none 1=__start_ 2=__stop_ */
+    uint32_t ver_hidden : 1;   /* VERSYM_HIDDEN (non-default .symver) */
+    uint32_t ver_local : 1;    /* excluded by version script local pattern */
+    uint32_t unresolved_deferred : 1;
+    uint32_t unresolved_live : 1;
+    uint32_t is_abs : 1;
+    uint32_t dso_ver_hidden : 1; /* non-default version from the providing DSO */
+    uint32_t ver_idx : 16;     /* version definition index, 0 if none */
+    uint16_t dso_ver_idx;      /* output .gnu.version index for the needed version */
     union {
         InputFile *file;
         InputFile *dso;
@@ -410,9 +440,6 @@ struct Symbol {
     InputSection *isec;
     const char *ver_base; /* base name for .symver dynamics */
     const char *dso_ver_name; /* version required from the providing DSO */
-    uint64_t value;       /* st_value within section, or abs value, or common size */
-    uint64_t sym_size;
-    uint64_t final_addr;
     /* canon_min is only needed while symbols are sorted at finalize;
        common_off is assigned to commons/copies afterwards. */
     union {
@@ -430,35 +457,9 @@ struct Symbol {
         uint64_t dso_value;
         uint64_t resolver_addr;
     };
-    uint32_t hash;
-    uint32_t name_len;
-    /* fields read concurrently by prescan tasks stay in separate bytes */
-    uint8_t binding;
-    uint8_t type;
-    uint8_t state;
-    uint8_t sym_lock;
-    uint8_t is_copy;
-    uint8_t is_dynamic;
-    uint8_t needs_plt;
-    uint8_t needs_copy;
-    uint32_t visibility : 2;
-    uint32_t is_import : 1;
-    uint32_t is_exported : 1;
-    uint32_t preemptible : 1;  /* shared-lib export that can be interposed */
-    uint32_t start_stop : 2;   /* 0=none 1=__start_ 2=__stop_ */
-    uint32_t ver_hidden : 1;   /* VERSYM_HIDDEN (non-default .symver) */
-    uint32_t ver_local : 1;    /* excluded by version script local pattern */
-    uint32_t unresolved_deferred : 1;
-    uint32_t unresolved_live : 1;
-    uint32_t is_abs : 1;
-    uint32_t dso_ver_hidden : 1; /* non-default version from the providing DSO */
-    uint32_t ver_idx : 16;     /* version definition index, 0 if none */
-    uint16_t dso_ver_idx;      /* output .gnu.version index for the needed version */
     int32_t dynsym_idx;
     uint32_t dynstr_off;
     uint32_t symtab_off;
-    int32_t got_idx;
-    int32_t plt_idx;
     int32_t out_sym_idx;       /* 1-based index in the output .symtab, 0 if none */
     int32_t final_sec;         /* output section id */
     uint32_t dso_ver_hash;
