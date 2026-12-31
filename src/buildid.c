@@ -432,10 +432,11 @@ void build_id_finalize(Link *l) {
         sha256_hash(l->outbuf, l->file_size, sha256);
         digest = sha256; dlen = 32; break;
     default:
-        if (l->opt.build_id_style == 0 && l->file_size >= 4u * 1024 * 1024)
+        if (l->opt.build_id_style == 0 && l->file_size >= (size_t)4 * 1024 * 1024) {
             sha1_tree_hash(l->outbuf, l->file_size, sha1);
-        else
+        } else {
             sha1_hash(l->outbuf, l->file_size, sha1);
+        }
         digest = sha1; dlen = 20; break;
     }
     memcpy(dst, digest, MIN(descsz, dlen));

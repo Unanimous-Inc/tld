@@ -3,9 +3,19 @@ import hashlib
 import struct
 import sys
 
+def tree_sha1(data):
+    n = len(data)
+    chunk = n // 4
+    parts = []
+    for i in range(4):
+        off = chunk * i
+        end = off + chunk if i < 3 else n
+        parts.append(hashlib.sha1(data[off:end]).digest())
+    return hashlib.sha1(b"".join(parts)).digest()
+
 def main():
     if len(sys.argv) != 3:
-        print("usage: check_build_id.py md5|sha1|sha256 FILE", file=sys.stderr)
+        print("usage: check_build_id.py md5|sha1|sha256|tree-sha1 FILE", file=sys.stderr)
         return 1
     algo, path = sys.argv[1], sys.argv[2]
     data = bytearray(open(path, "rb").read())
@@ -34,7 +44,10 @@ def main():
         desc = bytes(data[desc_off:desc_off + descsz])
         for k in range(desc_off, desc_off + descsz):
             data[k] = 0
-        h = getattr(hashlib, algo)(data).digest()
+        if algo == "tree-sha1":
+            h = tree_sha1(bytes(data))
+        else:
+            h = getattr(hashlib, algo)(data).digest()
         return 0 if h[:descsz] == desc else 1
     return 1
 

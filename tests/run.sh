@@ -547,6 +547,20 @@ check build_id_sha256_digest 0 "$(python3 tests/check_build_id.py sha256 "$OUT/b
 check build_id_fast 0 "$(readelf -n "$OUT/bi_fast" | grep -q 'GNU.*0x00000020.*NT_GNU_BUILD_ID'; echo $?)"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_hex" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=0xdeadbeefdeadbeef
 check build_id_hex 0 "$(readelf -n "$OUT/bi_hex" | grep -q 'Build ID: deadbeefdeadbeef'; echo $?)"
+check build_id_default_small_digest 0 "$(python3 tests/check_build_id.py sha1 "$OUT/bi_default"; echo $?)"
+cat > "$OUT/bi_big.S" <<'CEOF'
+.section .data
+.globl bi_big_data
+bi_big_data:
+.fill 4194321, 1, 0x5a
+CEOF
+"$GCC" -c -o "$OUT/bi_big.o" "$OUT/bi_big.S"
+"$TLD" --build-id -o "$OUT/bi_big" "$OUT/start.o" "$OUT/bi_big.o"
+"$TLD" --build-id --threads 1 -o "$OUT/bi_big_t1" "$OUT/start.o" "$OUT/bi_big.o"
+"$TLD" --build-id --threads 4 -o "$OUT/bi_big_t4" "$OUT/start.o" "$OUT/bi_big.o"
+check build_id_big_digest 0 "$(python3 tests/check_build_id.py tree-sha1 "$OUT/bi_big"; echo $?)"
+if cmp -s "$OUT/bi_big" "$OUT/bi_big_t1"; then check build_id_big_threads1 0 0; else check build_id_big_threads1 0 1; fi
+if cmp -s "$OUT/bi_big" "$OUT/bi_big_t4"; then check build_id_big_threads4 0 0; else check build_id_big_threads4 0 1; fi
 # 30. --version-script and .symver
 cat > "$OUT/ver.c" <<'CEOF'
 int foo_v1(void) { return 11; }
