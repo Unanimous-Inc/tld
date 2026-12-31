@@ -18,14 +18,20 @@ static uint32_t gnu_hash_str(const char *s) {
     return h;
 }
 
-static size_t gnu_nbucket_sort;
+typedef struct {
+    const char *name;
+    uint32_t hash;
+    uint32_t idx;
+} DynHashEnt;
+
+static uint32_t gnu_bucket_mask;
 static int cmp_dynsym_bucket(const void *a, const void *b) {
-    Symbol *sa = *(Symbol *const *)a;
-    Symbol *sb = *(Symbol *const *)b;
-    uint32_t ha = gnu_hash_str(sym_dyn_name(sa)) % (uint32_t)gnu_nbucket_sort;
-    uint32_t hb = gnu_hash_str(sym_dyn_name(sb)) % (uint32_t)gnu_nbucket_sort;
+    const DynHashEnt *ea = a;
+    const DynHashEnt *eb = b;
+    uint32_t ha = ea->hash & gnu_bucket_mask;
+    uint32_t hb = eb->hash & gnu_bucket_mask;
     if (ha != hb) return ha < hb ? -1 : 1;
-    return strcmp(sym_dyn_name(sa), sym_dyn_name(sb));
+    return strcmp(ea->name, eb->name);
 }
 
 static size_t count_dynamic_entries(Link *l) {
@@ -75,8 +81,18 @@ static void gnu_hash_build(Link *l) {
     size_t nbuckets = 1;
     while (nbuckets < n) nbuckets <<= 1;
     l->gnu_nbucket = nbuckets;
-    gnu_nbucket_sort = nbuckets;
-    qsort(l->dynsyms, n, sizeof(Symbol *), cmp_dynsym_bucket);
+    gnu_bucket_mask = (uint32_t)(nbuckets - 1);
+    DynHashEnt *ent = thread_alloc(n * sizeof(DynHashEnt));
+    for (size_t i = 0; i < n; i++) {
+        const char *name = sym_dyn_name(l->dynsyms[i]);
+        ent[i].name = name;
+        ent[i].hash = gnu_hash_str(name);
+        ent[i].idx = (uint32_t)i;
+    }
+    qsort(ent, n, sizeof(DynHashEnt), cmp_dynsym_bucket);
+    Symbol **sorted = thread_alloc(n * sizeof(Symbol *));
+    for (size_t i = 0; i < n; i++) sorted[i] = l->dynsyms[ent[i].idx];
+    memcpy(l->dynsyms, sorted, n * sizeof(Symbol *));
     size_t maskwords = 1;
     while (maskwords * 64 < n + 1) maskwords <<= 1;
     l->gnu_maskwords = maskwords;
@@ -89,7 +105,7 @@ static void gnu_hash_build(Link *l) {
     buf_zero(&b, maskwords * 8);
     uint64_t *bloom = thread_alloc(maskwords * sizeof(uint64_t));
     for (size_t i = 0; i < n; i++) {
-        uint32_t h = gnu_hash_str(sym_dyn_name(l->dynsyms[i]));
+        uint32_t h = ent[i].hash;
         size_t w = (h >> 6) & (maskwords - 1);
         bloom[w] |= (1ULL << (h & 63)) | (1ULL << ((h >> shift2) & 63));
     }
@@ -99,15 +115,14 @@ static void gnu_hash_build(Link *l) {
     uint32_t *buckets = thread_alloc(nbuckets * sizeof(uint32_t));
     uint32_t *chains = thread_alloc(n * sizeof(uint32_t));
     for (size_t i = 0; i < n; i++) {
-        uint32_t h = gnu_hash_str(sym_dyn_name(l->dynsyms[i]));
-        uint32_t bucket = h % (uint32_t)nbuckets;
+        uint32_t h = ent[i].hash;
+        uint32_t bucket = h & gnu_bucket_mask;
         if (!buckets[bucket]) buckets[bucket] = (uint32_t)(i + 1);
         chains[i] = h & ~1u;
         if (i + 1 == n) {
             chains[i] |= 1;
-        } else {
-            uint32_t nh = gnu_hash_str(sym_dyn_name(l->dynsyms[i + 1]));
-            if (nh % (uint32_t)nbuckets != bucket) chains[i] |= 1;
+        } else if ((ent[i + 1].hash & gnu_bucket_mask) != bucket) {
+            chains[i] |= 1;
         }
     }
     buf_put(&b, buckets_off, buckets, nbuckets * 4);
