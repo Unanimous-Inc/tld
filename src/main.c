@@ -540,15 +540,15 @@ static int process_archive_once(Link *l, Archive *ar) {
         for (size_t j = 0; j < ar->nsyms; j++) {
             const char *nm = ar->sym_names[j];
             if (!nm || !*nm) continue;
-            Symbol *s = sym_find(nm);
-            if (!s) continue;
-            int need = (s->state == 0 && s->binding != STB_WEAK) || s->state == 3;
-            if (!need) continue;
             int mi = archive_member_by_off(ar, ar->sym_offs[j]);
             if (mi < 0) continue;
             ArchiveMember *m = &ar->members[mi];
             if (m->pulled) continue;
             if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
+            Symbol *s = sym_find(nm);
+            if (!s) continue;
+            int need = (s->state == 0 && s->binding != STB_WEAK) || s->state == 3;
+            if (!need) continue;
             InputFile *mf = input_load_member(m->data, m->size, m->name);
             mf->archive_path = ar->path;
             if (!mf->is_obj) continue;
