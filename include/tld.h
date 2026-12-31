@@ -326,6 +326,7 @@ struct InputFile {
     const uint32_t *sysv_hash;
     size_t sysv_hash_size;
     const char *dynstr;
+    size_t dynstr_size;
     const char *soname;
     int needed;
     int as_needed;

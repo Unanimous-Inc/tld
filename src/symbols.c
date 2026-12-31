@@ -601,6 +601,13 @@ static int dso_name_eq(const char *dn, const char *name, size_t len) {
     return strncmp(dn, name, len) == 0 && dn[len] == '\0';
 }
 
+static const char *dso_str(const char *tab, size_t tab_size, uint32_t off) {
+    if (!tab || off >= tab_size) return NULL;
+    const char *s = tab + off;
+    if (!memchr(s, 0, tab_size - off)) return NULL;
+    return s;
+}
+
 static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
                            uint32_t gh, uint32_t eh, uint32_t *out) {
     if (!dso->dynsyms || !dso->dynstr) return 0;
@@ -620,8 +627,10 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
             for (; idx < dso->ndynsyms; idx++) {
                 uint32_t cv = chains[idx - symoff];
                 if ((cv | 1) == (h | 1)) {
-                    const char *dn = dso->dynstr + dso->dynsyms[idx].st_name;
-                    if (dso_name_eq(dn, name, len) && dso->dynsyms[idx].st_shndx != SHN_UNDEF) {
+                    const char *dn = dso_str(dso->dynstr, dso->dynstr_size,
+                                              dso->dynsyms[idx].st_name);
+                    if (dn && dso_name_eq(dn, name, len) &&
+                        dso->dynsyms[idx].st_shndx != SHN_UNDEF) {
                         *out = idx;
                         return 1;
                     }
@@ -638,8 +647,9 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
         for (uint32_t i = tab[2 + h % nbucket]; i && i < nchain && i < dso->ndynsyms;
              i = tab[2 + nbucket + i]) {
             Elf64_Sym *ds = &dso->dynsyms[i];
-            if (ds->st_name && ds->st_shndx != SHN_UNDEF &&
-                dso_name_eq(dso->dynstr + ds->st_name, name, len)) {
+            const char *dn = dso_str(dso->dynstr, dso->dynstr_size, ds->st_name);
+            if (ds->st_name && ds->st_shndx != SHN_UNDEF && dn &&
+                dso_name_eq(dn, name, len)) {
                 *out = i;
                 return 1;
             }
@@ -649,7 +659,8 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
     for (uint32_t i = 1; i < dso->ndynsyms; i++) {
         Elf64_Sym *ds = &dso->dynsyms[i];
         if (ds->st_shndx == SHN_UNDEF || !ds->st_name) continue;
-        if (dso_name_eq(dso->dynstr + ds->st_name, name, len)) {
+        const char *dn = dso_str(dso->dynstr, dso->dynstr_size, ds->st_name);
+        if (dn && dso_name_eq(dn, name, len)) {
             *out = i;
             return 1;
         }
@@ -787,10 +798,13 @@ static const char **dso_version_names(InputFile *f, uint32_t *maxidx_out) {
         Elf64_Shdr *sh = &f->shdrs[i];
         if (sh->sh_offset + sh->sh_size > f->size) continue;
         const char *str = f->dynstr;
+        size_t strsz = f->dynstr_size;
         if (sh->sh_link < (uint32_t)f->nisec) {
             Elf64_Shdr *ss = &f->shdrs[sh->sh_link];
-            if (ss->sh_offset + ss->sh_size <= f->size)
+            if (ss->sh_offset + ss->sh_size <= f->size) {
                 str = (const char *)(f->data + ss->sh_offset);
+                strsz = ss->sh_size;
+            }
         }
         if (!str) continue;
         if (sh->sh_type == SHT_GNU_verdef) {
@@ -802,7 +816,8 @@ static const char **dso_version_names(InputFile *f, uint32_t *maxidx_out) {
                 size_t aoff = off + vd->vd_aux;
                 if (ndx <= maxidx && aoff + sizeof(Elf64_Verdaux) <= sh->sh_size) {
                     const Elf64_Verdaux *va = (const Elf64_Verdaux *)(p + aoff);
-                    names[ndx] = str + va->vda_name;
+                    const char *nm = dso_str(str, strsz, va->vda_name);
+                    if (nm) names[ndx] = nm;
                 }
                 if (!vd->vd_next) break;
                 off += vd->vd_next;
@@ -817,7 +832,10 @@ static const char **dso_version_names(InputFile *f, uint32_t *maxidx_out) {
                      aoff + sizeof(Elf64_Vernaux) <= sh->sh_size; k++) {
                     const Elf64_Vernaux *va = (const Elf64_Vernaux *)(p + aoff);
                     uint32_t ndx = va->vna_other & 0x7fff;
-                    if (ndx <= maxidx) names[ndx] = str + va->vna_name;
+                    if (ndx <= maxidx) {
+                        const char *nm = dso_str(str, strsz, va->vna_name);
+                        if (nm) names[ndx] = nm;
+                    }
                     if (!va->vna_next) break;
                     aoff += va->vna_next;
                 }
@@ -859,12 +877,14 @@ static void dso_ver_build(Link *l) {
             }
         }
         uint32_t maxver = 0;
-        const char **vernames = dso_version_names(f, &maxver);
+        /* Big-endian DSO version definitions are not swapped to host order by
+           the input normalizers, so those targets keep base-name matching. */
+        const char **vernames = f->be ? NULL : dso_version_names(f, &maxver);
         for (size_t i = 1; i < f->ndynsyms; i++) {
             Elf64_Sym *ds = &f->dynsyms[i];
             if (ds->st_shndx == SHN_UNDEF || !ds->st_name) continue;
-            const char *nm = f->dynstr + ds->st_name;
-            if (!nm[0]) continue;
+            const char *nm = dso_str(f->dynstr, f->dynstr_size, ds->st_name);
+            if (!nm || !nm[0]) continue;
             size_t nlen = strlen(nm);
             const char *ver = NULL;
             size_t vlen = 0;

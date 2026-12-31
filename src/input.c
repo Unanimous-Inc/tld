@@ -503,8 +503,10 @@ int parse_elf_file(InputFile *f) {
             if (sh->sh_type == SHT_DYNSYM) {
                 f->dynsyms = (Elf64_Sym *)(f->data + sh->sh_offset);
                 f->ndynsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
-                if (sh->sh_link < (uint32_t)f->nisec)
+                if (sh->sh_link < (uint32_t)f->nisec) {
                     f->dynstr = (const char *)(f->data + f->shdrs[sh->sh_link].sh_offset);
+                    f->dynstr_size = f->shdrs[sh->sh_link].sh_size;
+                }
             }
         }
         if (dyn_i >= 0 && f->dynstr) {

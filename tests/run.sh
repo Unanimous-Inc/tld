@@ -628,6 +628,16 @@ int main(void) { printf("%d %d\n", foo(), foo_old()); return 0; }
 CEOF
 "$GCC" "$OUT/ver_user.c" -L"$OUT" -lver_test -o "$OUT/ver_user"
 check version_runtime "$(LD_LIBRARY_PATH="$OUT" "$OUT/ver_user")" "22 11"
+cat > "$OUT/ver_dso_user.c" <<'CEOF'
+extern int foo(void);
+extern int foo_old(void);
+__asm__(".symver foo_old,foo@VER_1.0");
+int main(void) { return foo() + foo_old() == 33 ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE "$OUT/ver_dso_user.c" -o "$OUT/ver_dso_user.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/ver_dso_user" "${CRT_PIE[@]}" \
+    "$OUT/ver_dso_user.o" -L"$OUT" -lver_test -lc "${CRT_PIE_END[@]}"
+check version_dso_link 0 $?
 cat > "$OUT/ver_static_def.c" <<'CEOF'
 int foo_impl(void) { return 7; }
 __asm__(".symver foo_impl,foo@V1");
