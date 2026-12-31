@@ -412,8 +412,17 @@ const char *sym_dyn_name(const Symbol *s) {
     return s->ver_base ? s->ver_base : s->name;
 }
 
+static size_t version_dynstr_size(Link *l) {
+    if (!l->verdef_count) return 0;
+    size_t sz = strlen(l->ver_base_name) + 1;
+    for (VersionNode *v = l->ver_nodes; v; v = v->next)
+        if (v->name) sz += strlen(v->name) + 1;
+    return sz;
+}
+
 void version_prepare(Link *l, Buf *str) {
     if (!l->verdef_count) return;
+    buf_reserve(str, version_dynstr_size(l));
     OutSection *os = l->os;
     VersionNode *base = NULL, *node = NULL;
     (void)base;

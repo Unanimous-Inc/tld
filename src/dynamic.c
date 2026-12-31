@@ -116,6 +116,19 @@ static void gnu_hash_build(Link *l) {
     os[OS_GNU_HASH].size = b.len;
 }
 
+static size_t dynstr_size(Link *l) {
+    size_t sz = 1;
+    if (l->opt.soname) sz += strlen(l->opt.soname) + 1;
+    for (size_t i = 0; i < l->nneeded; i++) sz += strlen(l->needed[i]) + 1;
+    if (l->opt.rpath && *l->opt.rpath) sz += strlen(l->opt.rpath) + 1;
+    for (size_t i = 0; i < l->opt.nfilters; i++) sz += strlen(l->opt.filters[i]) + 1;
+    for (size_t i = 0; i < l->opt.nauxiliaries; i++) sz += strlen(l->opt.auxiliaries[i]) + 1;
+    if (l->opt.audit && *l->opt.audit) sz += strlen(l->opt.audit) + 1;
+    if (l->opt.depaudit && *l->opt.depaudit) sz += strlen(l->opt.depaudit) + 1;
+    for (size_t i = 0; i < l->ndynsyms; i++) sz += strlen(sym_dyn_name(l->dynsyms[i])) + 1;
+    return sz;
+}
+
 void dyn_prepare(Link *l) {
     OutSection *os = l->os;
     if (l->opt.rodynamic) os[OS_DYNAMIC].flags &= ~(uint64_t)SHF_WRITE;
@@ -129,6 +142,7 @@ void dyn_prepare(Link *l) {
         }
     }
     Buf str = {0};
+    buf_reserve(&str, dynstr_size(l));
     buf_append_u8(&str, 0);
     if (l->opt.soname) {
         l->soname_off = (uint32_t)str.len;
@@ -324,7 +338,10 @@ void dyn_finalize(Link *l) {
     /* .dynsym */
     if (os[OS_DYNSYM].size) {
         Buf b = {0};
-        buf_zero(&b, (l->ndynsyms + 1) * 24);
+        buf_reserve(&b, (l->ndynsyms + 1) * 24);
+        Elf64_Sym nullsym;
+        memset(&nullsym, 0, sizeof(nullsym));
+        buf_append(&b, &nullsym, sizeof(nullsym));
         for (size_t i = 0; i < l->ndynsyms; i++) {
             Symbol *s = l->dynsyms[i];
             Elf64_Sym es;
@@ -349,7 +366,7 @@ void dyn_finalize(Link *l) {
                 es.st_size = s->sym_size;
             }
             es.st_other = s->visibility;
-            buf_put(&b, (i + 1) * 24, &es, 24);
+            buf_append(&b, &es, sizeof(es));
         }
         os[OS_DYNSYM].gen = b;
     }
