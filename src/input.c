@@ -732,6 +732,12 @@ int parse_elf_file(InputFile *f) {
             for (int i = 0; i < f->nisec; i++)
                 if (f->shdrs[i].sh_type == SHT_GROUP) ng++;
             if (ng) {
+                if ((const uint8_t *)f->syms >= f->data) {
+                    size_t sym_off = (size_t)((const uint8_t *)f->syms - f->data);
+                    if (sym_off > f->size ||
+                        f->nsyms > (f->size - sym_off) / sizeof(Elf64_Sym))
+                        die("%s: symbol table out of range", f->path);
+                }
                 ComdatGroup *cg = thread_alloc((size_t)ng * sizeof(ComdatGroup));
                 int n = 0;
                 for (int i = 0; i < f->nisec; i++) {
