@@ -355,10 +355,9 @@ int tld_link_memory(const TldMemObj *objs, size_t n, unsigned out_flags,
 
     int rc = mem_link_run(l, objs, n);
     if (rc == TLD_MEM_OK) {
-        uint8_t *img = xmalloc(l->outbuf_size);
-        memcpy(img, l->outbuf, l->outbuf_size);
-        out->data = img;
+        out->data = l->outbuf;
         out->size = l->outbuf_size;
+        l->outbuf = NULL;
     }
     tld_die_jmp = prev;
     return rc;
