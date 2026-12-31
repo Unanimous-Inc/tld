@@ -610,10 +610,14 @@ int parse_elf_file(InputFile *f) {
         crel_expand(f);
         f->isecs = thread_alloc((size_t)f->nisec * sizeof(InputSection));
         int xshndx_i = -1;
+        int nrela = 0;
         const char *shstr = f->shstr;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             Elf64_Shdr *sh = &f->shdrs[i];
+            if (sh->sh_type == SHT_RELA && sh->sh_entsize == sizeof(Elf64_Rela) &&
+                sh->sh_info < (uint32_t)f->nisec)
+                nrela++;
             is->file = f;
             is->index = i;
             is->relsec = -1;
@@ -679,10 +683,12 @@ int parse_elf_file(InputFile *f) {
                 }
             }
         }
+        if (nrela) f->rela_secs = xmalloc((size_t)nrela * sizeof(uint32_t));
         for (int i = 0; i < f->nisec; i++) {
             Elf64_Shdr *sh = &f->shdrs[i];
             if (sh->sh_type != SHT_RELA || sh->sh_entsize != sizeof(Elf64_Rela)) continue;
             if (sh->sh_info >= (uint32_t)f->nisec) continue;
+            f->rela_secs[f->nrela++] = (uint32_t)i;
             InputSection *t = &f->isecs[sh->sh_info];
             if (t->relsec < 0) {
                 t->relsec = i;

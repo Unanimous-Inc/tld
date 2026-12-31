@@ -319,6 +319,8 @@ struct InputFile {
     const char *shstr;
     InputSection *isecs;
     int nisec;
+    uint32_t *rela_secs;  /* SHT_RELA section indices, in section order */
+    int nrela;
     Elf64_Sym *syms;
     size_t nsyms;
     uint64_t *gc_seen;    /* per-symbol-index dedup bits during gc_sections */

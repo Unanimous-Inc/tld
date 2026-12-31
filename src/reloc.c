@@ -663,11 +663,10 @@ void reloc_prescan(Link *l) {
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->shdrs) continue;
-        for (int si = 0; si < f->nisec; si++) {
+        for (int k = 0; k < f->nrela; k++) {
+            int si = (int)f->rela_secs[k];
             Elf64_Shdr *rsh = &f->shdrs[si];
-            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
             uint32_t ti = rsh->sh_info;
-            if (ti >= (uint32_t)f->nisec) continue;
             InputSection *target = &f->isecs[ti];
             if (target->discarded || target->folded || target->outsec < 0) continue;
             if (!(target->flags & SHF_ALLOC)) continue;
@@ -749,35 +748,77 @@ typedef struct {
     char *err;   /* set only when the task fails */
 } RelaTask;
 
-/* Order relocation runs by their output address with a counting sort over
- * output pages: pages are counted per output section and offset, so workers
- * sweep the output image in address order instead of jumping between output
- * sections in input file order. */
-static RelaTask *bucket_rela_tasks(RelaTask *tasks, size_t n) {
-    if (n < 2) return tasks;
-    uint64_t lo = UINT64_MAX, hi = 0;
-    for (size_t i = 0; i < n; i++) {
-        uint64_t a = tasks[i].out_addr;
-        if (a < lo) lo = a;
-        if (a > hi) hi = a;
+/* Build the apply task list grouped by output address: relocations are
+ * visited once to count tasks per output section, then once to fill the task
+ * array in ascending output-section address order, so workers sweep the
+ * output image in address order instead of jumping between output sections
+ * in input file order. */
+static RelaTask *build_rela_tasks(Link *l, size_t *n_out) {
+    size_t *counts = xcalloc((size_t)l->nos, sizeof(size_t));
+    size_t n = 0;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->shdrs) continue;
+        for (int k = 0; k < f->nrela; k++) {
+            Elf64_Shdr *rsh = &f->shdrs[f->rela_secs[k]];
+            InputSection *target = &f->isecs[rsh->sh_info];
+            if (target->discarded || target->folded || target->outsec < 0) continue;
+            if (!(target->flags & SHF_ALLOC)) continue;
+            counts[target->outsec]++;
+            n++;
+        }
     }
-    uint64_t span = hi - lo;
-    unsigned shift = 12;
-    size_t limit = n > 1024 ? n * 4 : 4096;
-    while (shift < 63 && ((span >> shift) + 1) > limit) shift++;
-    size_t nbuckets = (size_t)((span >> shift) + 1);
-    size_t *counts = xcalloc(nbuckets + 1, sizeof(size_t));
-    for (size_t i = 0; i < n; i++)
-        counts[((tasks[i].out_addr - lo) >> shift) + 1]++;
-    for (size_t b = 0; b < nbuckets; b++) counts[b + 1] += counts[b];
-    RelaTask *sorted = xmalloc(n * sizeof(RelaTask));
-    for (size_t i = 0; i < n; i++) {
-        size_t b = (size_t)((tasks[i].out_addr - lo) >> shift);
-        sorted[counts[b]++] = tasks[i];
+    *n_out = n;
+    if (!n) {
+        free(counts);
+        return NULL;
+    }
+    size_t *order = xmalloc((size_t)l->nos * sizeof(size_t));
+    size_t no = 0;
+    for (size_t id = 0; id < (size_t)l->nos; id++)
+        if (counts[id]) order[no++] = id;
+    for (size_t i = 1; i < no; i++) {
+        size_t id = order[i];
+        uint64_t va = l->os[id].vaddr;
+        size_t j = i;
+        while (j > 0 && l->os[order[j - 1]].vaddr > va) {
+            order[j] = order[j - 1];
+            j--;
+        }
+        order[j] = id;
+    }
+    size_t *pos = xmalloc((size_t)l->nos * sizeof(size_t));
+    size_t at = 0;
+    for (size_t i = 0; i < no; i++) {
+        size_t id = order[i];
+        pos[id] = at;
+        at += counts[id];
+    }
+    RelaTask *tasks = xmalloc(n * sizeof(RelaTask));
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->shdrs) continue;
+        for (int k = 0; k < f->nrela; k++) {
+            Elf64_Shdr *rsh = &f->shdrs[f->rela_secs[k]];
+            uint32_t ti = rsh->sh_info;
+            InputSection *target = &f->isecs[ti];
+            if (target->discarded || target->folded || target->outsec < 0) continue;
+            if (!(target->flags & SHF_ALLOC)) continue;
+            tasks[pos[target->outsec]++] = (RelaTask){
+                .l = l,
+                .f = f,
+                .target = target,
+                .rels = (const Elf64_Rela *)(f->data + rsh->sh_offset),
+                .n = rsh->sh_size / sizeof(Elf64_Rela),
+                .out_addr = l->os[target->outsec].vaddr + target->out_off,
+                .target_size = target->size,
+            };
+        }
     }
     free(counts);
-    free(tasks);
-    return sorted;
+    free(order);
+    free(pos);
+    return tasks;
 }
 
 static void apply_rela_task(RelaTask *t) {
@@ -1019,36 +1060,9 @@ void reloc_apply(Link *l) {
     if (l->machine == EM_SPARCV9) { sparc64_apply(l); return; }
     if (l->machine == EM_LOONGARCH) { loongarch_apply(l); return; }
     if (!l->outbuf) die("internal: outbuf not built");
-    size_t ntasks = 0, cap = 0;
-    RelaTask *tasks = NULL;
-    for (size_t oi = 0; oi < l->nordered; oi++) {
-        InputFile *f = l->ordered[oi];
-        if (!f->is_obj || !f->shdrs) continue;
-        for (int si = 0; si < f->nisec; si++) {
-            Elf64_Shdr *rsh = &f->shdrs[si];
-            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
-            uint32_t ti = rsh->sh_info;
-            if (ti >= (uint32_t)f->nisec) continue;
-            InputSection *target = &f->isecs[ti];
-            if (target->discarded || target->folded || target->outsec < 0) continue;
-            if (!(target->flags & SHF_ALLOC)) continue;
-            if (ntasks == cap) {
-                cap = cap ? cap * 2 : 64;
-                tasks = xrealloc(tasks, cap * sizeof(RelaTask));
-            }
-            tasks[ntasks++] = (RelaTask){
-                .l = l,
-                .f = f,
-                .target = target,
-                .rels = (const Elf64_Rela *)(f->data + rsh->sh_offset),
-                .n = rsh->sh_size / sizeof(Elf64_Rela),
-                .out_addr = l->os[target->outsec].vaddr + target->out_off,
-                .target_size = target->size,
-            };
-        }
-    }
+    size_t ntasks = 0;
+    RelaTask *tasks = build_rela_tasks(l, &ntasks);
     if (ntasks) {
-        tasks = bucket_rela_tasks(tasks, ntasks);
         pool_parallel(reloc_apply_task, tasks, ntasks);
         RelaTask *first_err = NULL;
         for (size_t i = 0; i < ntasks; i++) {
