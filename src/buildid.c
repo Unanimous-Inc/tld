@@ -352,6 +352,30 @@ static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
     for (int i = 0; i < 5; i++) wr32be(out + 4 * i, h[i]);
 }
 
+typedef struct {
+    const uint8_t *p;
+    size_t len;
+    uint8_t out[20];
+} Sha1Part;
+
+static void sha1_part_task(void *arg, size_t idx) {
+    Sha1Part *parts = arg;
+    sha1_hash(parts[idx].p, parts[idx].len, parts[idx].out);
+}
+
+static void sha1_tree_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
+    Sha1Part parts[4];
+    size_t chunk = len / 4;
+    for (int i = 0; i < 4; i++) {
+        parts[i].p = data + chunk * (size_t)i;
+        parts[i].len = i == 3 ? len - chunk * 3 : chunk;
+    }
+    pool_parallel(sha1_part_task, parts, 4);
+    uint8_t joined[80];
+    for (int i = 0; i < 4; i++) memcpy(joined + 20 * i, parts[i].out, 20);
+    sha1_hash(joined, sizeof(joined), out);
+}
+
 static uint32_t sha256_k[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -488,7 +512,11 @@ void build_id_finalize(Link *l) {
         sha256_hash(l->outbuf, l->file_size, sha256);
         digest = sha256; dlen = 32; break;
     default:
-        sha1_hash(l->outbuf, l->file_size, sha1);
+        if (l->opt.build_id_style == 0 && l->file_size >= (size_t)4 * 1024 * 1024) {
+            sha1_tree_hash(l->outbuf, l->file_size, sha1);
+        } else {
+            sha1_hash(l->outbuf, l->file_size, sha1);
+        }
         digest = sha1; dlen = 20; break;
     }
     memcpy(dst, digest, MIN(descsz, dlen));
