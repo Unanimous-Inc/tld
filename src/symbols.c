@@ -27,8 +27,10 @@ typedef struct {
 } VDef;
 static VDef *vdefs;
 static size_t nvdefs, capvdefs;
+static pthread_mutex_t vdef_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is_default) {
+    pthread_mutex_lock(&vdef_mu);
     for (size_t i = 0; i < nvdefs; i++) {
         if (vdefs[i].len == len && vdefs[i].hash == h &&
             memcmp(vdefs[i].name, name, len) == 0) {
@@ -36,6 +38,7 @@ static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is
                 vdefs[i].sym = s;
                 vdefs[i].is_default = 1;
             }
+            pthread_mutex_unlock(&vdef_mu);
             return;
         }
     }
@@ -45,6 +48,7 @@ static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is
     }
     vdefs[nvdefs++] = (VDef){ .name = name, .len = len, .hash = h,
                               .sym = s, .is_default = is_default };
+    pthread_mutex_unlock(&vdef_mu);
 }
 
 static Symbol *vdef_find(const char *name, size_t len) {
@@ -64,6 +68,7 @@ static size_t sym_block;
 static Symbol *sym_overflow;
 static size_t sym_overflow_cap, sym_overflow_used;
 static pthread_mutex_t sym_overflow_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t sym_grow_mu = PTHREAD_MUTEX_INITIALIZER;
 static __thread Symbol *tls_sym_ptr;
 static __thread size_t tls_sym_left;
 static __thread size_t tls_new_syms;
@@ -260,10 +265,17 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
         } else if (!old_weak && new_weak) {
             return;
         } else if (old_weak && new_weak) {
-            return;
+            /* the earliest input object wins, whatever order the workers
+               registered the objects in */
+            if (!(f && s->file && f->sym_rank < s->file->sym_rank)) return;
         } else if (!L->opt.allow_multiple_defs) {
+            InputFile *first = s->file, *again = f;
+            if (f && s->file && f->sym_rank < s->file->sym_rank) {
+                first = f;
+                again = s->file;
+            }
             die("multiple definition of '%s' (first in %s, again in %s)",
-                s->name, s->file ? s->file->path : "?", f ? f->path : "?");
+                s->name, first ? first->path : "?", again ? again->path : "?");
         } else {
             return;
         }
@@ -318,7 +330,6 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
         }
     }
     if (shndx == SHN_UNDEF) {
-        __atomic_fetch_add(&s->undefined_refs, 1, __ATOMIC_RELAXED);
         if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
             if (bind == STB_GLOBAL)
                 __atomic_store_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
@@ -336,6 +347,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             if (es->st_size > s->common_size) s->common_size = es->st_size;
             if (align > s->common_align) s->common_align = align;
             if (bind == STB_GLOBAL) s->binding = STB_GLOBAL;
+            if (f->sym_rank < s->file->sym_rank) s->file = f;
         } else if (s->state == 0) {
             s->state = 3;
             s->file = f;
@@ -381,11 +393,19 @@ void sym_register_object(InputFile *f) {
     size_t need = (size_t)nsyms_total + tls_new_syms + f->nglobal_entries + 64;
     size_t want_cap = table_ready ? sym_cap : 2048;
     while (need * 10 >= want_cap * 7) want_cap <<= 1;
-    if (!table_ready) sym_table_alloc(want_cap);
-    else if (want_cap > sym_cap) sym_rehash_to(want_cap);
+    if (!table_ready || want_cap > sym_cap) {
+        pthread_mutex_lock(&sym_grow_mu);
+        if (!table_ready) sym_table_alloc(want_cap);
+        else if (want_cap > sym_cap) sym_rehash_to(want_cap);
+        pthread_mutex_unlock(&sym_grow_mu);
+    }
     typedef struct { uint32_t idx, len, hash; const char *name; } PreSym;
     PreSym pre[128];
-    size_t i = 1, n = f->nsyms;
+    size_t n = f->nsyms;
+    /* sh_info puts every local symbol before the first global entry */
+    size_t start = n - f->nglobal_entries;
+    if (start < 1) start = 1;
+    size_t i = start;
     while (i < n) {
         size_t end = MIN(n, i + ARRAY_SIZE(pre));
         size_t np = 0;
@@ -394,7 +414,6 @@ void sym_register_object(InputFile *f) {
         for (size_t j = i; j < end; j++) {
             Elf64_Sym *es = &f->syms[j];
             if (es->st_name == 0) continue;
-            if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
             const char *name = f->strtab + es->st_name;
             if (!name[0]) continue;
             if (L->nwrap_syms) {
@@ -681,6 +700,37 @@ static int sym_canon_cmp(const void *pa, const void *pb) {
     return strcmp(a->name, b->name);
 }
 
+/* LSD radix sort on canon_min (four 16-bit passes), with the keyless tail
+   ordered by name. Linear instead of n log n on million-symbol links. */
+static void sym_sort_canon(Symbol **all, size_t n) {
+    if (n < 2) return;
+    Symbol **tmp = xmalloc(n * sizeof(Symbol *));
+    uint32_t *cnt = xmalloc((size_t)(1u << 16) * sizeof(uint32_t));
+    Symbol **src = all, **dst = tmp;
+    for (int shift = 0; shift < 64; shift += 16) {
+        memset(cnt, 0, (size_t)(1u << 16) * sizeof(uint32_t));
+        for (size_t i = 0; i < n; i++)
+            cnt[(src[i]->canon_min >> shift) & 0xffffu]++;
+        uint32_t sum = 0;
+        for (size_t i = 0; i < (1u << 16); i++) {
+            uint32_t c = cnt[i];
+            cnt[i] = sum;
+            sum += c;
+        }
+        for (size_t i = 0; i < n; i++)
+            dst[cnt[(src[i]->canon_min >> shift) & 0xffffu]++] = src[i];
+        Symbol **t = src;
+        src = dst;
+        dst = t;
+    }
+    if (src != all) memcpy(all, src, n * sizeof(Symbol *));
+    free(tmp);
+    free(cnt);
+    size_t m = n;
+    while (m > 0 && all[m - 1]->canon_min == UINT64_MAX) m--;
+    if (n - m > 1) qsort(all + m, n - m, sizeof(Symbol *), sym_canon_cmp);
+}
+
 void sym_finalize(Link *l) {
     if (!sym_list_built) {
         sym_list_built = 1;
@@ -692,7 +742,7 @@ void sym_finalize(Link *l) {
             if (!s) continue;
             all[n++] = s;
         }
-        if (n > 1) qsort(all, n, sizeof(Symbol *), sym_canon_cmp);
+        sym_sort_canon(all, n);
         l->sym_all = all;
         l->nsym_all = n;
     }

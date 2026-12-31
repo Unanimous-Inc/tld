@@ -2657,6 +2657,59 @@ check profile_relocatable_phases "$prof_r_phases" "map parse resolve gc merge re
 if [[ "${TLD_BENCH_GUARD:-0}" = "1" ]]; then
     if python3 tests/bench_guard.py "$TLD"; then pass=$((pass+1)); else fail=$((fail+1)); fi
 fi
+# parallel symbol registration: the earliest input object wins a weak symbol
+# conflict, and the symbol table does not depend on worker scheduling.
+mkdir -p "$OUT/reg"
+reg_objs=()
+for i in $(seq 0 31); do
+    cat > "$OUT/reg/r$i.c" <<CEOF
+__attribute__((weak)) int reg_dup(void) { return $i; }
+int reg_uniq_$i(void) { return $i; }
+CEOF
+    "$GCC" -c -fPIE -O1 "$OUT/reg/r$i.c" -o "$OUT/reg/r$i.o"
+    reg_objs+=("$OUT/reg/r$i.o")
+done
+cat > "$OUT/reg/main.c" <<'CEOF'
+int reg_uniq_0(void);
+int reg_dup(void);
+int main(void) { return (reg_uniq_0() == 0 && reg_dup() == 0) ? 0 : 1; }
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/reg/main.c" -o "$OUT/reg/main.o"
+"$TLD" -pie --dynamic-linker "$DL" --no-threads -o "$OUT/reg_t1" \
+    "${CRT_PIE[@]}" "${reg_objs[@]}" "$OUT/reg/main.o" -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/reg_t1" > "$OUT/reg_t1.syms"
+reg_bad=0
+reg_diff=0
+for i in 1 2 3 4 5 6; do
+    "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/reg_tp$i" \
+        "${CRT_PIE[@]}" "${reg_objs[@]}" "$OUT/reg/main.o" -lc "${CRT_PIE_END[@]}"
+    if "$OUT/reg_tp$i"; then :; else reg_bad=$((reg_bad+1)); fi
+    readelf -sW "$OUT/reg_tp$i" > "$OUT/reg_tp$i.syms"
+    cmp -s "$OUT/reg_t1.syms" "$OUT/reg_tp$i.syms" || reg_diff=$((reg_diff+1))
+done
+check register_weak_first_wins 0 $reg_bad
+check register_symbols_thread_stable 0 $reg_diff
+cat > "$OUT/reg/def_a.c" <<'CEOF'
+int reg_conflict(void) { return 1; }
+CEOF
+cat > "$OUT/reg/def_b.c" <<'CEOF'
+int reg_conflict(void) { return 2; }
+CEOF
+"$GCC" -c -fPIE "$OUT/reg/def_a.c" -o "$OUT/reg/def_a.o"
+"$GCC" -c -fPIE "$OUT/reg/def_b.c" -o "$OUT/reg/def_b.o"
+reg_msg_bad=0
+for i in 1 2 3 4 5 6; do
+    if err=$("$TLD" -pie --dynamic-linker "$DL" -o "$OUT/reg_bad" \
+        "${CRT_PIE[@]}" "$OUT/reg/def_a.o" "$OUT/reg/def_b.o" -lc "${CRT_PIE_END[@]}" 2>&1); then
+        reg_msg_bad=$((reg_msg_bad+1))
+    else
+        case "$err" in
+            *"first in $OUT/reg/def_a.o, again in $OUT/reg/def_b.o"*) ;;
+            *) reg_msg_bad=$((reg_msg_bad+1)) ;;
+        esac
+    fi
+done
+check register_dup_error_order 0 $reg_msg_bad
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
