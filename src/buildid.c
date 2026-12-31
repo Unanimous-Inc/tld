@@ -429,6 +429,62 @@ static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
     sha1_finish(h, data + off, len - off, len, out);
 }
 
+static void sha1_one_block(uint32_t h[5], const uint8_t *p) {
+#ifdef TLD_SHA1_X86
+    if (sha1_have_ssse3()) { sha1_block_ssse3(h, p); return; }
+#endif
+    sha1_block(h, p);
+}
+
+void sha1_stream_init(Sha1Stream *s) {
+    s->h[0] = 0x67452301; s->h[1] = 0xefcdab89; s->h[2] = 0x98badcfe;
+    s->h[3] = 0x10325476; s->h[4] = 0xc3d2e1f0;
+    s->buflen = 0;
+    s->total = 0;
+}
+
+void sha1_stream_update(Sha1Stream *s, const uint8_t *p, size_t n) {
+    s->total += n;
+    if (s->buflen) {
+        size_t take = 64 - s->buflen;
+        if (take > n) take = n;
+        memcpy(s->buf + s->buflen, p, take);
+        s->buflen += take;
+        p += take;
+        n -= take;
+        if (s->buflen == 64) {
+            sha1_one_block(s->h, s->buf);
+            s->buflen = 0;
+        }
+    }
+    if (n >= 64) {
+        size_t nb = n / 64;
+#ifdef TLD_SHA1_X86
+        if (sha1_have_ssse3()) sha1_blocks_ssse3(s->h, p, nb);
+        else
+#endif
+            for (size_t i = 0; i < nb; i++) sha1_block(s->h, p + 64 * i);
+        p += nb * 64;
+        n -= nb * 64;
+    }
+    if (n) {
+        memcpy(s->buf, p, n);
+        s->buflen = n;
+    }
+}
+
+void sha1_stream_finish(Sha1Stream *s, uint8_t out[20]) {
+    uint8_t tail[128];
+    memset(tail, 0, sizeof(tail));
+    memcpy(tail, s->buf, s->buflen);
+    tail[s->buflen] = 0x80;
+    size_t total = s->buflen + 1 + 8 <= 64 ? 64 : 128;
+    wr64be(tail + total - 8, s->total * 8);
+    sha1_one_block(s->h, tail);
+    if (total == 128) sha1_one_block(s->h, tail + 64);
+    for (int i = 0; i < 5; i++) wr32be(out + 4 * i, s->h[i]);
+}
+
 typedef struct {
     const uint8_t *p;
     size_t len;

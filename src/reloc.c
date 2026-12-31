@@ -1087,6 +1087,14 @@ typedef struct {
     DynWrite *dw;
     _Atomic size_t pending[4];
     uint8_t hash_parts[4][20];
+    int hash_mode;          /* 0 none, 1 quarter tree, 2 stream sha1 */
+    size_t ntasks;
+    size_t *addr_order;
+    unsigned char *item_done;
+    pthread_mutex_t hash_mu;
+    size_t hash_cursor;
+    size_t hash_first;
+    Sha1Stream hash_stream;
 } FuseCtx;
 
 static void copy_task_range(Link *l, const CopyTask *t, uint64_t *lo, uint64_t *hi) {
@@ -1123,7 +1131,29 @@ static void fuse_item_run(FuseCtx *c, size_t ti) {
 
 static void fused_region_task(void *arg, size_t idx) {
     FuseCtx *c = arg;
-    fuse_item_run(c, c->order[idx]);
+    size_t ti = c->order[idx];
+    fuse_item_run(c, ti);
+    if (c->hash_mode == 2)
+        __atomic_store_n(&c->item_done[ti], 1, __ATOMIC_RELEASE);
+}
+
+/* Advance the streaming SHA-1 over every byte that is now final: the
+   address-sorted task list tells where the first unfinished region starts,
+   so everything before it has been written and headers/eh_frame are done. */
+static void stream_advance(FuseCtx *c) {
+    Link *l = c->l;
+    while (c->hash_first < c->ntasks &&
+           __atomic_load_n(&c->item_done[c->addr_order[c->hash_first]], __ATOMIC_ACQUIRE))
+        c->hash_first++;
+    size_t limit = c->hash_first < c->ntasks
+                       ? (size_t)c->items[c->addr_order[c->hash_first]].lo
+                       : (size_t)l->file_size;
+    if (limit > (size_t)l->file_size) limit = (size_t)l->file_size;
+    if (limit > c->hash_cursor) {
+        sha1_stream_update(&c->hash_stream, l->outbuf + c->hash_cursor,
+                           limit - c->hash_cursor);
+        c->hash_cursor = limit;
+    }
 }
 
 /* The worker that writes the last region of an output quarter hashes that
@@ -1141,6 +1171,13 @@ static void overlap_task(void *arg, size_t idx) {
     Link *l = c->l;
     size_t ti = c->order[idx];
     fuse_item_run(c, ti);
+    if (c->hash_mode == 2) {
+        __atomic_store_n(&c->item_done[ti], 1, __ATOMIC_RELEASE);
+        pthread_mutex_lock(&c->hash_mu);
+        stream_advance(c);
+        pthread_mutex_unlock(&c->hash_mu);
+        return;
+    }
     FuseItem *it = &c->items[ti];
     size_t q = (size_t)l->file_size / 4;
     if (!q || it->hi <= it->lo) return;
@@ -1338,9 +1375,22 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     ctx.dyn_next = dyn_next;
     ctx.dw = dw;
 
-    int overlap = build_id_tree_hash_applies(l) && !l->opt.rewrite_endbr &&
-                  l->file_size >= 8;
-    if (!overlap) {
+    int hash_mode = 0;
+    if (!l->opt.rewrite_endbr && l->file_size >= 8) {
+        if (build_id_tree_hash_applies(l)) hash_mode = 1;
+        else if (l->opt.build_id && l->opt.build_id_style == 2) hash_mode = 2;
+    }
+    ctx.hash_mode = hash_mode;
+    ctx.ntasks = ntasks;
+    ctx.addr_order = order;
+    if (hash_mode == 2) {
+        ctx.item_done = xcalloc(ntasks ? ntasks : 1, 1);
+        pthread_mutex_init(&ctx.hash_mu, NULL);
+        sha1_stream_init(&ctx.hash_stream);
+        ctx.hash_cursor = 0;
+        ctx.hash_first = 0;
+    }
+    if (!hash_mode) {
         pool_parallel(fused_region_task, &ctx, ntasks);
     } else {
         /* The eh_frame and eh_frame_hdr regions finish first so that
@@ -1366,23 +1416,34 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
         link_build_headers(l);
         eh_frame_finalize(l);
 
-        size_t q = (size_t)l->file_size / 4;
-        for (size_t c = 0; c < 4; c++) atomic_init(&ctx.pending[c], 0);
-        for (size_t p = 0; p < n2; p++) {
-            FuseItem *it = &items[order2[p]];
-            if (!q || it->hi <= it->lo) continue;
-            size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
-            if (c1 > 3) c1 = 3;
-            for (size_t ch = c0; ch <= c1; ch++) ctx.pending[ch]++;
+        if (hash_mode == 1) {
+            size_t q = (size_t)l->file_size / 4;
+            for (size_t c = 0; c < 4; c++) atomic_init(&ctx.pending[c], 0);
+            for (size_t p = 0; p < n2; p++) {
+                FuseItem *it = &items[order2[p]];
+                if (!q || it->hi <= it->lo) continue;
+                size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
+                if (c1 > 3) c1 = 3;
+                for (size_t ch = c0; ch <= c1; ch++) ctx.pending[ch]++;
+            }
+            for (size_t ch = 0; ch < 4; ch++)
+                if (atomic_load(&ctx.pending[ch]) == 0) hash_quarter(&ctx, ch);
+        } else {
+            stream_advance(&ctx);
         }
-        for (size_t ch = 0; ch < 4; ch++)
-            if (atomic_load(&ctx.pending[ch]) == 0) hash_quarter(&ctx, ch);
         ctx.order = order2;
         pool_parallel(overlap_task, &ctx, n2);
         free(order1);
         free(order2);
         uint8_t digest[20];
-        build_id_tree_combine(ctx.hash_parts, digest);
+        if (hash_mode == 1) {
+            build_id_tree_combine(ctx.hash_parts, digest);
+        } else {
+            stream_advance(&ctx);
+            sha1_stream_finish(&ctx.hash_stream, digest);
+            pthread_mutex_destroy(&ctx.hash_mu);
+            free(ctx.item_done);
+        }
         memcpy(l->build_id_precomputed, digest, 20);
         l->build_id_precomputed_ok = 1;
         l->build_tail_done = 1;
