@@ -24,7 +24,11 @@ static void gc_mark_sym(InputFile *f, uint32_t idx, GcQueue *q) {
     Elf64_Sym *es = &f->syms[idx];
     uint8_t bind = ELF64_ST_BIND(es->st_info);
     if (bind == STB_LOCAL) {
-        uint32_t shndx = input_sym_shndx(f, es);
+        uint32_t shndx = es->st_shndx;
+        if (shndx == SHN_XINDEX) {
+            if (!f->sym_xshndx || idx >= f->sym_nxshndx) return;
+            shndx = f->sym_xshndx[idx];
+        }
         if (shndx == SHN_UNDEF || shndx == SHN_ABS) return;
         if (shndx >= (uint32_t)f->nisec) return;
         gc_push(q, &f->isecs[shndx]);
