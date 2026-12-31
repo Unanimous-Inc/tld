@@ -543,7 +543,7 @@ static RelaTask *bucket_rela_tasks(RelaTask *tasks, size_t n) {
     uint64_t span = hi - lo;
     unsigned shift = 12;
     size_t limit = n > 1024 ? n * 4 : 4096;
-    while (shift < 32 && ((span >> shift) + 1) > limit) shift++;
+    while (shift < 63 && ((span >> shift) + 1) > limit) shift++;
     size_t nbuckets = (size_t)((span >> shift) + 1);
     size_t *counts = xcalloc(nbuckets + 1, sizeof(size_t));
     for (size_t i = 0; i < n; i++)
