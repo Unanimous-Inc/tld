@@ -7,12 +7,25 @@ uint64_t isec_addr(Link *l, InputSection *isec, uint64_t value) {
     if (isec->merge_map) {
         InputSection *base = isec->merge_carrier ? isec->merge_carrier : isec;
         OutSection *os = &l->os[base->outsec];
-        uint64_t e = isec->merge_entsize ? isec->merge_entsize : 1;
-        uint64_t idx = value / e;
-        uint64_t rem = value % e;
         uint64_t off;
-        if (idx < isec->merge_n) off = isec->merge_map[idx] + rem;
-        else off = isec->merge_n ? isec->merge_map[isec->merge_n - 1] : 0;
+        if (isec->merge_orig) {
+            /* SHF_STRINGS: orig holds the start offset of each string,
+               sorted; locate the string containing value. */
+            uint64_t lo = 0, hi = isec->merge_n;
+            while (lo < hi) {
+                uint64_t mid = lo + (hi - lo) / 2;
+                if (isec->merge_orig[mid] <= value) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo == 0) off = isec->merge_n ? isec->merge_map[0] : 0;
+            else off = isec->merge_map[lo - 1] + (value - isec->merge_orig[lo - 1]);
+        } else {
+            uint64_t e = isec->merge_entsize ? isec->merge_entsize : 1;
+            uint64_t idx = value / e;
+            uint64_t rem = value % e;
+            if (idx < isec->merge_n) off = isec->merge_map[idx] + rem;
+            else off = isec->merge_n ? isec->merge_map[isec->merge_n - 1] : 0;
+        }
         return os->vaddr + base->out_off + off;
     }
     OutSection *os = &l->os[isec->outsec];
@@ -21,14 +34,16 @@ uint64_t isec_addr(Link *l, InputSection *isec, uint64_t value) {
 
 typedef struct {
     uint64_t hash;
-    uint32_t off;
+    uint64_t off;
     uint32_t len;
 } MergeEnt;
 
 typedef struct {
     int strings;
-    int outsec;
     uint32_t entsize;
+    uint64_t flags;
+    uint64_t align;
+    int outsec;
     InputSection *carrier;
     Buf buf;
     MergeEnt *ents;
@@ -37,29 +52,37 @@ typedef struct {
     size_t nslots;
 } MergeGroup;
 
-static uint64_t fnv1a64(const void *p, size_t n) {
-    const uint8_t *q = p;
-    uint64_t h = 0x9e3779b97f4a7c15ULL ^ (uint64_t)n;
-    while (n >= 8) {
-        uint64_t v;
-        memcpy(&v, q, 8);
-        q += 8;
-        n -= 8;
-        h ^= v;
-        h *= 0xbf58476d1ce4e5b9ULL;
-        h ^= h >> 29;
-    }
-    if (n) {
-        uint64_t v = 0;
-        for (size_t i = 0; i < n; i++) v |= (uint64_t)q[i] << (8 * i);
-        h ^= v;
-        h *= 0x94d049bb133111ebULL;
-        h ^= h >> 32;
-    }
-    return h ? h : 1;
+static inline uint64_t mix64(uint64_t x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return x ? x : 1;
 }
 
-static uint32_t group_intern(MergeGroup *g, const void *key, uint32_t len) {
+/* Hash words aligned to the buffer; short strings are mostly a single tail
+   load. Length and offset are folded in by the caller through len. */
+static uint64_t merge_hash(const void *p, size_t len) {
+    const uint8_t *q = p;
+    uint64_t h = 0x9E3779B97F4A7C15ULL ^ (uint64_t)len;
+    while (len >= 8) {
+        uint64_t v;
+        memcpy(&v, q, 8);
+        h = (h ^ v) * 0x9E3779B97F4A7C15ULL;
+        h ^= h >> 29;
+        q += 8;
+        len -= 8;
+    }
+    if (len) {
+        uint64_t tail = 0;
+        memcpy(&tail, q, len);
+        h = (h ^ tail) * 0x9E3779B97F4A7C15ULL;
+    }
+    return mix64(h);
+}
+
+static uint64_t group_intern(MergeGroup *g, const void *key, uint32_t len, uint64_t h) {
     if (!g->nslots || (g->nents + 1) * 4 >= g->nslots * 3) {
         size_t ns = g->nslots ? g->nslots * 2 : 256;
         uint32_t *slots = xcalloc(ns, sizeof(uint32_t));
@@ -72,7 +95,6 @@ static uint32_t group_intern(MergeGroup *g, const void *key, uint32_t len) {
         g->slots = slots;
         g->nslots = ns;
     }
-    uint64_t h = fnv1a64(key, len);
     size_t j = (size_t)h & (g->nslots - 1);
     while (g->slots[j]) {
         MergeEnt *e = &g->ents[g->slots[j] - 1];
@@ -80,11 +102,18 @@ static uint32_t group_intern(MergeGroup *g, const void *key, uint32_t len) {
             return e->off;
         j = (j + 1) & (g->nslots - 1);
     }
-    if (g->entsize > 1) {
-        size_t pad = ALIGN_UP(g->buf.len, g->entsize) - g->buf.len;
-        if (pad) buf_zero(&g->buf, pad);
+    {
+        uint64_t a = g->align, b = g->entsize;
+        while (b) { uint64_t t = a % b; a = b; b = t; }
+        uint64_t es = g->align && g->entsize
+                          ? (g->align / a) * g->entsize
+                          : (g->align > g->entsize ? g->align : g->entsize);
+        if (es > 1) {
+            size_t pad = (size_t)(((g->buf.len + es - 1) / es) * es - g->buf.len);
+            if (pad) buf_zero(&g->buf, pad);
+        }
     }
-    uint32_t off = (uint32_t)g->buf.len;
+    uint64_t off = g->buf.len;
     buf_append(&g->buf, key, len);
     if (g->nents == g->capents) {
         g->capents = g->capents ? g->capents * 2 : 64;
@@ -98,67 +127,114 @@ static uint32_t group_intern(MergeGroup *g, const void *key, uint32_t len) {
     return off;
 }
 
+static void mark_reloc_targets(InputFile *f, uint8_t *targets) {
+    memset(targets, 0, (size_t)f->nisec);
+    for (int si = 0; si < f->nisec; si++) {
+        Elf64_Shdr *rsh = &f->shdrs[si];
+        if (rsh->sh_type != SHT_RELA && rsh->sh_type != SHT_REL) continue;
+        if (rsh->sh_info < (uint32_t)f->nisec) targets[rsh->sh_info] = 1;
+    }
+}
+
+static MergeGroup *find_group(MergeGroup **groups, int *ngroups, InputSection *is,
+                              int strings, uint32_t es) {
+    uint64_t f = is->flags & (SHF_WRITE | SHF_EXECINSTR | SHF_ALLOC);
+    uint64_t align = is->align ? is->align : 1;
+    for (int k = 0; k < *ngroups; k++) {
+        MergeGroup *g = &(*groups)[k];
+        if (g->strings == strings && g->entsize == es && g->flags == f &&
+            g->outsec == is->outsec && g->align == align)
+            return g;
+    }
+    MergeGroup *ng = xrealloc(*groups, (size_t)(*ngroups + 1) * sizeof(MergeGroup));
+    *groups = ng;
+    MergeGroup *g = &ng[(*ngroups)++];
+    memset(g, 0, sizeof(*g));
+    g->strings = strings;
+    g->entsize = es;
+    g->flags = f;
+    g->align = align;
+    g->outsec = is->outsec;
+    g->carrier = is;
+    return g;
+}
+
 void merge_sections(Link *l) {
-    MergeGroup groups[16];
-    memset(groups, 0, sizeof(groups));
+    MergeGroup *groups = NULL;
     int ngroups = 0;
+    uint8_t *rel_targets = NULL;
+    int rel_cap = 0;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
+        int rel_ready = 0;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             if (is->discarded || is->folded || is->outsec < 0) continue;
             if (!(is->flags & SHF_MERGE)) continue;
             if (is->type == SHT_NOBITS || !is->data || is->size == 0) continue;
+            if (is->size > UINT32_MAX) continue;
+            if (!rel_ready) {
+                if (rel_cap < f->nisec) {
+                    rel_cap = f->nisec;
+                    rel_targets = xrealloc(rel_targets, (size_t)rel_cap);
+                }
+                mark_reloc_targets(f, rel_targets);
+                rel_ready = 1;
+            }
+            if (rel_targets[is->index]) continue;
             uint32_t es = is->entsize ? is->entsize : 1;
             int strings = (is->flags & SHF_STRINGS) != 0;
             if (strings && es != 1) continue;
             if (!strings && (is->size % es) != 0) continue;
-            MergeGroup *g = NULL;
-            for (int k = 0; k < ngroups; k++) {
-                if (groups[k].entsize == es && groups[k].strings == strings &&
-                    groups[k].outsec == is->outsec) {
-                    g = &groups[k];
-                    break;
-                }
-            }
-            if (!g) {
-                if (ngroups >= 16) continue;
-                g = &groups[ngroups++];
-                g->entsize = es;
-                g->strings = strings;
-                g->outsec = is->outsec;
-                g->carrier = is;
-            }
+            MergeGroup *g = find_group(&groups, &ngroups, is, strings, es);
             if (g->carrier == is) {
                 is->merge_carrier = is;
             } else {
                 is->merge_carrier = g->carrier;
                 is->outsec = g->carrier->outsec;
+                if (is->align > g->carrier->align) g->carrier->align = is->align;
             }
-            uint64_t n = is->size / es;
-            uint32_t *map = xmalloc((n ? n : 1) * sizeof(uint32_t));
             if (strings) {
+                size_t cap = 16;
+                uint64_t *orig = xmalloc(cap * sizeof(uint64_t));
+                uint64_t *map = xmalloc(cap * sizeof(uint64_t));
+                size_t n = 0;
                 size_t p = 0;
                 while (p < is->size) {
                     const uint8_t *s = is->data + p;
-                    size_t maxlen = is->size - p;
-                    const uint8_t *z = memchr(s, 0, maxlen);
-                    size_t sl = z ? (size_t)(z - s) : maxlen;
-                    size_t keylen = (sl < maxlen) ? sl + 1 : sl;
-                    uint32_t off = group_intern(g, s, (uint32_t)keylen);
-                    for (size_t k = 0; k <= sl && p + k < is->size; k++)
-                        map[p + k] = off + (uint32_t)k;
-                    if (keylen == 0) break;
+                    const uint8_t *nul = memchr(s, 0, is->size - p);
+                    size_t sl = nul ? (size_t)(nul - s) : is->size - p;
+                    size_t keylen = nul ? sl + 1 : sl;
+                    uint64_t h = merge_hash(s, keylen);
+                    uint64_t off = group_intern(g, s, (uint32_t)keylen, h);
+                    if (n == cap) {
+                        cap *= 2;
+                        orig = xrealloc(orig, cap * sizeof(uint64_t));
+                        map = xrealloc(map, cap * sizeof(uint64_t));
+                    }
+                    orig[n] = p;
+                    map[n] = off;
+                    n++;
+                    if (!nul) break;
                     p += keylen;
                 }
+                is->merge_map = map;
+                is->merge_orig = orig;
+                is->merge_n = n;
+                is->merge_entsize = 1;
             } else {
-                for (uint64_t e = 0; e < n; e++)
-                    map[e] = group_intern(g, is->data + e * es, es);
+                uint64_t n = is->size / es;
+                uint64_t *map = xmalloc((n ? n : 1) * sizeof(uint64_t));
+                for (uint64_t e = 0; e < n; e++) {
+                    const uint8_t *s = is->data + e * es;
+                    uint64_t h = merge_hash(s, es);
+                    map[e] = group_intern(g, s, es, h);
+                }
+                is->merge_map = map;
+                is->merge_n = n;
+                is->merge_entsize = es;
             }
-            is->merge_map = map;
-            is->merge_n = n;
-            is->merge_entsize = es;
         }
     }
     for (int k = 0; k < ngroups; k++) {
@@ -170,4 +246,6 @@ void merge_sections(Link *l) {
         free(g->ents);
         free(g->slots);
     }
+    free(groups);
+    free(rel_targets);
 }
