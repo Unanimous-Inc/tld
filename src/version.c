@@ -565,6 +565,7 @@ typedef struct {
 typedef struct {
     ExactEnt *slots;
     size_t cap;
+    size_t count;
 } ExactMap;
 
 typedef struct {
@@ -603,10 +604,18 @@ static void exact_map_add(ExactMap *m, const char *pat, VersionNode *node,
         i = (i + 1) & (m->cap - 1);
     }
     m->slots[i] = (ExactEnt){ .pat = pat, .node = node, .len = len, .order = order };
+    m->count++;
 }
 
 static ExactEnt *exact_map_find(ExactMap *m, const char *name, uint32_t len) {
-    if (!m->cap) return NULL;
+    if (!m->cap || !m->count) return NULL;
+    if (m->cap <= 32) {
+        for (size_t i = 0; i < m->cap; i++) {
+            ExactEnt *e = &m->slots[i];
+            if (e->pat && e->len == len && memcmp(e->pat, name, len) == 0) return e;
+        }
+        return NULL;
+    }
     size_t i = hash_bytes(name, len) & (m->cap - 1);
     for (size_t probes = 0; probes < m->cap; probes++) {
         ExactEnt *e = &m->slots[i];
@@ -668,57 +677,82 @@ static void ver_matcher_build(VerMatcher *vm, Link *l) {
     wild_ac_build(lists, counts, &vm->ac);
 }
 
+typedef struct {
+    Link *l;
+    VerMatcher *vm;
+    uint8_t *flags;
+} VerArg;
+
+static void ver_task(void *arg, size_t si) {
+    VerArg *va = arg;
+    Link *l = va->l;
+    VerMatcher *vm = va->vm;
+    Symbol *s = l->sym_all[si];
+    if (s->state != 1 && s->state != 3 && s->state != 4) return;
+    const char *base;
+    size_t blen, vlen;
+    const char *ver;
+    int hidden;
+    if (split_symver(s->name, &base, &blen, &ver, &vlen, &hidden)) {
+        VersionNode *node = find_ver_node(l, ver, vlen);
+        if (!node || node->index <= 0) {
+            if (l->ver_nodes) {
+                va->flags[si] = 2;
+                return;
+            }
+            s->ver_base = xstrndup(base, blen);
+            s->ver_idx = 0;
+            s->ver_hidden = hidden;
+            s->ver_local = 0;
+            return;
+        }
+        s->ver_base = xstrndup(base, blen);
+        s->ver_idx = node->index;
+        s->ver_hidden = hidden;
+        s->ver_local = 0;
+        return;
+    }
+    uint64_t seen = vm->ac.built ? wild_ac_scan(&vm->ac, s->name, s->name_len) : 0;
+    ExactEnt *ge = exact_map_find(&vm->global, s->name, s->name_len);
+    ExactEnt *le = exact_map_find(&vm->local, s->name, s->name_len);
+    VersionNode *matched = NULL;
+    if (ge) matched = wild_match_node(vm->gwild, vm->ngwild, s->name, ge->order, seen);
+    if (!matched && ge) matched = ge->node;
+    if (!matched && !le)
+        matched = wild_match_node(vm->gwild, vm->ngwild, s->name, UINT32_MAX, seen);
+    if (matched) {
+        s->ver_idx = matched->index;
+        s->ver_hidden = 0;
+        if (s->state == 1 && !s->is_abs &&
+            s->visibility != STV_HIDDEN &&
+            (s->binding == STB_GLOBAL || s->binding == STB_WEAK) &&
+            !sym_lib_excluded(l, s))
+            va->flags[si] = 1;
+        return;
+    }
+    if (le || wild_match_node(vm->lwild, vm->nlwild, s->name,
+                              le ? le->order : UINT32_MAX, seen))
+        s->ver_local = 1;
+}
+
 void version_apply(Link *l) {
     VerMatcher vm;
     ver_matcher_build(&vm, l);
-    for (size_t si = 0; si < l->nsym_all; si++) {
-        Symbol *s = l->sym_all[si];
-        if (s->state != 1 && s->state != 3 && s->state != 4) continue;
-        const char *base;
-        size_t blen, vlen;
-        const char *ver;
-        int hidden;
-        if (split_symver(s->name, &base, &blen, &ver, &vlen, &hidden)) {
-            VersionNode *node = find_ver_node(l, ver, vlen);
-            if (!node || node->index <= 0) {
-                if (l->ver_nodes)
-                    die("version node not found for symbol '%s'", s->name);
-                s->ver_base = xstrndup(base, blen);
-                s->ver_idx = 0;
-                s->ver_hidden = hidden;
-                s->ver_local = 0;
-                continue;
-            }
-            s->ver_base = xstrndup(base, blen);
-            s->ver_idx = node->index;
-            s->ver_hidden = hidden;
-            s->ver_local = 0;
-            continue;
-        }
-        uint64_t seen = vm.ac.built ? wild_ac_scan(&vm.ac, s->name, s->name_len) : 0;
-        ExactEnt *ge = exact_map_find(&vm.global, s->name, s->name_len);
-        ExactEnt *le = exact_map_find(&vm.local, s->name, s->name_len);
-        VersionNode *matched = NULL;
-        if (ge) matched = wild_match_node(vm.gwild, vm.ngwild, s->name, ge->order, seen);
-        if (!matched && ge) matched = ge->node;
-        if (!matched && !le)
-            matched = wild_match_node(vm.gwild, vm.ngwild, s->name, UINT32_MAX, seen);
-        if (matched) {
-            s->ver_idx = matched->index;
-            s->ver_hidden = 0;
-            if (s->state == 1 && !s->is_abs &&
-                s->visibility != STV_HIDDEN &&
-                (s->binding == STB_GLOBAL || s->binding == STB_WEAK) &&
-                !sym_lib_excluded(l, s)) {
+    if (l->nsym_all) {
+        uint8_t *flags = xcalloc(l->nsym_all, 1);
+        VerArg va = { .l = l, .vm = &vm, .flags = flags };
+        pool_parallel(ver_task, &va, l->nsym_all);
+        for (size_t si = 0; si < l->nsym_all; si++) {
+            uint8_t f = flags[si];
+            if (!f) continue;
+            Symbol *s = l->sym_all[si];
+            if (f & 2) die("version node not found for symbol '%s'", s->name);
+            if (f & 1) {
                 sym_ensure_dynsym(l, s);
                 s->is_exported = 1;
             }
-            continue;
         }
-        int is_local = 0;
-        if (le || wild_match_node(vm.lwild, vm.nlwild, s->name, le ? le->order : UINT32_MAX, seen))
-            is_local = 1;
-        if (is_local) s->ver_local = 1;
+        free(flags);
     }
     free(vm.global.slots);
     free(vm.local.slots);

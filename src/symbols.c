@@ -820,6 +820,7 @@ static size_t dso_ver_cap;
 static DsoVerSlot *dso_def_slots;
 static size_t dso_def_cap;
 static int dso_ver_ready;
+static int dso_ver_full_ready;
 
 static void dso_ver_reset_state(void) {
     free(dso_ver_slots);
@@ -829,6 +830,7 @@ static void dso_ver_reset_state(void) {
     dso_def_slots = NULL;
     dso_def_cap = 0;
     dso_ver_ready = 0;
+    dso_ver_full_ready = 0;
 }
 
 static uint32_t dso_ver_hash(const char *name, size_t nlen,
@@ -999,6 +1001,40 @@ static void dso_ver_build(Link *l) {
                 break;
             }
         }
+        for (size_t i = 1; i < f->ndynsyms; i++) {
+            Elf64_Sym *ds = &f->dynsyms[i];
+            if (ds->st_shndx == SHN_UNDEF || !ds->st_name) continue;
+            const char *nm = dso_str(f->dynstr, f->dynstr_size, ds->st_name);
+            if (!nm || !nm[0]) continue;
+            size_t nlen = strlen(nm);
+            int hidden = 0;
+            if (versym && i < nversym)
+                hidden = (versym[i] & 0x8000) != 0;
+            if (!hidden)
+                dso_ver_insert(dso_def_slots, dso_def_cap, nm, nlen, NULL, 0,
+                               f, (uint32_t)i);
+        }
+    }
+}
+
+static void dso_ver_build_full(Link *l) {
+    if (dso_ver_full_ready) return;
+    dso_ver_full_ready = 1;
+    for (size_t di = 0; di < l->ndsos; di++) {
+        InputFile *f = l->dsos[di];
+        if (!f->dynsyms || !f->dynstr) continue;
+        const uint16_t *versym = NULL;
+        size_t nversym = 0;
+        for (int i = 0; i < f->nisec; i++) {
+            Elf64_Shdr *sh = &f->shdrs[i];
+            if (sh->sh_type == SHT_GNU_versym &&
+                sh->sh_offset <= f->size &&
+                sh->sh_size <= f->size - sh->sh_offset) {
+                versym = (const uint16_t *)(f->data + sh->sh_offset);
+                nversym = sh->sh_size / sizeof(uint16_t);
+                break;
+            }
+        }
         uint32_t maxver = 0;
         const char **vernames = dso_version_names(f, &maxver);
         for (size_t i = 1; i < f->ndynsyms; i++) {
@@ -1009,10 +1045,8 @@ static void dso_ver_build(Link *l) {
             size_t nlen = strlen(nm);
             const char *ver = NULL;
             size_t vlen = 0;
-            int hidden = 0;
             if (versym && i < nversym) {
                 uint16_t raw = versym[i];
-                hidden = (raw & 0x8000) != 0;
                 uint32_t vi = raw & 0x7fff;
                 if (vi >= 2 && vi <= maxver && vernames && vernames[vi]) {
                     ver = vernames[vi];
@@ -1021,9 +1055,6 @@ static void dso_ver_build(Link *l) {
             }
             dso_ver_insert(dso_ver_slots, dso_ver_cap, nm, nlen, ver, vlen,
                            f, (uint32_t)i);
-            if (!hidden)
-                dso_ver_insert(dso_def_slots, dso_def_cap, nm, nlen, NULL, 0,
-                               f, (uint32_t)i);
         }
         free(vernames);
     }
@@ -1033,6 +1064,7 @@ static int dso_lookup_versioned(Link *l, const char *name, size_t len, DsoHit *o
     dso_ver_build(l);
     const char *at = memchr(name, '@', len);
     if (at) {
+        dso_ver_build_full(l);
         size_t blen = (size_t)(at - name);
         const char *ver = at + 1;
         size_t vlen = len - blen - 1;
@@ -1207,21 +1239,31 @@ static void sym_sort_canon(Symbol **all, size_t n) {
         a[i].key = all[i]->canon_min;
         a[i].sym = all[i];
     }
-    for (int shift = 0; shift < 64; shift += 8) {
-        size_t count[256] = {0};
+    uint64_t mx = 0;
+    for (size_t i = 0; i < n; i++)
+        if (a[i].key > mx) mx = a[i].key;
+    int passes = 0;
+    while (mx) { passes++; mx >>= 16; }
+    if (!passes) passes = 1;
+    size_t *count = xmalloc(65536 * sizeof(size_t));
+    for (int pi = 0; pi < passes; pi++) {
+        int shift = pi * 16;
+        memset(count, 0, 65536 * sizeof(size_t));
         for (size_t i = 0; i < n; i++)
-            count[(a[i].key >> shift) & 0xff]++;
-        size_t pos[256], sum = 0;
-        for (int bkt = 0; bkt < 256; bkt++) {
-            pos[bkt] = sum;
-            sum += count[bkt];
+            count[(a[i].key >> shift) & 0xffff]++;
+        size_t sum = 0;
+        for (int bkt = 0; bkt < 65536; bkt++) {
+            size_t c = count[bkt];
+            count[bkt] = sum;
+            sum += c;
         }
         for (size_t i = 0; i < n; i++)
-            b[pos[(a[i].key >> shift) & 0xff]++] = a[i];
+            b[count[(a[i].key >> shift) & 0xffff]++] = a[i];
         SymKey *t = a;
         a = b;
         b = t;
     }
+    free(count);
     for (size_t i = 0; i < n; i++) all[i] = a[i].sym;
     free(a);
     free(b);
@@ -1230,6 +1272,31 @@ static void sym_sort_canon(Symbol **all, size_t n) {
         while (j < n && all[j]->canon_min == all[i]->canon_min) j++;
         if (j - i > 1) qsort(all + i, j - i, sizeof(Symbol *), sym_name_cmp);
         i = j;
+    }
+}
+
+typedef struct { Symbol **v; size_t n, cap; } SymVec;
+
+typedef struct {
+    Symbol **all;
+    size_t nall, per;
+    SymVec *vecs;
+} UndefArg;
+
+static void undef_collect_task(void *arg, size_t ci) {
+    UndefArg *ua = arg;
+    size_t start = ci * ua->per;
+    size_t end = start + ua->per;
+    if (end > ua->nall) end = ua->nall;
+    SymVec *v = &ua->vecs[ci];
+    for (size_t i = start; i < end; i++) {
+        Symbol *s = ua->all[i];
+        if (s->state != 0) continue;
+        if (v->n == v->cap) {
+            v->cap = v->cap ? v->cap * 2 : 64;
+            v->v = xrealloc(v->v, v->cap * sizeof(Symbol *));
+        }
+        v->v[v->n++] = s;
     }
 }
 
@@ -1257,8 +1324,29 @@ void sym_finalize(Link *l) {
     Symbol **all = l->sym_all;
     size_t nall = l->nsym_all;
     nundef_deferred = 0;
-    for (size_t ai = 0; ai < nall; ai++) {
-        Symbol *s = all[ai];
+    size_t ncand = 0;
+    Symbol **cand = xmalloc((nall + 1) * sizeof(Symbol *));
+    {
+        size_t nchunks = (size_t)pool_workers() * 4;
+        if (nchunks < 1) nchunks = 1;
+        if (nchunks > nall) nchunks = nall ? nall : 1;
+        size_t per = (nall + nchunks - 1) / nchunks;
+        if (!per) per = 1;
+        UndefArg ua = { .all = all, .nall = nall, .per = per,
+                        .vecs = xcalloc(nchunks, sizeof(SymVec)) };
+        pool_parallel(undef_collect_task, &ua, nchunks);
+        for (size_t ci = 0; ci < nchunks; ci++) {
+            SymVec *v = &ua.vecs[ci];
+            if (v->n) {
+                memcpy(cand + ncand, v->v, v->n * sizeof(Symbol *));
+                ncand += v->n;
+            }
+            free(v->v);
+        }
+        free(ua.vecs);
+    }
+    for (size_t ai = 0; ai < ncand; ai++) {
+        Symbol *s = cand[ai];
         if (s->state != 0) continue;
         if (is_linker_defined(s->name)) {
             s->state = 5;
@@ -1422,6 +1510,7 @@ void sym_finalize(Link *l) {
         }
     }
     common_alloc(l);
+    free(cand);
 }
 
 void sym_finalize_addrs(Link *l) {
