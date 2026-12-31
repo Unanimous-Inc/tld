@@ -659,12 +659,26 @@ int parse_elf_file(InputFile *f) {
                 is->flags &= ~(uint64_t)SHF_COMPRESSED;
             }
             if (sh->sh_type == SHT_SYMTAB) {
+                size_t nsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
+                size_t sym_bytes = nsyms * sizeof(Elf64_Sym);
+                if ((sh->sh_flags & SHF_COMPRESSED) && !(sh->sh_flags & SHF_ALLOC)) {
+                    /* is->data is the decompressed copy sized is->size */
+                    if (sym_bytes > is->size)
+                        die("%s: symbol table out of range", f->path);
+                } else if (sh->sh_offset > f->size ||
+                           sh->sh_size > f->size - sh->sh_offset ||
+                           sym_bytes > sh->sh_size) {
+                    die("%s: symbol table out of range", f->path);
+                }
                 f->syms = (Elf64_Sym *)is->data;
-                f->nsyms = sh->sh_entsize ? sh->sh_size / sh->sh_entsize : 0;
+                f->nsyms = nsyms;
                 f->nglobal_entries = sh->sh_info <= f->nsyms ? f->nsyms - sh->sh_info : f->nsyms;
                 if (sh->sh_link < (uint32_t)f->nisec) {
-                    f->strtab = (const char *)(f->data + f->shdrs[sh->sh_link].sh_offset);
-                    f->strtab_size = f->shdrs[sh->sh_link].sh_size;
+                    Elf64_Shdr *ss = &f->shdrs[sh->sh_link];
+                    if (ss->sh_offset > f->size || ss->sh_size > f->size - ss->sh_offset)
+                        die("%s: string table out of range", f->path);
+                    f->strtab = (const char *)(f->data + ss->sh_offset);
+                    f->strtab_size = ss->sh_size;
                 }
             }
             if (sh->sh_type == SHT_SYMTAB_SHNDX && xshndx_i < 0 &&
@@ -732,12 +746,6 @@ int parse_elf_file(InputFile *f) {
             for (int i = 0; i < f->nisec; i++)
                 if (f->shdrs[i].sh_type == SHT_GROUP) ng++;
             if (ng) {
-                if ((const uint8_t *)f->syms >= f->data) {
-                    size_t sym_off = (size_t)((const uint8_t *)f->syms - f->data);
-                    if (sym_off > f->size ||
-                        f->nsyms > (f->size - sym_off) / sizeof(Elf64_Sym))
-                        die("%s: symbol table out of range", f->path);
-                }
                 ComdatGroup *cg = thread_alloc((size_t)ng * sizeof(ComdatGroup));
                 int n = 0;
                 for (int i = 0; i < f->nisec; i++) {
