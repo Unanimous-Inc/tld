@@ -324,21 +324,85 @@ static void sha1_blocks_ssse3(uint32_t *h, const uint8_t *p, size_t n) {
 }
 #endif
 
-static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
-    uint32_t h[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
-    size_t off = 0;
 #ifdef TLD_SHA1_X86
+/* Four independent SHA-1 streams in one SSE register: the tree hash's four
+ * chunks advance through identical block indices, so one lane per chunk
+ * hashes four blocks per round. */
+__attribute__((target("ssse3")))
+static void sha1_blocks4_ssse3(uint32_t h[4][5], const uint8_t *p0,
+                               const uint8_t *p1, const uint8_t *p2,
+                               const uint8_t *p3, size_t nblk) {
+    const __m128i shuf = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8,
+                                       15, 14, 13, 12);
+    __m128i a = _mm_setr_epi32((int)h[0][0], (int)h[1][0], (int)h[2][0], (int)h[3][0]);
+    __m128i b = _mm_setr_epi32((int)h[0][1], (int)h[1][1], (int)h[2][1], (int)h[3][1]);
+    __m128i c = _mm_setr_epi32((int)h[0][2], (int)h[1][2], (int)h[2][2], (int)h[3][2]);
+    __m128i d = _mm_setr_epi32((int)h[0][3], (int)h[1][3], (int)h[2][3], (int)h[3][3]);
+    __m128i e = _mm_setr_epi32((int)h[0][4], (int)h[1][4], (int)h[2][4], (int)h[3][4]);
+    for (size_t blk = 0; blk < nblk; blk++) {
+        __m128i W[80];
+        for (int q = 0; q < 4; q++) {
+            size_t off = blk * 64 + (size_t)q * 16;
+            __m128i v0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p0 + off)), shuf);
+            __m128i v1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p1 + off)), shuf);
+            __m128i v2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p2 + off)), shuf);
+            __m128i v3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p3 + off)), shuf);
+            __m128i t0 = _mm_unpacklo_epi32(v0, v1);
+            __m128i t1 = _mm_unpacklo_epi32(v2, v3);
+            __m128i t2 = _mm_unpackhi_epi32(v0, v1);
+            __m128i t3 = _mm_unpackhi_epi32(v2, v3);
+            W[4 * q + 0] = _mm_unpacklo_epi64(t0, t1);
+            W[4 * q + 1] = _mm_unpackhi_epi64(t0, t1);
+            W[4 * q + 2] = _mm_unpacklo_epi64(t2, t3);
+            W[4 * q + 3] = _mm_unpackhi_epi64(t2, t3);
+        }
+        for (int i = 16; i < 80; i++) {
+            __m128i x = _mm_xor_si128(_mm_xor_si128(W[i - 3], W[i - 8]),
+                                      _mm_xor_si128(W[i - 14], W[i - 16]));
+            W[i] = _mm_or_si128(_mm_slli_epi32(x, 1), _mm_srli_epi32(x, 31));
+        }
+        __m128i A = a, B = b, C = c, D = d, E = e;
+#define SHA1_RV(f, k, i) do { \
+        __m128i t = _mm_add_epi32(_mm_add_epi32( \
+                _mm_or_si128(_mm_slli_epi32(A, 5), _mm_srli_epi32(A, 27)), f(B, C, D)), \
+            _mm_add_epi32(E, _mm_add_epi32(W[i], _mm_set1_epi32((int)(k))))); \
+        E = D; D = C; C = _mm_or_si128(_mm_slli_epi32(B, 30), _mm_srli_epi32(B, 2)); \
+        B = A; A = t; } while (0)
+#define SHA1_FV0(B, C, D) _mm_xor_si128(_mm_and_si128(B, _mm_xor_si128(C, D)), D)
+#define SHA1_FV1(B, C, D) _mm_xor_si128(_mm_xor_si128(B, C), D)
+#define SHA1_FV2(B, C, D) _mm_or_si128(_mm_and_si128(B, C), _mm_and_si128(D, _mm_or_si128(B, C)))
+        for (int i = 0; i < 20; i++) SHA1_RV(SHA1_FV0, 0x5a827999u, i);
+        for (int i = 20; i < 40; i++) SHA1_RV(SHA1_FV1, 0x6ed9eba1u, i);
+        for (int i = 40; i < 60; i++) SHA1_RV(SHA1_FV2, 0x8f1bbcdcu, i);
+        for (int i = 60; i < 80; i++) SHA1_RV(SHA1_FV1, 0xca62c1d6u, i);
+#undef SHA1_RV
+#undef SHA1_FV0
+#undef SHA1_FV1
+#undef SHA1_FV2
+        a = _mm_add_epi32(a, A); b = _mm_add_epi32(b, B); c = _mm_add_epi32(c, C);
+        d = _mm_add_epi32(d, D); e = _mm_add_epi32(e, E);
+    }
+    uint32_t v[4] __attribute__((aligned(16)));
+    _mm_store_si128((__m128i *)v, a); for (int i = 0; i < 4; i++) h[i][0] = v[i];
+    _mm_store_si128((__m128i *)v, b); for (int i = 0; i < 4; i++) h[i][1] = v[i];
+    _mm_store_si128((__m128i *)v, c); for (int i = 0; i < 4; i++) h[i][2] = v[i];
+    _mm_store_si128((__m128i *)v, d); for (int i = 0; i < 4; i++) h[i][3] = v[i];
+    _mm_store_si128((__m128i *)v, e); for (int i = 0; i < 4; i++) h[i][4] = v[i];
+}
+
+static int sha1_have_ssse3(void) {
     static int use_ssse3 = -1;
     if (use_ssse3 < 0) {
         __builtin_cpu_init();
         use_ssse3 = __builtin_cpu_supports("ssse3") && __builtin_cpu_supports("sse4.1");
     }
-    if (use_ssse3 && len >= 64) {
-        size_t nb = len / 64;
-        sha1_blocks_ssse3(h, data, nb);
-        off = nb * 64;
-    }
+    return use_ssse3;
+}
 #endif
+
+static void sha1_finish(uint32_t h[5], const uint8_t *data, size_t len,
+                        uint64_t total_len, uint8_t out[20]) {
+    size_t off = 0;
     for (; off + 64 <= len; off += 64) sha1_block(h, data + off);
     uint8_t tail[128];
     memset(tail, 0, sizeof(tail));
@@ -346,10 +410,23 @@ static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
     memcpy(tail, data + off, rem);
     tail[rem] = 0x80;
     size_t total = rem + 1 + 8 <= 64 ? 64 : 128;
-    wr64be(tail + total - 8, (uint64_t)len * 8);
+    wr64be(tail + total - 8, total_len * 8);
     sha1_block(h, tail);
     if (total == 128) sha1_block(h, tail + 64);
     for (int i = 0; i < 5; i++) wr32be(out + 4 * i, h[i]);
+}
+
+static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
+    uint32_t h[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
+    size_t off = 0;
+#ifdef TLD_SHA1_X86
+    if (sha1_have_ssse3() && len >= 64) {
+        size_t nb = len / 64;
+        sha1_blocks_ssse3(h, data, nb);
+        off = nb * 64;
+    }
+#endif
+    sha1_finish(h, data + off, len - off, len, out);
 }
 
 typedef struct {
@@ -363,6 +440,13 @@ static void sha1_part_task(void *arg, size_t idx) {
     sha1_hash(parts[idx].p, parts[idx].len, parts[idx].out);
 }
 
+#ifdef TLD_SHA1_X86
+static void sha1_lane_init(uint32_t h[5]) {
+    h[0] = 0x67452301; h[1] = 0xefcdab89; h[2] = 0x98badcfe;
+    h[3] = 0x10325476; h[4] = 0xc3d2e1f0;
+}
+#endif
+
 static void sha1_tree_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
     Sha1Part parts[4];
     size_t chunk = len / 4;
@@ -370,7 +454,21 @@ static void sha1_tree_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
         parts[i].p = data + chunk * (size_t)i;
         parts[i].len = i == 3 ? len - chunk * 3 : chunk;
     }
-    pool_parallel(sha1_part_task, parts, 4);
+#ifdef TLD_SHA1_X86
+    if (sha1_have_ssse3()) {
+        uint32_t h[4][5];
+        for (int i = 0; i < 4; i++) sha1_lane_init(h[i]);
+        size_t common = (chunk / 64) * 64;
+        sha1_blocks4_ssse3(h, parts[0].p, parts[1].p, parts[2].p, parts[3].p,
+                           common / 64);
+        for (int i = 0; i < 4; i++)
+            sha1_finish(h[i], parts[i].p + common, parts[i].len - common,
+                        parts[i].len, parts[i].out);
+    } else
+#endif
+    {
+        pool_parallel(sha1_part_task, parts, 4);
+    }
     uint8_t joined[80];
     for (int i = 0; i < 4; i++) memcpy(joined + 20 * i, parts[i].out, 20);
     sha1_hash(joined, sizeof(joined), out);
