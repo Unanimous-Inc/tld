@@ -988,9 +988,7 @@ static void dso_ver_build(Link *l) {
             }
         }
         uint32_t maxver = 0;
-        /* Big-endian DSO version definitions are not swapped to host order by
-           the input normalizers, so those targets keep base-name matching. */
-        const char **vernames = f->be ? NULL : dso_version_names(f, &maxver);
+        const char **vernames = dso_version_names(f, &maxver);
         for (size_t i = 1; i < f->ndynsyms; i++) {
             Elf64_Sym *ds = &f->dynsyms[i];
             if (ds->st_shndx == SHN_UNDEF || !ds->st_name) continue;
