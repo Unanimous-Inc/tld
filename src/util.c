@@ -319,6 +319,21 @@ char *tld_demangle(const char *name) {
     return (char *)d.out.p;
 }
 
+static int huge_pages_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        cached = 0;
+        FILE *f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r");
+        if (f) {
+            char buf[64];
+            if (fgets(buf, sizeof buf, f) && !strstr(buf, "[never]"))
+                cached = 1;
+            fclose(f);
+        }
+    }
+    return cached;
+}
+
 void *huge_alloc(size_t n) {
     size_t len = ALIGN_UP(n ? n : 1, 2u * 1024 * 1024);
     size_t total = len + 2u * 1024 * 1024;
@@ -331,7 +346,8 @@ void *huge_alloc(size_t n) {
     if (base + total > end) munmap((void *)end, base + total - end);
     madvise((void *)aligned, len, MADV_HUGEPAGE);
 #ifdef MADV_POPULATE_READ
-    madvise((void *)aligned, len, MADV_POPULATE_READ);
+    if (huge_pages_enabled())
+        madvise((void *)aligned, len, MADV_POPULATE_READ);
 #endif
     return (void *)aligned;
 }
