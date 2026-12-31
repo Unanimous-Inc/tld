@@ -771,6 +771,29 @@ static void reloc_apply_task(void *arg, size_t idx) {
                     __builtin_prefetch(f->symmap[ni], 0, 1);
             }
         }
+        if (ri + 8 < n) {
+            const Elf64_Rela *rn = &rels[ri + 8];
+            if (ELF64_R_TYPE(rn->r_info) != R_X86_64_NONE) {
+                uint32_t sn = ELF64_R_SYM(rn->r_info);
+                if (sn && sn < f->nsyms) {
+                    Elf64_Sym *esn = &f->syms[sn];
+                    if (ELF64_ST_BIND(esn->st_info) != STB_LOCAL) {
+                        Symbol *gsn = f->symmap ? f->symmap[sn] : NULL;
+                        if (gsn) {
+                            __builtin_prefetch(gsn, 0, 1);
+                            __builtin_prefetch(&gsn->final_addr, 0, 1);
+                        }
+                    } else {
+                        uint32_t shndx = input_sym_shndx(f, esn);
+                        if (shndx < (uint32_t)f->nisec)
+                            __builtin_prefetch(&f->isecs[shndx], 0, 1);
+                    }
+                }
+                uint64_t Pn = tos->vaddr + target->out_off + rn->r_offset;
+                if (Pn >= l->base_addr && Pn - l->base_addr < l->outbuf_size)
+                    __builtin_prefetch(l->outbuf + (Pn - l->base_addr), 1, 1);
+            }
+        }
         const Elf64_Rela *r = &rels[ri];
         uint32_t type = ELF64_R_TYPE(r->r_info);
         uint32_t symidx = ELF64_R_SYM(r->r_info);
