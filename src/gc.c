@@ -156,6 +156,11 @@ typedef struct {
     size_t seencap, nseen;
 } GcBatch;
 
+static uint32_t gc_batch_hash(uint32_t id) {
+    uint32_t x = id * 2654435761u;
+    return x ^ (x >> 16);
+}
+
 static int gc_batch_add(GcBatch *b, uint32_t id) {
     if (!b->seencap) {
         b->seencap = 64;
@@ -166,21 +171,21 @@ static int gc_batch_add(GcBatch *b, uint32_t id) {
         for (size_t i = 0; i < b->seencap; i++) {
             uint32_t v = b->seen[i];
             if (!v) continue;
-            size_t h = ((v - 1) * 2654435761u) & mask;
-            while (seen[h]) h = (h + 1) & mask;
-            seen[h] = v;
+            size_t slot = gc_batch_hash(v - 1) & mask;
+            while (seen[slot]) slot = (slot + 1) & mask;
+            seen[slot] = v;
         }
         free(b->seen);
         b->seen = seen;
         b->seencap = cap;
     }
     size_t mask = b->seencap - 1;
-    size_t h = (id * 2654435761u) & mask;
-    while (b->seen[h]) {
-        if (b->seen[h] == id + 1) return 0;
-        h = (h + 1) & mask;
+    size_t slot = gc_batch_hash(id) & mask;
+    while (b->seen[slot]) {
+        if (b->seen[slot] == id + 1) return 0;
+        slot = (slot + 1) & mask;
     }
-    b->seen[h] = id + 1;
+    b->seen[slot] = id + 1;
     b->nseen++;
     return 1;
 }
@@ -358,15 +363,15 @@ void gc_sections(Link *l) {
             for (size_t b = 0; b < nb; b++) {
                 GcBatch *bb = &batches[b];
                 for (size_t k = 0; k < bb->nout; k++) {
-                    uint32_t id = bb->out[k];
-                    uint64_t mask = 1ULL << (id & 63);
-                    if (g.live[id >> 6] & mask) continue;
-                    g.live[id >> 6] |= mask;
+                    uint32_t wid = bb->out[k];
+                    uint64_t mask = 1ULL << (wid & 63);
+                    if (g.live[wid >> 6] & mask) continue;
+                    g.live[wid >> 6] |= mask;
                     if (g.nwork == g.workcap) {
                         g.workcap = g.workcap ? g.workcap * 2 : 64;
                         g.work = xrealloc(g.work, g.workcap * sizeof(uint32_t));
                     }
-                    g.work[g.nwork++] = id;
+                    g.work[g.nwork++] = wid;
                 }
                 free(bb->out);
                 free(bb->seen);
