@@ -10,22 +10,25 @@
 #define MADV_POPULATE_WRITE 23
 #endif
 
-/* Fault the freshly mapped output writable, in parallel, before the copy
-   tasks touch it. Each page then takes one batched populate instead of a
-   separate write fault from whichever thread reaches it first. */
+/* The output is a sparse file: a large .bss, or a fixed-address gap, leaves
+   file offsets that no section occupies. Prefault only the page ranges that
+   copy tasks actually write, in parallel, so those gaps stay holes while the
+   pages that will be written take one batched populate instead of a separate
+   write fault from whichever thread reaches them first. */
 typedef struct {
     uint8_t *base;
-    size_t chunk;
-    size_t total;
+    size_t off;
+    size_t len;
+} PrefaultRange;
+
+typedef struct {
+    PrefaultRange *ranges;
 } PrefaultWork;
 
 static void prefault_task(void *arg, size_t idx) {
     PrefaultWork *w = arg;
-    size_t off = idx * w->chunk;
-    if (off >= w->total) return;
-    size_t len = w->total - off;
-    if (len > w->chunk) len = w->chunk;
-    madvise(w->base + off, len, MADV_POPULATE_WRITE);
+    PrefaultRange *r = &w->ranges[idx];
+    madvise(r->base + r->off, r->len, MADV_POPULATE_WRITE);
 }
 #endif
 
@@ -866,6 +869,74 @@ static void copy_task(void *arg, size_t idx) {
     }
 }
 
+#ifdef __linux__
+typedef struct {
+    size_t lo, hi;
+} PrefaultSpan;
+
+static int prefault_span_cmp(const void *a, const void *b) {
+    const PrefaultSpan *x = a, *y = b;
+    return x->lo < y->lo ? -1 : x->lo > y->lo ? 1 : 0;
+}
+
+static void prefault_written_ranges(Link *l, size_t mapsize, size_t workers) {
+    size_t cap = l->nos + l->nerels + 4, nspan = 0;
+    PrefaultSpan *spans = xmalloc(cap * sizeof(PrefaultSpan));
+    size_t hdr_end = sizeof(Elf64_Ehdr) + (size_t)l->nphdr * sizeof(Elf64_Phdr);
+    if (l->shnum) {
+        size_t sh_end = l->shoff + (size_t)l->shnum * sizeof(Elf64_Shdr);
+        if (sh_end > hdr_end) hdr_end = sh_end;
+    }
+    if (hdr_end > mapsize) hdr_end = mapsize;
+    if (hdr_end) spans[nspan++] = (PrefaultSpan){ 0, hdr_end };
+    for (int id = 0; id < l->nos; id++) {
+        OutSection *o = &l->os[id];
+        if (!o->present || o->detached || o->type == SHT_NOBITS || o->size == 0) continue;
+        if (o->offset >= mapsize) continue;
+        size_t end = o->offset + o->size;
+        if (end > mapsize) end = mapsize;
+        if (end > o->offset) spans[nspan++] = (PrefaultSpan){ o->offset, end };
+    }
+    for (size_t i = 0; i < l->nerels; i++) {
+        EmitRelSec *e = &l->erels[i];
+        if (!e->size || e->offset >= mapsize) continue;
+        size_t end = e->offset + e->size;
+        if (end > mapsize) end = mapsize;
+        if (end > e->offset) spans[nspan++] = (PrefaultSpan){ e->offset, end };
+    }
+    qsort(spans, nspan, sizeof(PrefaultSpan), prefault_span_cmp);
+    size_t max_slice = 2u << 20;
+    if (max_slice < mapsize / (workers * 4)) max_slice = mapsize / (workers * 4);
+    if (max_slice < PAGE_SIZE) max_slice = PAGE_SIZE;
+    size_t nrange = 0, rcap = nspan + 1;
+    PrefaultRange *ranges = xmalloc(rcap * sizeof(PrefaultRange));
+    for (size_t i = 0; i < nspan; ) {
+        size_t lo = spans[i].lo, hi = spans[i].hi;
+        size_t j = i + 1;
+        while (j < nspan && spans[j].lo <= hi) {
+            if (spans[j].hi > hi) hi = spans[j].hi;
+            j++;
+        }
+        lo &= ~(size_t)(PAGE_SIZE - 1);
+        for (size_t p = lo; p < hi; p += max_slice) {
+            size_t len = hi - p < max_slice ? hi - p : max_slice;
+            if (nrange == rcap) {
+                rcap *= 2;
+                ranges = xrealloc(ranges, rcap * sizeof(PrefaultRange));
+            }
+            ranges[nrange++] = (PrefaultRange){ .base = l->outbuf, .off = p, .len = len };
+        }
+        i = j;
+    }
+    free(spans);
+    if (nrange) {
+        PrefaultWork w = { .ranges = ranges };
+        pool_parallel(prefault_task, &w, nrange);
+    }
+    free(ranges);
+}
+#endif
+
 void build_outbuf(Link *l) {
     size_t mapsize = l->file_size ? l->file_size : 1;
     int mapped_ok = 0;
@@ -919,11 +990,7 @@ void build_outbuf(Link *l) {
     size_t workers = (size_t)pool_workers();
 #ifdef __linux__
     if (mapped_ok && l->file_size >= (1u << 20)) {
-        size_t chunks = workers * 4;
-        size_t chunk = ALIGN_UP((mapsize + chunks - 1) / chunks, PAGE_SIZE);
-        size_t nf = (mapsize + chunk - 1) / chunk;
-        PrefaultWork pw = { .base = l->outbuf, .chunk = chunk, .total = mapsize };
-        pool_parallel(prefault_task, &pw, nf);
+        prefault_written_ranges(l, mapsize, workers);
     }
 #endif
 
