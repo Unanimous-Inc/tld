@@ -303,6 +303,7 @@ typedef struct {
     int fd;
     int whole;
     int is_lto;
+    int is_mmap;
 } MapItem;
 
 static dev_t map_output_dev;
@@ -338,6 +339,7 @@ static void map_item_task(void *arg, size_t idx) {
             it->data = m;
             it->size = sz;
             it->is_lto = lto_is_lto_data(m, sz);
+            it->is_mmap = 1;
             it->ok = 1;
             return;
         }
@@ -364,7 +366,8 @@ static void pending_add_any(PendingList *pl, PendingGroup *grp, Pending p) {
 }
 
 static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, const char *path,
-                               uint8_t *data, size_t size, int whole, int as_needed) {
+                               uint8_t *data, size_t size, int whole, int as_needed,
+                               int is_mmap) {
     if (archive_magic(data, size)) {
         Archive *ar = archive_load_data(path, data, size, whole);
         Pending p = { .kind = 1, .ar = ar, .path = arena_strdup(path), .as_needed = as_needed };
@@ -374,6 +377,7 @@ static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, cons
         f->path = arena_strdup(path);
         f->data = data;
         f->size = size;
+        f->data_mmap = is_mmap;
         Pending p = { .kind = 0, .f = f, .path = arena_strdup(path), .as_needed = as_needed };
         pending_add_any(pl, grp, p);
     } else {
@@ -2573,7 +2577,8 @@ int main(int argc, char **argv) {
         }
         add_mapped_pending(l, &pl, gsp > 0 ? gstack[gsp - 1] : NULL,
                            mapitems[i].path, mapitems[i].data,
-                           mapitems[i].size, mapitems[i].whole, specs[i].as_needed);
+                           mapitems[i].size, mapitems[i].whole, specs[i].as_needed,
+                           mapitems[i].is_mmap && !litems[i].replacement);
         if (litems[i].replacement && !lto_extra_done) {
             lto_extra_done = 1;
             for (size_t k = 0; k < nlto_extra; k++) {
@@ -2583,7 +2588,7 @@ int main(int argc, char **argv) {
                     die("cannot open LTO output %s: %s", lto_extra[k],
                         strerror(errno));
                 add_mapped_pending(l, &pl, gsp > 0 ? gstack[gsp - 1] : NULL,
-                                   lto_extra[k], nd, nsz, 0, 0);
+                                   lto_extra[k], nd, nsz, 0, 0, 0);
             }
         }
     }

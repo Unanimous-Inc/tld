@@ -323,6 +323,7 @@ struct InputFile {
     int is_obj;
     int is_dso;
     int is_archive_member;
+    int data_mmap;        /* data is a private file mapping owned by this file */
     int loaded;           /* ordered into link */
     int comdat_done;
     Elf64_Ehdr *ehdr;

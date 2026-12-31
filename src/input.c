@@ -457,17 +457,41 @@ static void crel_expand(InputFile *f) {
         total += (size_t)counts[i];
     }
     size_t rela_bytes = total * sizeof(Elf64_Rela);
-    size_t shoff = (f->size + rela_bytes + 7) & ~(size_t)7;
+    size_t rela_off = (f->size + 4095) & ~(size_t)4095;
+    size_t shoff = (rela_off + rela_bytes + 7) & ~(size_t)7;
     size_t shbytes = (size_t)f->nisec * sizeof(Elf64_Shdr);
-    uint8_t *buf = xmalloc(shoff + shbytes);
-    memcpy(buf, f->data, f->size);
-    if (shoff + shbytes > f->size + rela_bytes)
-        memset(buf + f->size, 0, shoff + shbytes - f->size);
+    size_t map_len = (shoff + shbytes + 4095) & ~(size_t)4095;
+    uint8_t *buf = mmap(NULL, map_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (buf == MAP_FAILED) die("mmap: %s", strerror(errno));
+    int file_backed = 0;
+    if (!f->is_archive_member && !f->be && f->path) {
+        int ffd = open(f->path, O_RDONLY | O_CLOEXEC);
+        if (ffd >= 0) {
+            struct stat st;
+            if (fstat(ffd, &st) == 0 && (size_t)st.st_size == f->size) {
+                void *m = mmap(buf, f->size, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_FIXED, ffd, 0);
+                if (m != MAP_FAILED) file_backed = 1;
+            }
+            close(ffd);
+        }
+    }
+    if (!file_backed) {
+        if (mmap(buf, f->size, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+            die("mmap: %s", strerror(errno));
+        memcpy(buf, f->data, f->size);
+    }
+    if (mmap(buf + rela_off, map_len - rela_off, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+        die("mmap: %s", strerror(errno));
     const uint8_t *old_data = f->data;
+    size_t old_size = f->size;
+    int old_was_mmap = f->data_mmap;
     Elf64_Shdr *old_shdrs = f->shdrs;
     Elf64_Shdr *nsh = (Elf64_Shdr *)(buf + shoff);
     memcpy(nsh, old_shdrs, shbytes);
-    size_t off = f->size;
+    size_t off = rela_off;
     for (int i = 0; i < f->nisec; i++) {
         Elf64_Shdr *sh = &old_shdrs[i];
         if (sh->sh_type != SHT_CREL) continue;
@@ -539,6 +563,8 @@ static void crel_expand(InputFile *f) {
     if (shstr_in_data) stroff = (size_t)((const uint8_t *)f->shstr - old_data);
     f->data = buf;
     f->size = shoff + shbytes;
+    f->data_mmap = 0;
+    if (old_was_mmap && old_size) munmap((void *)old_data, old_size);
     f->shdrs = nsh;
     f->ehdr = (Elf64_Ehdr *)buf;
     if (shstr_in_data) f->shstr = (const char *)(buf + stroff);
