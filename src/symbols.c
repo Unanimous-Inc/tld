@@ -776,13 +776,48 @@ static void dso_rebuild_needed(Link *l, int filter_unused) {
 
 /* Parallel registration allocates Symbols in thread arrival order. Order
    symbols by their first (input file, symbol index) appearance so passes over
-   sym_all produce identical output for any thread count. */
-static int sym_canon_cmp(const void *pa, const void *pb) {
+   sym_all produce identical output for any thread count. An LSD radix sort on
+   the 64-bit key replaces qsort: the key is mostly unique, and qsort over
+   300k pointers with random symbol lookups dominated the pass. */
+static int sym_name_cmp(const void *pa, const void *pb) {
     Symbol *a = *(Symbol *const *)pa;
     Symbol *b = *(Symbol *const *)pb;
-    if (a->canon_min != b->canon_min)
-        return a->canon_min < b->canon_min ? -1 : 1;
     return strcmp(a->name, b->name);
+}
+
+static void sym_sort_canon(Symbol **all, size_t n) {
+    if (n <= 1) return;
+    typedef struct { uint64_t key; Symbol *sym; } SymKey;
+    SymKey *a = xmalloc(n * sizeof(SymKey));
+    SymKey *b = xmalloc(n * sizeof(SymKey));
+    for (size_t i = 0; i < n; i++) {
+        a[i].key = all[i]->canon_min;
+        a[i].sym = all[i];
+    }
+    for (int shift = 0; shift < 64; shift += 8) {
+        size_t count[256] = {0};
+        for (size_t i = 0; i < n; i++)
+            count[(a[i].key >> shift) & 0xff]++;
+        size_t pos[256], sum = 0;
+        for (int bkt = 0; bkt < 256; bkt++) {
+            pos[bkt] = sum;
+            sum += count[bkt];
+        }
+        for (size_t i = 0; i < n; i++)
+            b[pos[(a[i].key >> shift) & 0xff]++] = a[i];
+        SymKey *t = a;
+        a = b;
+        b = t;
+    }
+    for (size_t i = 0; i < n; i++) all[i] = a[i].sym;
+    free(a);
+    free(b);
+    for (size_t i = 0; i < n;) {
+        size_t j = i + 1;
+        while (j < n && all[j]->canon_min == all[i]->canon_min) j++;
+        if (j - i > 1) qsort(all + i, j - i, sizeof(Symbol *), sym_name_cmp);
+        i = j;
+    }
 }
 
 void sym_finalize(Link *l) {
@@ -796,7 +831,7 @@ void sym_finalize(Link *l) {
             if (!s) continue;
             all[n++] = s;
         }
-        if (n > 1) qsort(all, n, sizeof(Symbol *), sym_canon_cmp);
+        sym_sort_canon(all, n);
         l->sym_all = all;
         l->nsym_all = n;
     }
