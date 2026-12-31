@@ -27,6 +27,7 @@ typedef struct {
 
 typedef struct {
     int strings;
+    int outsec;
     uint32_t entsize;
     InputSection *carrier;
     Buf buf;
@@ -98,7 +99,7 @@ static uint32_t group_intern(MergeGroup *g, const void *key, uint32_t len) {
 }
 
 void merge_sections(Link *l) {
-    MergeGroup groups[8];
+    MergeGroup groups[16];
     memset(groups, 0, sizeof(groups));
     int ngroups = 0;
     for (size_t oi = 0; oi < l->nordered; oi++) {
@@ -115,16 +116,18 @@ void merge_sections(Link *l) {
             if (!strings && (is->size % es) != 0) continue;
             MergeGroup *g = NULL;
             for (int k = 0; k < ngroups; k++) {
-                if (groups[k].entsize == es && groups[k].strings == strings) {
+                if (groups[k].entsize == es && groups[k].strings == strings &&
+                    groups[k].outsec == is->outsec) {
                     g = &groups[k];
                     break;
                 }
             }
             if (!g) {
-                if (ngroups >= 8) continue;
+                if (ngroups >= 16) continue;
                 g = &groups[ngroups++];
                 g->entsize = es;
                 g->strings = strings;
+                g->outsec = is->outsec;
                 g->carrier = is;
             }
             if (g->carrier == is) {

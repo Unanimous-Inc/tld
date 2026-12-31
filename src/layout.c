@@ -86,6 +86,12 @@ static int unique_matches(Link *l, const char *name) {
 static int add_unique_outsec(Link *l, InputSection *is) {
     if (l->nos >= OS_MAX_OUTSEC)
         die("too many unique output sections (limit %d)", OS_MAX_OUTSEC);
+    if (l->nos == l->os_cap) {
+        int ncap = l->os_cap * 2;
+        l->os = xrealloc(l->os, (size_t)ncap * sizeof(OutSection));
+        memset(&l->os[l->os_cap], 0, (size_t)(ncap - l->os_cap) * sizeof(OutSection));
+        l->os_cap = ncap;
+    }
     int id = l->nos++;
     OutSection *o = &l->os[id];
     memset(o, 0, sizeof(*o));
@@ -256,6 +262,7 @@ static void size_inputs(Link *l) {
                 strncmp(is->name, ".text.", 6) == 0) {
                 is->outsec = text_prefix_section(l, is->name);
             }
+            os = l->os;
             add_insec(&os[is->outsec], is);
         }
     }
@@ -663,8 +670,70 @@ static int is_debug_section(const char *name) {
     return strncmp(name, ".debug", 6) == 0 || strncmp(name, ".zdebug", 7) == 0;
 }
 
+typedef struct {
+    int *ids;
+    size_t cap;
+    size_t n;
+} OutSecHash;
+
+static uint64_t outsec_key_flags(uint64_t flags) {
+    if (!(flags & SHF_ALLOC)) return 0;
+    return flags & ~(uint64_t)(SHF_GROUP | SHF_MERGE | SHF_STRINGS);
+}
+
+static uint32_t outsec_hash_key(const char *name, uint32_t type, uint64_t flags) {
+    uint32_t h = hash_bytes(name, strlen(name));
+    h ^= type * 0x9e3779b1u;
+    h ^= (uint32_t)(flags ^ (flags >> 32)) * 0x85ebca6bu;
+    return h;
+}
+
+static int outsec_hash_find(const OutSecHash *h, const Link *l, const char *name,
+                            uint32_t type, uint64_t flags) {
+    size_t mask = h->cap - 1;
+    size_t idx = outsec_hash_key(name, type, flags) & mask;
+    while (h->ids[idx] >= 0) {
+        const OutSection *o = &l->os[h->ids[idx]];
+        if (o->type == type && outsec_key_flags(o->flags) == flags &&
+            strcmp(o->name, name) == 0)
+            return h->ids[idx];
+        idx = (idx + 1) & mask;
+    }
+    return -1;
+}
+
+static void outsec_hash_insert(OutSecHash *h, const Link *l, int id) {
+    if ((h->n + 1) * 2 > h->cap) {
+        size_t ncap = h->cap * 2;
+        int *nids = xmalloc(ncap * sizeof(int));
+        for (size_t i = 0; i < ncap; i++) nids[i] = -1;
+        for (size_t i = 0; i < h->cap; i++) {
+            if (h->ids[i] < 0) continue;
+            const OutSection *o = &l->os[h->ids[i]];
+            size_t idx = outsec_hash_key(o->name, o->type, outsec_key_flags(o->flags)) &
+                         (ncap - 1);
+            while (nids[idx] >= 0) idx = (idx + 1) & (ncap - 1);
+            nids[idx] = h->ids[i];
+        }
+        free(h->ids);
+        h->ids = nids;
+        h->cap = ncap;
+    }
+    size_t idx = outsec_hash_key(l->os[id].name, l->os[id].type,
+                                 outsec_key_flags(l->os[id].flags)) & (h->cap - 1);
+    while (h->ids[idx] >= 0) idx = (idx + 1) & (h->cap - 1);
+    h->ids[idx] = id;
+    h->n++;
+}
+
 void extra_sections_prepare(Link *l) {
     if (l->script) return;
+    OutSecHash hash = {0};
+    hash.cap = 64;
+    hash.ids = xmalloc(hash.cap * sizeof(int));
+    for (size_t i = 0; i < hash.cap; i++) hash.ids[i] = -1;
+    for (int id = OS_COUNT; id < l->nos; id++)
+        outsec_hash_insert(&hash, l, id);
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
@@ -676,13 +745,12 @@ void extra_sections_prepare(Link *l) {
                 is->outsec = -1;
                 continue;
             }
-            int found = -1;
-            for (int id = OS_COUNT; id < l->nos; id++) {
-                if (strcmp(l->os[id].name, is->name) == 0) { found = id; break; }
-            }
+            uint64_t key_flags = outsec_key_flags(is->flags);
+            int found = outsec_hash_find(&hash, l, is->name, is->type, key_flags);
             if (found < 0) {
                 found = outsec_add(l, is->name, is->type, is->flags,
                                    is->align, is->entsize);
+                outsec_hash_insert(&hash, l, found);
             } else {
                 OutSection *o = &l->os[found];
                 if (is->align > o->align) o->align = is->align;
@@ -692,6 +760,7 @@ void extra_sections_prepare(Link *l) {
             if (l->opt.separate_debug_file) l->os[found].detached = 1;
         }
     }
+    free(hash.ids);
     if (l->opt.separate_debug_file) {
         int any = 0;
         for (int id = OS_COUNT; id < l->nos; id++)
