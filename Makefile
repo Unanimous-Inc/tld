@@ -11,7 +11,10 @@ SRCS := $(wildcard src/*.c)
 OBJS := $(SRCS:.c=.o)
 BIN  := tld
 
-.PHONY: all clean test bench install
+ASAN_CFLAGS ?= -O1 -g -fsanitize=address -fno-omit-frame-pointer -pthread -Wall -Wextra -Wshadow -Wno-unused-parameter
+ASAN_LDFLAGS ?= -pthread -ldl -fsanitize=address
+
+.PHONY: all clean test bench install asan asan-test
 
 .DELETE_ON_ERROR:
 
@@ -53,6 +56,13 @@ clean:
 
 test: $(BIN)
 	bash tests/run.sh
+
+asan:
+	$(MAKE) clean
+	$(MAKE) CFLAGS="$(ASAN_CFLAGS)" LDFLAGS="$(ASAN_LDFLAGS)"
+
+asan-test: asan
+	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=0}" bash tests/run.sh
 
 bench: $(BIN)
 	bash bench/run.sh

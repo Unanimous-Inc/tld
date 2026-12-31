@@ -82,6 +82,14 @@ names, boundaries and measurement recipe are in `docs/profiling.md`.
 make test
 ```
 
+To run the same suite under AddressSanitizer (leak detection is off by default
+because process-lifetime allocations are not returned at exit; pass
+`ASAN_OPTIONS=detect_leaks=1` to include them):
+
+```sh
+make asan-test
+```
+
 ## Benchmark
 
 The harness generates deterministic corpora (small, medium, large), links each
