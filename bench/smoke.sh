@@ -35,8 +35,8 @@ for w in "$@"; do
     out="$OUT/$w"
     rsp="$OUT/$w.rsp"
     rm -f "$out"
-    awk -v old="out/$w" -v new="$out" '
-        prev == "-o" { print new; prev = ""; next }
+    awk -v new="$out" '
+        prev == "-o" { print "\"" new "\""; prev = ""; next }
         { print; prev = $0 }
     ' "$dir/rsp" > "$rsp"
     t0=$(date +%s%N)
