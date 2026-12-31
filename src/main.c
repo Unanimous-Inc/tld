@@ -553,6 +553,17 @@ static void ordered_add(Link *l, InputFile *f) {
 }
 
 static void add_dso(Link *l, InputFile *f) {
+    for (size_t i = 0; i < l->ndsos; i++) {
+        InputFile *g = l->dsos[i];
+        int same;
+        if (f->soname && g->soname) same = strcmp(f->soname, g->soname) == 0;
+        else if (!f->soname && !g->soname) same = strcmp(f->path, g->path) == 0;
+        else same = 0;
+        if (same) {
+            if (!f->as_needed) g->as_needed = 0;
+            return;
+        }
+    }
     l->dsos = xrealloc(l->dsos, (l->ndsos + 1) * sizeof(InputFile *));
     f->lib_idx = (int)l->ndsos;
     l->dsos[l->ndsos++] = f;
