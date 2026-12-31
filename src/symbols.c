@@ -1110,17 +1110,95 @@ static int is_c_identifier_name(const char *s) {
     return 1;
 }
 
-static int input_has_section(Link *l, const char *name) {
+/* __start_X and __stop_X name an input section. Looking X up with a walk of
+   every input section costs O(symbols * sections) on a link with a million
+   sections, so every candidate name is resolved in one pass over the
+   inputs instead. */
+typedef struct {
+    const char *name;
+    int present;
+    int outsec;
+    uint64_t lo, hi;
+    int found;
+} StartStopRange;
+
+static StartStopRange *ss_ranges;
+static size_t ss_nranges;
+
+static void start_stop_collect(Link *l) {
+    free(ss_ranges);
+    ss_ranges = NULL;
+    ss_nranges = 0;
+    size_t cap = 0;
+    for (size_t ai = 0; ai < l->nsym_all; ai++) {
+        Symbol *s = l->sym_all[ai];
+        const char *suf;
+        if (strncmp(s->name, "__start_", 8) == 0) suf = s->name + 8;
+        else if (strncmp(s->name, "__stop_", 7) == 0) suf = s->name + 7;
+        else continue;
+        if (!is_c_identifier_name(suf)) continue;
+        size_t k = 0;
+        for (; k < ss_nranges; k++)
+            if (strcmp(ss_ranges[k].name, suf) == 0) break;
+        if (k < ss_nranges) continue;
+        if (ss_nranges == cap) {
+            cap = cap ? cap * 2 : 8;
+            ss_ranges = xrealloc(ss_ranges, cap * sizeof(StartStopRange));
+        }
+        ss_ranges[ss_nranges++] = (StartStopRange){ .name = suf, .outsec = -1 };
+    }
+    if (!ss_nranges) return;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             if (is->discarded || is->folded || is->outsec < 0) continue;
-            if (strcmp(is->name, name) == 0) return 1;
+            for (size_t k = 0; k < ss_nranges; k++)
+                if (strcmp(ss_ranges[k].name, is->name) == 0) {
+                    ss_ranges[k].present = 1;
+                    break;
+                }
         }
     }
-    return 0;
+}
+
+static StartStopRange *start_stop_find(const char *name) {
+    for (size_t i = 0; i < ss_nranges; i++)
+        if (strcmp(ss_ranges[i].name, name) == 0) return &ss_ranges[i];
+    return NULL;
+}
+
+static void start_stop_ranges(Link *l) {
+    if (!ss_nranges) return;
+    for (size_t i = 0; i < ss_nranges; i++) {
+        ss_ranges[i].found = 0;
+        ss_ranges[i].lo = UINT64_MAX;
+        ss_ranges[i].hi = 0;
+        ss_ranges[i].outsec = -1;
+    }
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs) continue;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (is->discarded || is->outsec < 0) continue;
+            StartStopRange *r = start_stop_find(is->name);
+            if (!r) continue;
+            OutSection *o = &l->os[is->outsec];
+            uint64_t a = o->vaddr + is->out_off;
+            if (a < r->lo) r->lo = a;
+            if (a + is->size > r->hi) r->hi = a + is->size;
+            if (!r->found) r->outsec = is->outsec;
+            r->found = 1;
+        }
+    }
+}
+
+static int input_has_section(Link *l, const char *name) {
+    (void)l;
+    StartStopRange *r = start_stop_find(name);
+    return r ? r->present : 0;
 }
 
 static int bsymbolic_protected(Link *l, Symbol *s) {
@@ -1324,6 +1402,7 @@ void sym_finalize(Link *l) {
     Symbol **all = l->sym_all;
     size_t nall = l->nsym_all;
     nundef_deferred = 0;
+    start_stop_collect(l);
     size_t ncand = 0;
     Symbol **cand = xmalloc((nall + 1) * sizeof(Symbol *));
     {
@@ -1514,6 +1593,8 @@ void sym_finalize(Link *l) {
 }
 
 void sym_finalize_addrs(Link *l) {
+    if (!ss_ranges) start_stop_collect(l);
+    start_stop_ranges(l);
     for (size_t ai = 0; ai < l->nsym_all; ai++) {
         Symbol *s = l->sym_all[ai];
         {
@@ -1588,35 +1669,13 @@ void sym_finalize_addrs(Link *l) {
             case 5: {
                 if (s->start_stop) {
                     const char *ss_name = s->name + (s->start_stop == 1 ? 8 : 7);
-                    uint64_t lo = UINT64_MAX, hi = 0;
-                    int found = 0;
-                    for (size_t oi = 0; oi < l->nordered; oi++) {
-                        InputFile *f = l->ordered[oi];
-                        if (!f->is_obj || !f->isecs) continue;
-                        for (int i = 0; i < f->nisec; i++) {
-                            InputSection *is = &f->isecs[i];
-                            if (is->discarded || is->outsec < 0) continue;
-                            if (strcmp(is->name, ss_name) != 0) continue;
-                            OutSection *o = &l->os[is->outsec];
-                            uint64_t a = o->vaddr + is->out_off;
-                            if (a < lo) lo = a;
-                            if (a + is->size > hi) hi = a + is->size;
-                            found = 1;
-                        }
-                    }
-                    s->final_addr = found ? (s->start_stop == 1 ? lo : hi) : 0;
-                    s->final_sec = -1;
-                    for (size_t oi = 0; oi < l->nordered && found; oi++) {
-                        InputFile *f = l->ordered[oi];
-                        if (!f->is_obj || !f->isecs) continue;
-                        for (int i = 0; i < f->nisec; i++) {
-                            InputSection *is = &f->isecs[i];
-                            if (is->discarded || is->outsec < 0) continue;
-                            if (strcmp(is->name, ss_name) == 0) {
-                                s->final_sec = is->outsec;
-                                break;
-                            }
-                        }
+                    StartStopRange *r = start_stop_find(ss_name);
+                    if (r && r->found) {
+                        s->final_addr = s->start_stop == 1 ? r->lo : r->hi;
+                        s->final_sec = r->outsec;
+                    } else {
+                        s->final_addr = 0;
+                        s->final_sec = -1;
                     }
                     break;
                 }
