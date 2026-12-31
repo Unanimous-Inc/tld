@@ -265,10 +265,32 @@ void eh_frame_prepare(Link *l) {
     hdr->present = 1;
 }
 
-static int cmp_eh_entry(const void *a, const void *b) {
-    const EhEntry *ea = a, *eb = b;
-    if (ea->pc != eb->pc) return ea->pc < eb->pc ? -1 : 1;
-    return 0;
+static void sort_eh_entries(EhEntry *a, size_t n) {
+    if (n < 2) return;
+    EhEntry *tmp = xmalloc(n * sizeof(EhEntry));
+    uint64_t orv = 0;
+    for (size_t i = 0; i < n; i++) orv |= a[i].pc;
+    EhEntry *src = a, *dst = tmp;
+    for (int shift = 0; shift < 64; shift += 8) {
+        if ((orv >> shift) == 0) break;
+        size_t cnt[256] = {0};
+        for (size_t i = 0; i < n; i++) cnt[(src[i].pc >> shift) & 0xff]++;
+        size_t sum = 0;
+        for (int b = 0; b < 256; b++) {
+            size_t c = cnt[b];
+            cnt[b] = sum;
+            sum += c;
+        }
+        for (size_t i = 0; i < n; i++) {
+            unsigned k = (unsigned)((src[i].pc >> shift) & 0xff);
+            dst[cnt[k]++] = src[i];
+        }
+        EhEntry *t = src;
+        src = dst;
+        dst = t;
+    }
+    if (src != a) memcpy(a, src, n * sizeof(EhEntry));
+    free(tmp);
 }
 
 void eh_frame_finalize(Link *l) {
@@ -285,7 +307,7 @@ void eh_frame_finalize(Link *l) {
         /* layout is immutable; keep the header consistent by truncating the table */
         if (want > hdr->size) ep.nents = (size_t)((hdr->size - 12) / 8);
     }
-    if (ep.nents > 1) qsort(ep.ents, ep.nents, sizeof(EhEntry), cmp_eh_entry);
+    if (ep.nents > 1) sort_eh_entries(ep.ents, ep.nents);
     uint8_t *h = l->outbuf + hdr->offset;
     memset(h, 0, (size_t)hdr->size);
     h[0] = 1;
