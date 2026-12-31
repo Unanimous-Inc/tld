@@ -32,6 +32,207 @@ static int outsec_present_for_symtab(Link *l, int id) {
     return 0;
 }
 
+typedef struct {
+    const char *name;
+    uint32_t len;
+    uint32_t off;
+    uint32_t hash;
+} NameEnt;
+
+typedef struct {
+    uint32_t hash;
+    uint32_t idx;
+} NameSort;
+
+static void name_hash_task(void *arg, size_t i) {
+    NameEnt *e = &((NameEnt *)arg)[i];
+    e->hash = e->len ? (uint32_t)hash_bytes(e->name, e->len) : 0;
+}
+
+static NameEnt *name_sort_cmp_base;
+static int name_sort_cmp(const void *pa, const void *pb) {
+    const NameEnt *a = &name_sort_cmp_base[*(const uint32_t *)pa];
+    const NameEnt *b = &name_sort_cmp_base[*(const uint32_t *)pb];
+    if (a->len != b->len) return a->len < b->len ? -1 : 1;
+    int c = memcmp(a->name, b->name, a->len);
+    return c;
+}
+
+static void sort_name_hashes(NameSort *a, size_t n) {
+    NameSort *b = xmalloc(n * sizeof(NameSort));
+    NameSort *src = a, *dst = b;
+    size_t *count = xmalloc(65536 * sizeof(size_t));
+    for (int shift = 0; shift < 32; shift += 16) {
+        memset(count, 0, 65536 * sizeof(size_t));
+        for (size_t i = 0; i < n; i++)
+            count[(src[i].hash >> shift) & 0xffff]++;
+        size_t sum = 0;
+        for (int k = 0; k < 65536; k++) {
+            size_t c = count[k];
+            count[k] = sum;
+            sum += c;
+        }
+        for (size_t i = 0; i < n; i++) {
+            uint16_t d = (uint16_t)((src[i].hash >> shift) & 0xffff);
+            dst[count[d]++] = src[i];
+        }
+        NameSort *t = src; src = dst; dst = t;
+    }
+    free(count);
+    if (src != a) memcpy(a, src, n * sizeof(NameSort));
+    free(b);
+}
+
+/* Assign each name its first-occurrence index within the batch. */
+static void name_assign_canon(NameEnt *ents, size_t n, uint32_t *canon) {
+    NameSort *srt = xmalloc(n * sizeof(NameSort));
+    for (size_t i = 0; i < n; i++) { srt[i].hash = ents[i].hash; srt[i].idx = (uint32_t)i; }
+    sort_name_hashes(srt, n);
+    for (size_t i = 0; i < n; i++) canon[i] = (uint32_t)i;
+    for (size_t g = 0; g < n;) {
+        size_t ge = g + 1;
+        while (ge < n && srt[ge].hash == srt[g].hash) ge++;
+        size_t glen = ge - g;
+        if (glen > 1) {
+            if (glen <= 64) {
+                for (size_t a = g; a < ge; a++) {
+                    uint32_t ia = srt[a].idx;
+                    NameEnt *ea = &ents[ia];
+                    if (ea->len == 0) {
+                        for (size_t b = g; b < a; b++) {
+                            if (ents[srt[b].idx].len == 0) {
+                                canon[ia] = canon[srt[b].idx];
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    for (size_t b = g; b < a; b++) {
+                        uint32_t ib = srt[b].idx;
+                        NameEnt *eb = &ents[ib];
+                        if (eb->len == ea->len &&
+                            memcmp(eb->name, ea->name, ea->len) == 0) {
+                            canon[ia] = canon[ib];
+                            break;
+                        }
+                    }
+                }
+            } else {
+                uint32_t *tmp = xmalloc(glen * sizeof(uint32_t));
+                for (size_t a = 0; a < glen; a++) tmp[a] = srt[g + a].idx;
+                name_sort_cmp_base = ents;
+                qsort(tmp, glen, sizeof(uint32_t), name_sort_cmp);
+                for (size_t a = 0; a < glen;) {
+                    size_t b = a + 1;
+                    while (b < glen &&
+                           ents[tmp[b]].len == ents[tmp[a]].len &&
+                           memcmp(ents[tmp[b]].name, ents[tmp[a]].name,
+                                  ents[tmp[a]].len) == 0)
+                        b++;
+                    uint32_t best = tmp[a];
+                    for (size_t c = a + 1; c < b; c++)
+                        if (tmp[c] < best) best = tmp[c];
+                    for (size_t c = a; c < b; c++) canon[tmp[c]] = best;
+                    a = b;
+                }
+                free(tmp);
+            }
+        }
+        g = ge;
+    }
+    free(srt);
+}
+
+typedef struct {
+    char *data;
+    NameEnt *ents;
+    uint32_t *canon;
+} NameCopyArg;
+
+static void name_copy_task(void *arg, size_t i) {
+    NameCopyArg *ca = arg;
+    if (ca->canon[i] != (uint32_t)i) return;
+    NameEnt *e = &ca->ents[i];
+    if (!e->len) return;
+    memcpy(ca->data + e->off, e->name, e->len);
+    ca->data[(size_t)e->off + e->len] = 0;
+}
+
+static void name_push(NameEnt **ents, size_t *n, size_t *cap,
+                      const char *name, uint32_t len) {
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 1024;
+        *ents = xrealloc(*ents, *cap * sizeof(NameEnt));
+    }
+    NameEnt *e = &(*ents)[(*n)++];
+    e->name = name;
+    e->len = len;
+    e->off = 0;
+    e->hash = 0;
+}
+
+typedef struct {
+    LocalSymOut *los;
+    size_t n, cap;
+    NameEnt *ents;
+    size_t ne, cape;
+} LocalChunk;
+
+typedef struct {
+    Link *l;
+    size_t per;
+    LocalChunk *chunks;
+} LocalArg;
+
+static void local_gather_task(void *arg, size_t ci) {
+    LocalArg *la = arg;
+    Link *l = la->l;
+    LocalChunk *c = &la->chunks[ci];
+    size_t start = ci * la->per;
+    size_t end = start + la->per;
+    if (end > l->nordered) end = l->nordered;
+    for (size_t oi = start; oi < end; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->syms || !f->strtab) continue;
+        size_t nlocal = f->nsyms - f->nglobal_entries;
+        for (size_t i = 1; i < nlocal; i++) {
+            Elf64_Sym *es = &f->syms[i];
+            if (es->st_name == 0) continue;
+            uint8_t type = ELF64_ST_TYPE(es->st_info);
+            if (type == STT_SECTION) continue;
+            const char *name = f->strtab + es->st_name;
+            if (!l->opt.discard_none && name[0] == '.' && name[1] == 'L') continue;
+            size_t nlen = strlen(name);
+            if (!nlen) continue;
+            if (!local_sym_eligible(l, name, nlen, type)) continue;
+            InputSection *is = NULL;
+            uint32_t shndx = input_sym_shndx(f, es);
+            if (shndx != SHN_ABS) {
+                if (shndx == SHN_UNDEF || shndx == SHN_COMMON) continue;
+                if (shndx >= (uint32_t)f->nisec) continue;
+                is = &f->isecs[shndx];
+                if (is->discarded || is->outsec < 0) continue;
+            }
+            if (c->n == c->cap) {
+                c->cap = c->cap ? c->cap * 2 : 64;
+                c->los = xrealloc(c->los, c->cap * sizeof(LocalSymOut));
+            }
+            LocalSymOut *lo = &c->los[c->n++];
+            memset(lo, 0, sizeof(*lo));
+            lo->name = name;
+            lo->name_len = (uint32_t)nlen;
+            lo->file = f;
+            lo->isec = is;
+            lo->value = es->st_value;
+            lo->size = es->st_size;
+            lo->type = type;
+            lo->other = es->st_other;
+            lo->is_abs = input_sym_shndx(f, es) == SHN_ABS;
+            name_push(&c->ents, &c->ne, &c->cape, name, (uint32_t)nlen);
+        }
+    }
+}
+
 void symtab_prepare(Link *l) {
     if (!l->opt.emit_symtab) return;
     int nsyms_sec = 0;
@@ -43,8 +244,8 @@ void symtab_prepare(Link *l) {
     }
     l->nsymtab_secsyms = nsyms_sec;
     size_t count = 0;
-    StrIntern str;
-    str_intern_init(&str);
+    NameEnt *ents = NULL;
+    size_t nents = 0, capents = 0;
 
     for (size_t si = 0; si < l->nsym_all; si++) {
         Symbol *s = l->sym_all[si];
@@ -54,58 +255,165 @@ void symtab_prepare(Link *l) {
             l->out_syms = xrealloc(l->out_syms, l->cap_out_syms * sizeof(Symbol *));
         }
         l->out_syms[l->nout_syms++] = s;
-        s->symtab_off = str_intern_add(&str, s->name, s->name_len);
+        name_push(&ents, &nents, &capents, s->name, s->name_len);
         count++;
     }
-    if (!l->nretain_syms && !l->opt.discard_all) {
-        for (size_t oi = 0; oi < l->nordered; oi++) {
-            InputFile *f = l->ordered[oi];
-            if (!f->is_obj || !f->syms || !f->strtab) continue;
-            size_t nlocal = f->nsyms - f->nglobal_entries;
-            for (size_t i = 1; i < nlocal; i++) {
-                Elf64_Sym *es = &f->syms[i];
-                if (es->st_name == 0) continue;
-                uint8_t type = ELF64_ST_TYPE(es->st_info);
-                if (type == STT_SECTION) continue;
-                const char *name = f->strtab + es->st_name;
-                if (!l->opt.discard_none && name[0] == '.' && name[1] == 'L') continue;
-                size_t nlen = strlen(name);
-                if (!nlen) continue;
-                if (!local_sym_eligible(l, name, nlen, type)) continue;
-                InputSection *is = NULL;
-                uint32_t shndx = input_sym_shndx(f, es);
-                if (shndx != SHN_ABS) {
-                    if (shndx == SHN_UNDEF || shndx == SHN_COMMON) continue;
-                    if (shndx >= (uint32_t)f->nisec) continue;
-                    is = &f->isecs[shndx];
-                    if (is->discarded || is->outsec < 0) continue;
-                }
-                if (l->nlocal_out_syms == l->cap_local_out_syms) {
-                    l->cap_local_out_syms = l->cap_local_out_syms ? l->cap_local_out_syms * 2 : 128;
-                    l->local_out_syms = xrealloc(l->local_out_syms, l->cap_local_out_syms * sizeof(LocalSymOut));
-                }
-                LocalSymOut *lo = &l->local_out_syms[l->nlocal_out_syms++];
-                memset(lo, 0, sizeof(*lo));
-                lo->name = name;
-                lo->name_len = (uint32_t)nlen;
-                lo->symtab_off = str_intern_add(&str, name, nlen);
-                lo->file = f;
-                lo->isec = is;
-                lo->value = es->st_value;
-                lo->size = es->st_size;
-                lo->type = type;
-                lo->other = es->st_other;
-                lo->is_abs = input_sym_shndx(f, es) == SHN_ABS;
-                count++;
+    if (!l->nretain_syms && !l->opt.discard_all && l->nordered) {
+        size_t nchunks = (size_t)pool_workers() * 4;
+        if (nchunks < 1) nchunks = 1;
+        if (nchunks > l->nordered) nchunks = l->nordered;
+        size_t per = (l->nordered + nchunks - 1) / nchunks;
+        if (!per) per = 1;
+        LocalChunk *chunks = xcalloc(nchunks, sizeof(LocalChunk));
+        LocalArg la = { .l = l, .per = per, .chunks = chunks };
+        pool_parallel(local_gather_task, &la, nchunks);
+        size_t total_loc = 0, total_ent = 0;
+        for (size_t ci = 0; ci < nchunks; ci++) {
+            total_loc += chunks[ci].n;
+            total_ent += chunks[ci].ne;
+        }
+        if (total_loc) {
+            size_t need = l->nlocal_out_syms + total_loc;
+            if (need > l->cap_local_out_syms) {
+                size_t cap = l->cap_local_out_syms ? l->cap_local_out_syms : 128;
+                while (cap < need) cap *= 2;
+                l->local_out_syms = xrealloc(l->local_out_syms, cap * sizeof(LocalSymOut));
+                l->cap_local_out_syms = cap;
             }
         }
+        if (nents + total_ent > capents) {
+            size_t cap = capents ? capents : 1024;
+            while (cap < nents + total_ent) cap *= 2;
+            ents = xrealloc(ents, cap * sizeof(NameEnt));
+            capents = cap;
+        }
+        size_t loc_at = l->nlocal_out_syms;
+        size_t ent_at = nents;
+        for (size_t ci = 0; ci < nchunks; ci++) {
+            if (chunks[ci].n) {
+                memcpy(l->local_out_syms + loc_at, chunks[ci].los,
+                       chunks[ci].n * sizeof(LocalSymOut));
+                loc_at += chunks[ci].n;
+            }
+            if (chunks[ci].ne) {
+                memcpy(ents + ent_at, chunks[ci].ents,
+                       chunks[ci].ne * sizeof(NameEnt));
+                ent_at += chunks[ci].ne;
+            }
+            free(chunks[ci].los);
+            free(chunks[ci].ents);
+        }
+        l->nlocal_out_syms = loc_at;
+        nents = ent_at;
+        count += total_loc;
+        free(chunks);
     }
 
-    l->os[OS_STRTAB].gen = str.buf;
-    l->os[OS_STRTAB].size = str.buf.len;
-    free(str.ents);
+    size_t buflen = 1;
+    if (nents) {
+        pool_parallel(name_hash_task, ents, nents);
+        uint32_t *canon = xmalloc(nents * sizeof(uint32_t));
+        name_assign_canon(ents, nents, canon);
+        for (size_t i = 0; i < nents; i++) {
+            if (canon[i] != (uint32_t)i) {
+                ents[i].off = ents[canon[i]].off;
+            } else if (ents[i].len == 0) {
+                ents[i].off = 0;
+            } else {
+                size_t next = buflen + ents[i].len + 1;
+                if (buflen > UINT32_MAX || next > (size_t)UINT32_MAX + 1)
+                    die("symbol string table exceeds 4 GiB");
+                ents[i].off = (uint32_t)buflen;
+                buflen = next;
+            }
+        }
+        char *data = xmalloc(buflen);
+        data[0] = 0;
+        NameCopyArg ca = { .data = data, .ents = ents, .canon = canon };
+        pool_parallel(name_copy_task, &ca, nents);
+        Buf b = { .p = (uint8_t *)data, .len = buflen, .cap = buflen };
+        l->os[OS_STRTAB].gen = b;
+        l->os[OS_STRTAB].size = buflen;
+        for (size_t i = 0; i < l->nout_syms; i++)
+            l->out_syms[i]->symtab_off = ents[i].off;
+        for (size_t i = 0; i < l->nlocal_out_syms; i++)
+            l->local_out_syms[i].symtab_off = ents[l->nout_syms + i].off;
+        free(canon);
+    } else {
+        char *data = xmalloc(1);
+        data[0] = 0;
+        Buf b = { .p = (uint8_t *)data, .len = 1, .cap = 1 };
+        l->os[OS_STRTAB].gen = b;
+        l->os[OS_STRTAB].size = 1;
+    }
+    free(ents);
     l->os[OS_SYMTAB].size = (size_t)(nsyms_sec + 1 + count) * 24;
     l->symtab_first_global = 1 + nsyms_sec + l->nlocal_out_syms;
+}
+
+typedef struct {
+    Link *l;
+    uint8_t *tabp;
+    size_t base;
+} SymTabArg;
+
+static void symtab_local_task(void *arg, size_t i) {
+    SymTabArg *sa = arg;
+    Link *l = sa->l;
+    LocalSymOut *lo = &l->local_out_syms[i];
+    Elf64_Sym es;
+    memset(&es, 0, sizeof(es));
+    es.st_name = lo->symtab_off;
+    es.st_info = ELF64_ST_INFO(STB_LOCAL, lo->type ? lo->type : STT_NOTYPE);
+    es.st_other = lo->other;
+    es.st_size = lo->size;
+    if (lo->is_abs) {
+        es.st_shndx = SHN_ABS;
+        es.st_value = lo->value;
+    } else if (lo->isec) {
+        OutSection *o = &l->os[lo->isec->outsec];
+        es.st_shndx = o->shndx > 0 ? (uint16_t)o->shndx : SHN_ABS;
+        es.st_value = o->vaddr + lo->isec->out_off + lo->value;
+    } else {
+        es.st_shndx = SHN_ABS;
+        es.st_value = lo->value;
+    }
+    memcpy(sa->tabp + (sa->base + i) * 24, &es, 24);
+}
+
+static void symtab_global_task(void *arg, size_t i) {
+    SymTabArg *sa = arg;
+    Link *l = sa->l;
+    Symbol *s = l->out_syms[i];
+    Elf64_Sym es;
+    memset(&es, 0, sizeof(es));
+    es.st_name = s->symtab_off;
+    uint8_t bind = s->binding ? s->binding : STB_GLOBAL;
+    uint8_t type = s->type ? s->type : STT_NOTYPE;
+    if (s->state == 2 && !s->is_copy) {
+        es.st_shndx = SHN_UNDEF;
+        es.st_info = ELF64_ST_INFO(bind, type);
+    } else if (s->state == 3 || s->state == 4 || s->is_copy) {
+        es.st_shndx = (uint16_t)l->os[OS_BSS].shndx;
+        es.st_value = tls_sym_st_value(l, s);
+        es.st_size = s->state == 3 ? s->common_size : s->dso_size;
+        es.st_info = ELF64_ST_INFO(bind, type);
+    } else if (s->state == 1) {
+        if (s->is_abs) es.st_shndx = SHN_ABS;
+        else if (s->final_sec >= 0 && l->os[s->final_sec].shndx > 0)
+            es.st_shndx = (uint16_t)l->os[s->final_sec].shndx;
+        else es.st_shndx = SHN_ABS;
+        es.st_value = (s->type == STT_GNU_IFUNC)
+                        ? s->resolver_addr : tls_sym_st_value(l, s);
+        es.st_size = s->sym_size;
+        es.st_info = ELF64_ST_INFO(bind, type);
+    } else {
+        es.st_shndx = SHN_UNDEF;
+        es.st_info = ELF64_ST_INFO(STB_WEAK, type);
+    }
+    es.st_other = s->visibility;
+    s->out_sym_idx = (int)(sa->base + i);
+    memcpy(sa->tabp + (sa->base + i) * 24, &es, 24);
 }
 
 void symtab_finalize(Link *l) {
@@ -123,61 +431,15 @@ void symtab_finalize(Link *l) {
         memcpy(tabp + (size_t)idx * 24, &es, 24);
     }
     size_t idx = 1 + (size_t)l->nsymtab_secsyms;
-    for (size_t i = 0; i < l->nlocal_out_syms; i++) {
-        LocalSymOut *lo = &l->local_out_syms[i];
-        Elf64_Sym es;
-        memset(&es, 0, sizeof(es));
-        es.st_name = lo->symtab_off;
-        es.st_info = ELF64_ST_INFO(STB_LOCAL, lo->type ? lo->type : STT_NOTYPE);
-        es.st_other = lo->other;
-        es.st_size = lo->size;
-        if (lo->is_abs) {
-            es.st_shndx = SHN_ABS;
-            es.st_value = lo->value;
-        } else if (lo->isec) {
-            OutSection *o = &l->os[lo->isec->outsec];
-            es.st_shndx = o->shndx > 0 ? (uint16_t)o->shndx : SHN_ABS;
-            es.st_value = o->vaddr + lo->isec->out_off + lo->value;
-        } else {
-            es.st_shndx = SHN_ABS;
-            es.st_value = lo->value;
-        }
-        memcpy(tabp + idx * 24, &es, 24);
-        idx++;
+    if (l->nlocal_out_syms) {
+        SymTabArg sa = { .l = l, .tabp = tabp, .base = idx };
+        pool_parallel(symtab_local_task, &sa, l->nlocal_out_syms);
+        idx += l->nlocal_out_syms;
     }
     l->symtab_first_global = (int)idx;
-    for (size_t i = 0; i < l->nout_syms; i++) {
-        Symbol *s = l->out_syms[i];
-        Elf64_Sym es;
-        memset(&es, 0, sizeof(es));
-        es.st_name = s->symtab_off;
-        uint8_t bind = s->binding ? s->binding : STB_GLOBAL;
-        uint8_t type = s->type ? s->type : STT_NOTYPE;
-        if (s->state == 2 && !s->is_copy) {
-            es.st_shndx = SHN_UNDEF;
-            es.st_info = ELF64_ST_INFO(bind, type);
-        } else if (s->state == 3 || s->state == 4 || s->is_copy) {
-            es.st_shndx = (uint16_t)l->os[OS_BSS].shndx;
-            es.st_value = tls_sym_st_value(l, s);
-            es.st_size = s->state == 3 ? s->common_size : s->dso_size;
-            es.st_info = ELF64_ST_INFO(bind, type);
-        } else if (s->state == 1) {
-            if (s->is_abs) es.st_shndx = SHN_ABS;
-            else if (s->final_sec >= 0 && l->os[s->final_sec].shndx > 0)
-                es.st_shndx = (uint16_t)l->os[s->final_sec].shndx;
-            else es.st_shndx = SHN_ABS;
-            es.st_value = (s->type == STT_GNU_IFUNC)
-                            ? s->resolver_addr : tls_sym_st_value(l, s);
-            es.st_size = s->sym_size;
-            es.st_info = ELF64_ST_INFO(bind, type);
-        } else {
-            es.st_shndx = SHN_UNDEF;
-            es.st_info = ELF64_ST_INFO(STB_WEAK, type);
-        }
-        es.st_other = s->visibility;
-        s->out_sym_idx = (int)idx;
-        memcpy(tabp + idx * 24, &es, 24);
-        idx++;
+    if (l->nout_syms) {
+        SymTabArg ga = { .l = l, .tabp = tabp, .base = idx };
+        pool_parallel(symtab_global_task, &ga, l->nout_syms);
     }
     Buf b = { .p = tabp, .len = tabsize, .cap = tabsize };
     l->os[OS_SYMTAB].gen = b;
