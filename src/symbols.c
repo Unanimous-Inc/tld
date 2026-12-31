@@ -469,7 +469,8 @@ static int dso_name_eq(const char *dn, const char *name, size_t len) {
     return strncmp(dn, name, len) == 0 && dn[len] == '\0';
 }
 
-static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_t *out) {
+static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_t gh,
+                           uint32_t *out) {
     if (!dso->dynsyms || !dso->dynstr) return 0;
     if (dso->gnu_hash && dso->gnu_hash_size >= 16) {
         const uint32_t *hdr = (const uint32_t *)dso->gnu_hash;
@@ -478,15 +479,14 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_
             const uint64_t *bloom = (const uint64_t *)(hdr + 4);
             const uint32_t *buckets = (const uint32_t *)(bloom + bloom_size);
             const uint32_t *chains = buckets + nbuckets;
-            uint32_t h = gnu_hash_bytes(name, len);
-            uint64_t word = bloom[(h / 64) % bloom_size];
-            uint64_t mask = (1ULL << (h % 64)) | (1ULL << ((h >> bloom_shift) % 64));
+            uint64_t word = bloom[(gh / 64) % bloom_size];
+            uint64_t mask = (1ULL << (gh % 64)) | (1ULL << ((gh >> bloom_shift) % 64));
             if ((word & mask) != mask) return 0;
-            uint32_t idx = buckets[h % nbuckets];
+            uint32_t idx = buckets[gh % nbuckets];
             if (idx < symoff) return 0;
             for (; idx < dso->ndynsyms; idx++) {
                 uint32_t cv = chains[idx - symoff];
-                if ((cv | 1) == (h | 1)) {
+                if ((cv | 1) == (gh | 1)) {
                     const char *dn = dso->dynstr + dso->dynsyms[idx].st_name;
                     if (dso_name_eq(dn, name, len) && dso->dynsyms[idx].st_shndx != SHN_UNDEF) {
                         *out = idx;
@@ -525,10 +525,11 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_
 }
 
 static int dso_lookup(Link *l, const char *name, size_t len, DsoHit *out) {
+    uint32_t gh = gnu_hash_bytes(name, len);
     for (size_t di = 0; di < l->ndsos; di++) {
         InputFile *dso = l->dsos[di];
         uint32_t idx;
-        if (dso_hash_lookup(dso, name, len, &idx)) {
+        if (dso_hash_lookup(dso, name, len, gh, &idx)) {
             out->dso = dso;
             out->sym_idx = idx;
             return 1;
