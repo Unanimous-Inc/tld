@@ -1,4 +1,5 @@
 #include "tld.h"
+#include <pthread.h>
 
 __thread jmp_buf *tld_die_jmp;
 __thread char tld_die_msg[512];
@@ -319,19 +320,22 @@ char *tld_demangle(const char *name) {
     return (char *)d.out.p;
 }
 
-static int huge_pages_enabled(void) {
-    static int cached = -1;
-    if (cached < 0) {
-        cached = 0;
-        FILE *f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r");
-        if (f) {
-            char buf[64];
-            if (fgets(buf, sizeof buf, f) && !strstr(buf, "[never]"))
-                cached = 1;
-            fclose(f);
-        }
+static pthread_once_t huge_pages_once = PTHREAD_ONCE_INIT;
+static int huge_pages_cached;
+
+static void init_huge_pages(void) {
+    FILE *f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r");
+    if (f) {
+        char buf[64];
+        if (fgets(buf, sizeof buf, f) && !strstr(buf, "[never]"))
+            huge_pages_cached = 1;
+        fclose(f);
     }
-    return cached;
+}
+
+static int huge_pages_enabled(void) {
+    pthread_once(&huge_pages_once, init_huge_pages);
+    return huge_pages_cached;
 }
 
 void *huge_alloc(size_t n) {
