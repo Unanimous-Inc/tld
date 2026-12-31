@@ -125,11 +125,22 @@ static void prof_init(void) {
     prof_start = prof_last = now_ms();
     prof_flt_start = prof_flt_last = minflt_now();
 }
+static long rss_now_kib(void) {
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return 0;
+    char line[256];
+    long kb = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "VmRSS:", 6) == 0) { kb = strtol(line + 6, NULL, 10); break; }
+    }
+    fclose(f);
+    return kb;
+}
 static void prof_mark(const char *name) {
     if (!prof_on) return;
     double t = now_ms();
     long f = minflt_now();
-    fprintf(stderr, "tld-phase %-10s %8.3f ms  flt %ld\n", name, t - prof_last, f - prof_flt_last);
+    fprintf(stderr, "tld-phase %-10s %8.3f ms  flt %ld  rss %ld kib\n", name, t - prof_last, f - prof_flt_last, rss_now_kib());
     prof_last = t;
     prof_flt_last = f;
 }
@@ -297,6 +308,18 @@ typedef struct {
 static dev_t map_output_dev;
 static ino_t map_output_ino;
 static int map_output_stat_ok;
+
+typedef struct {
+    const char *path;
+    size_t idx;
+} MapPathIdx;
+
+static int cmp_map_path(const void *a, const void *b) {
+    const MapPathIdx *x = a, *y = b;
+    if (!x->path) return y->path ? 1 : 0;
+    if (!y->path) return -1;
+    return strcmp(x->path, y->path);
+}
 
 static void map_item_task(void *arg, size_t idx) {
     MapItem *it = &((MapItem *)arg)[idx];
@@ -2076,7 +2099,45 @@ int main(int argc, char **argv) {
             map_output_stat_ok = 1;
         }
     }
-    pool_parallel(map_item_task, mapitems, nspecs);
+    {
+        /* A path listed more than once (an archive repeated in a --start-group
+           or a library named twice) is mapped once and every occurrence shares
+           the bytes. Each occurrence keeps its own InputFile/Archive so link
+           order semantics stay the same. */
+        MapPathIdx *bypath = xmalloc((nspecs ? nspecs : 1) * sizeof(MapPathIdx));
+        for (size_t i = 0; i < nspecs; i++) {
+            bypath[i].path = mapitems[i].path;
+            bypath[i].idx = i;
+        }
+        qsort(bypath, nspecs, sizeof(MapPathIdx), cmp_map_path);
+        size_t *canon = xcalloc(nspecs ? nspecs : 1, sizeof(size_t));
+        MapItem *uitems = xcalloc(nspecs ? nspecs : 1, sizeof(MapItem));
+        size_t nuniq = 0;
+        for (size_t k = 0; k < nspecs; k++) {
+            size_t i = bypath[k].idx;
+            if (mapitems[i].path && k > 0 && bypath[k - 1].path &&
+                strcmp(bypath[k - 1].path, mapitems[i].path) == 0) {
+                canon[i] = canon[bypath[k - 1].idx];
+                continue;
+            }
+            canon[i] = nuniq;
+            uitems[nuniq].path = mapitems[i].path;
+            uitems[nuniq].whole = mapitems[i].whole;
+            nuniq++;
+        }
+        free(bypath);
+        pool_parallel(map_item_task, uitems, nuniq);
+        for (size_t i = 0; i < nspecs; i++) {
+            MapItem *u = &uitems[canon[i]];
+            mapitems[i].data = u->data;
+            mapitems[i].size = u->size;
+            mapitems[i].is_lto = u->is_lto;
+            mapitems[i].ok = u->ok;
+            mapitems[i].err = u->err;
+        }
+        free(canon);
+        free(uitems);
+    }
     for (size_t i = 0; i < nspecs; i++) {
         if (!mapitems[i].ok)
             die("cannot open %s: %s", mapitems[i].path, strerror(mapitems[i].err));

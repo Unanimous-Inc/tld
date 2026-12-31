@@ -2728,5 +2728,15 @@ if [[ "${TLD_BENCH_GUARD:-0}" = "1" ]]; then
     if python3 tests/bench_guard.py "$TLD"; then pass=$((pass+1)); else fail=$((fail+1)); fi
 fi
 
+# 42. duplicate input paths: an archive or DSO listed twice is mapped once and
+# every occurrence still links the same way
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/arch_dup" "${CRT_PIE[@]}" "$OUT/arch_main.o" \
+    --start-group "$OUT/libarch.a" "$OUT/libarch.a" --end-group -lc -lc "${CRT_PIE_END[@]}"
+check duplicate_archive_run "$("$OUT/arch_dup")" "arch 42"
+"$OUT/arch_dup"; check duplicate_archive_exit 0 $?
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/arch_dup2" "${CRT_PIE[@]}" "$OUT/arch_main.o" \
+    "$OUT/libarch.a" "$OUT/libarch.a" -lc "${CRT_PIE_END[@]}"
+check duplicate_archive_plain_run "$("$OUT/arch_dup2")" "arch 42"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
