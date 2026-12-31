@@ -564,17 +564,77 @@ static void archive_member_ready(Archive *ar, ArchiveMember *m) {
         die("%s: cannot open thin archive member %s: %s", ar->path, m->name, strerror(errno));
 }
 
+/* True when the file backing a member is the output file, which is truncated
+   before sections are copied, so the member bytes must not alias it. */
+static int archive_member_aliases_output(Archive *ar, ArchiveMember *m) {
+    if (!map_output_stat_ok) return 0;
+    char *tmp = NULL;
+    const char *path = ar->path;
+    if (ar->thin) {
+        tmp = thin_member_path(ar->path, m->name);
+        path = tmp;
+    } else if (ar->out_checked) {
+        return ar->out_is_output;
+    }
+    struct stat st;
+    int same = stat(path, &st) == 0 && st.st_dev == map_output_dev &&
+               st.st_ino == map_output_ino;
+    free(tmp);
+    if (!ar->thin) {
+        ar->out_checked = 1;
+        ar->out_is_output = same;
+    }
+    return same;
+}
+
+/* Resolve a member to its parsed ELF object once and cache it on the member.
+   Non-thin member bytes stay in the mapped archive (no copy); big-endian
+   inputs and members whose backing file is the output are copied. */
+static InputFile *archive_member_file(Archive *ar, ArchiveMember *m) {
+    if (m->parsed) return m->file;
+    m->parsed = 1;
+    archive_member_ready(ar, m);
+    if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) return NULL;
+    int be = m->size >= EI_NIDENT && m->data[EI_DATA] == ELFDATA2MSB;
+    InputFile *f = xcalloc(1, sizeof(InputFile));
+    f->path = xstrdup(m->name);
+    if (be || archive_member_aliases_output(ar, m)) {
+        f->data = xmalloc(m->size);
+        memcpy(f->data, m->data, m->size);
+    } else {
+        f->data = m->data;
+    }
+    f->size = m->size;
+    f->is_archive_member = 1;
+    f->archive_path = ar->path;
+    parse_elf_file(f);
+    if (!f->is_obj) return NULL;
+    m->file = f;
+    return f;
+}
+
+static void archive_index_members(Archive *ar) {
+    if (ar->sym_member || !ar->nsyms) return;
+    ar->sym_member = xmalloc(ar->nsyms * sizeof(int));
+    ar->sym_hashes = xmalloc(ar->nsyms * sizeof(uint32_t));
+    ar->sym_lens = xmalloc(ar->nsyms * sizeof(uint32_t));
+    for (size_t j = 0; j < ar->nsyms; j++) {
+        ar->sym_member[j] = archive_member_by_off(ar, ar->sym_offs[j]);
+        const char *nm = ar->sym_names[j];
+        size_t len = nm ? strlen(nm) : 0;
+        ar->sym_lens[j] = (uint32_t)len;
+        ar->sym_hashes[j] = len ? hash_bytes(nm, len) : 0;
+    }
+}
+
 static int process_archive_once(Link *l, Archive *ar) {
     int pulled = 0;
     if (ar->whole) {
         for (int i = 0; i < ar->nmembers; i++) {
             ArchiveMember *m = &ar->members[i];
             if (m->pulled) continue;
-            archive_member_ready(ar, m);
-            if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
-            InputFile *mf = input_load_member(m->data, m->size, m->name);
-            mf->archive_path = ar->path;
-            if (!mf->is_obj) continue;
+            InputFile *mf = archive_member_file(ar, m);
+            if (!mf) continue;
             m->pulled = 1;
             if (l->opt.trace) fprintf(stderr, "%s(%s)\n", ar->path, m->name);
             process_object(l, mf);
@@ -583,22 +643,20 @@ static int process_archive_once(Link *l, Archive *ar) {
         return pulled;
     }
     if (ar->nsyms && ar->sym_names) {
+        archive_index_members(ar);
         for (size_t j = 0; j < ar->nsyms; j++) {
-            const char *nm = ar->sym_names[j];
-            if (!nm || !*nm) continue;
-            Symbol *s = sym_find(nm);
-            if (!s) continue;
-            int need = (s->state == 0 && s->binding != STB_WEAK) || s->state == 3;
-            if (!need) continue;
-            int mi = archive_member_by_off(ar, ar->sym_offs[j]);
+            int mi = ar->sym_member[j];
             if (mi < 0) continue;
             ArchiveMember *m = &ar->members[mi];
             if (m->pulled) continue;
-            archive_member_ready(ar, m);
-            if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
-            InputFile *mf = input_load_member(m->data, m->size, m->name);
-            mf->archive_path = ar->path;
-            if (!mf->is_obj) continue;
+            const char *nm = ar->sym_names[j];
+            if (!nm || !*nm) continue;
+            Symbol *s = sym_find_hashed(nm, ar->sym_lens[j], ar->sym_hashes[j]);
+            if (!s) continue;
+            int need = (s->state == 0 && s->binding != STB_WEAK) || s->state == 3;
+            if (!need) continue;
+            InputFile *mf = archive_member_file(ar, m);
+            if (!mf) continue;
             if (s->state == 3 && !sym_archive_member_needed(mf)) continue;
             if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
             m->pulled = 1;
@@ -610,11 +668,8 @@ static int process_archive_once(Link *l, Archive *ar) {
     for (int i = 0; i < ar->nmembers; i++) {
         ArchiveMember *m = &ar->members[i];
         if (m->pulled) continue;
-        archive_member_ready(ar, m);
-        if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) continue;
-        InputFile *mf = input_load_member(m->data, m->size, m->name);
-        mf->archive_path = ar->path;
-        if (!mf->is_obj) { continue; }
+        InputFile *mf = archive_member_file(ar, m);
+        if (!mf) continue;
         if (sym_archive_member_needed(mf)) {
             if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
             m->pulled = 1;

@@ -5,23 +5,21 @@ int archive_magic(const uint8_t *data, size_t size) {
     return memcmp(data, "!<arch>\n", 8) == 0 || memcmp(data, "!<thin>\n", 8) == 0;
 }
 
+char *thin_member_path(const char *archive_path, const char *name) {
+    if (name[0] == '/') return xstrdup(name);
+    const char *slash = strrchr(archive_path, '/');
+    if (!slash) return xstrdup(name);
+    size_t dlen = (size_t)(slash - archive_path);
+    size_t nlen = strlen(name);
+    char *path = xmalloc(dlen + 1 + nlen + 1);
+    memcpy(path, archive_path, dlen);
+    path[dlen] = '/';
+    memcpy(path + dlen + 1, name, nlen + 1);
+    return path;
+}
+
 int thin_read_member(const char *archive_path, const char *name, uint8_t **data, size_t *size) {
-    char *path;
-    if (name[0] == '/') {
-        path = xstrdup(name);
-    } else {
-        const char *slash = strrchr(archive_path, '/');
-        if (!slash) {
-            path = xstrdup(name);
-        } else {
-            size_t dlen = (size_t)(slash - archive_path);
-            size_t nlen = strlen(name);
-            path = xmalloc(dlen + 1 + nlen + 1);
-            memcpy(path, archive_path, dlen);
-            path[dlen] = '/';
-            memcpy(path + dlen + 1, name, nlen + 1);
-        }
-    }
+    char *path = thin_member_path(archive_path, name);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) { free(path); return -1; }
     struct stat st;

@@ -224,6 +224,11 @@ Symbol *sym_find(const char *name) {
     return sym_find_raw(name, len, hash_bytes(name, len), 0);
 }
 
+Symbol *sym_find_hashed(const char *name, size_t len, uint32_t hash) {
+    if (!name || !table_ready) return NULL;
+    return sym_find_raw(name, len, hash, 0);
+}
+
 Symbol *sym_get_len(const char *name, size_t len) {
     uint32_t h = hash_bytes(name, len);
     Symbol *s = sym_find_raw(name, len, h, 1);

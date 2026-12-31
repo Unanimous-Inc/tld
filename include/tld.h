@@ -326,6 +326,8 @@ typedef struct ArchiveMember {
     uint64_t hdr_off;
     int pulled;
     int mapped;
+    int parsed;             /* member ELF resolution attempted */
+    InputFile *file;        /* parsed member, cached after first touch */
 } ArchiveMember;
 
 typedef struct Archive {
@@ -339,6 +341,11 @@ typedef struct Archive {
     uint64_t *sym_offs;
     size_t nsyms;
     int thin;
+    int out_checked;        /* backing file compared with the output once */
+    int out_is_output;
+    int *sym_member;        /* index entry -> member index, built once */
+    uint32_t *sym_hashes;   /* cached name hash per index entry */
+    uint32_t *sym_lens;     /* cached name length per index entry */
     struct Archive *next;
 } Archive;
 
@@ -652,6 +659,7 @@ void sym_reserve(Link *l, size_t total_syms, size_t global_entries);
 Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);
+Symbol *sym_find_hashed(const char *name, size_t len, uint32_t hash);
 void sym_ensure_dynsym(Link *l, Symbol *s);
 Symbol *sym_insert(InputFile *f, Elf64_Sym *sym);
 void sym_register_object(InputFile *f);
@@ -739,6 +747,7 @@ void lto_cleanup(void);
 /* thin.c */
 int archive_magic(const uint8_t *data, size_t size);
 int thin_read_member(const char *archive_path, const char *name, uint8_t **data, size_t *size);
+char *thin_member_path(const char *archive_path, const char *name);
 int archive_member_map(Archive *ar, ArchiveMember *m);
 
 /* binary.c */
