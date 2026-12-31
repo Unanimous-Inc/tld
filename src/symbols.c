@@ -1120,6 +1120,7 @@ typedef struct {
     uint64_t hash;
     int present;
     int outsec;
+    uint32_t outsec_gen;
     uint64_t lo, hi;
     int found;
 } StartStopRange;
@@ -1216,10 +1217,13 @@ static void start_stop_ranges(Link *l) {
         ss_ranges[i].lo = UINT64_MAX;
         ss_ranges[i].hi = 0;
         ss_ranges[i].outsec = -1;
+        ss_ranges[i].outsec_gen = 0;
     }
+    uint32_t gen = 0;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
+        gen++;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             if (is->discarded || is->outsec < 0) continue;
@@ -1227,9 +1231,14 @@ static void start_stop_ranges(Link *l) {
             if (!r) continue;
             OutSection *o = &l->os[is->outsec];
             uint64_t a = o->vaddr + is->out_off;
-            if (a < r->lo) r->lo = a;
-            if (a + is->size > r->hi) r->hi = a + is->size;
-            if (!r->found) r->outsec = is->outsec;
+            if (a < r->lo) { r->lo = a; }
+            if (a + is->size > r->hi) { r->hi = a + is->size; }
+            /* The section index keeps the old rule: the first matching
+               section of the last input file that has one. */
+            if (r->outsec_gen != gen) {
+                r->outsec = is->outsec;
+                r->outsec_gen = gen;
+            }
             r->found = 1;
         }
     }
