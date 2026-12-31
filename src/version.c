@@ -300,8 +300,40 @@ static VersionNode *find_ver_node(Link *l, const char *name, size_t len) {
     return NULL;
 }
 
+static int star_glob_match(const char *pat, const char *name) {
+    size_t nlen = strlen(name);
+    const char *p = pat, *n = name;
+    if (*p != '*') {
+        while (*p && *p != '*') {
+            if (nlen == 0 || *n != *p) return 0;
+            p++;
+            n++;
+            nlen--;
+        }
+        if (!*p) return nlen == 0;
+    }
+    while (*p) {
+        while (*p == '*') p++;
+        if (!*p) return 1;
+        const char *seg = p;
+        while (*p && *p != '*') p++;
+        size_t slen = (size_t)(p - seg);
+        if (!*p)
+            return nlen >= slen && memcmp(n + nlen - slen, seg, slen) == 0;
+        const char *hit = memmem(n, nlen, seg, slen);
+        if (!hit) return 0;
+        size_t off = (size_t)(hit - n) + slen;
+        n += off;
+        nlen -= off;
+    }
+    return 1;
+}
+
 static int pat_matches(const char *pat, const char *name) {
-    return fnmatch(pat, name, 0) == 0;
+    for (const char *p = pat; *p; p++)
+        if (*p == '?' || *p == '[' || *p == ']' || *p == '\\')
+            return fnmatch(pat, name, 0) == 0;
+    return star_glob_match(pat, name);
 }
 
 /* Split a .symver name into base and version; returns 1 when name has '@'. */
