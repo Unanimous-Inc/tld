@@ -681,6 +681,32 @@ CEOF
     "$OUT/ver_static_def.o" "$OUT/ver_static_user.o" -lc "${CRT_PIE_END[@]}"
 check version_static_symver_link 0 $?
 "$OUT/ver_static_user"; check version_static_symver_run 0 $?
+cat > "$OUT/vglob2.c" <<'CEOF'
+int v_foo_1(void) { return 1; }
+int x_mid_b(void) { return 2; }
+int b_mid_x(void) { return 3; }
+int zfoo(void) { return 4; }
+int f1x(void) { return 5; }
+int f12x(void) { return 6; }
+CEOF
+cat > "$OUT/vglob2.map" <<'CEOF'
+VG_2 {
+  global:
+    *foo*;
+    *mid*b;
+    f?x;
+  local:
+    *;
+};
+CEOF
+"$GCC" -fPIC -c "$OUT/vglob2.c" -o "$OUT/vglob2.o"
+"$TLD" -shared -soname libvglob2.so --version-script="$OUT/vglob2.map" \
+    -o "$OUT/libvglob2.so" "$OUT/vglob2.o"
+readelf --dyn-syms -W "$OUT/libvglob2.so" > "$OUT/check.out"
+grep -q 'v_foo_1@@VG_2' "$OUT/check.out" && grep -q 'zfoo@@VG_2' "$OUT/check.out" \
+    && grep -q 'x_mid_b@@VG_2' "$OUT/check.out" && ! grep -q 'b_mid_x' "$OUT/check.out" \
+    && grep -q 'f1x@@VG_2' "$OUT/check.out" && ! grep -q 'f12x' "$OUT/check.out"
+check version_glob_segment_match 0 $?
 cat > "$OUT/bad_ver.map" <<'CEOF'
 V1 { global: no_such_version_symbol; local: *; };
 CEOF
