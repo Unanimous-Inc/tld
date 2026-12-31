@@ -160,9 +160,6 @@ static void gc_push_par(GcState *g, InputSection *is, uint32_t **out,
     uint32_t base;
     if (!gc_filemap_get(g, is->file, &base)) return;
     uint32_t id = base + (uint32_t)is->index;
-    uint64_t mask = 1ULL << (id & 63);
-    uint64_t prev = __atomic_fetch_or(&g->live[id >> 6], mask, __ATOMIC_RELAXED);
-    if (prev & mask) return;
     if (*nout == *capout) {
         *capout = *capout ? *capout * 2 : 64;
         *out = xrealloc(*out, *capout * sizeof(uint32_t));
@@ -206,11 +203,6 @@ static void gc_mark_isec_par(GcRelMap *m, InputSection *is, GcState *g,
         for (size_t ri = 0; ri < n; ri++) {
             uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
             if (!symidx || symidx >= f->nsyms) continue;
-            if (f->gc_seen) {
-                uint64_t bit = 1ull << (symidx & 63);
-                uint64_t *w = &f->gc_seen[symidx >> 6];
-                if (__atomic_fetch_or(w, bit, __ATOMIC_RELAXED) & bit) continue;
-            }
             gc_mark_sym_par(f, symidx, g, out, nout, capout);
         }
     }
@@ -337,11 +329,15 @@ void gc_sections(Link *l) {
             for (size_t b = 0; b < nb; b++) {
                 GcBatch *bb = &batches[b];
                 for (size_t k = 0; k < bb->nout; k++) {
+                    uint32_t id = bb->out[k];
+                    uint64_t mask = 1ULL << (id & 63);
+                    if (g.live[id >> 6] & mask) continue;
+                    g.live[id >> 6] |= mask;
                     if (g.nwork == g.workcap) {
                         g.workcap = g.workcap ? g.workcap * 2 : 64;
                         g.work = xrealloc(g.work, g.workcap * sizeof(uint32_t));
                     }
-                    g.work[g.nwork++] = bb->out[k];
+                    g.work[g.nwork++] = id;
                 }
                 free(bb->out);
             }
