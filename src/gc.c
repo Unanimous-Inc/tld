@@ -284,7 +284,7 @@ void gc_sections(Link *l) {
 
     for (size_t si = 0; si < l->nsym_all; si++) {
         Symbol *s = l->sym_all[si];
-        if (s->is_exported && s->state == 1 && s->isec) gc_push(&q, s->isec);
+        if (s->is_exported && s->state == 1 && s->isec) gc_push(&g, s->isec);
     }
     if (l->opt.gc_keep_exported) {
         for (size_t si = 0; si < l->nsym_all; si++) {
