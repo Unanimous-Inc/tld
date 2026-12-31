@@ -366,6 +366,7 @@ typedef struct ArchiveMember {
     int mapped;
     int parsed;             /* member ELF resolution attempted */
     InputFile *file;        /* parsed member, cached after first touch */
+    char *parse_err;        /* deferred diagnostic from a speculative parse */
 } ArchiveMember;
 
 typedef struct Archive {
