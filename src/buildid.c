@@ -582,6 +582,21 @@ static void make_uuid(uint8_t *out16) {
     out16[8] = (uint8_t)((out16[8] & 0x3f) | 0x80);
 }
 
+int build_id_tree_hash_applies(const Link *l) {
+    return l->opt.build_id && l->opt.build_id_style == 0 &&
+           l->file_size >= (size_t)4 * 1024 * 1024 && l->outbuf != NULL;
+}
+
+void build_id_tree_part(const uint8_t *p, size_t len, uint8_t out[20]) {
+    sha1_hash(p, len, out);
+}
+
+void build_id_tree_combine(const uint8_t parts[4][20], uint8_t out[20]) {
+    uint8_t joined[80];
+    for (int i = 0; i < 4; i++) memcpy(joined + 20 * i, parts[i], 20);
+    sha1_hash(joined, sizeof(joined), out);
+}
+
 void build_id_finalize(Link *l) {
     if (!l->opt.build_id || !l->outbuf) return;
     OutSection *o = &l->os[OS_NOTE_BUILDID];
@@ -598,6 +613,10 @@ void build_id_finalize(Link *l) {
         return;
     }
     memset(dst, 0, descsz);
+    if (l->build_id_precomputed_ok) {
+        memcpy(dst, l->build_id_precomputed, MIN(descsz, (size_t)20));
+        return;
+    }
     uint8_t md5[16], sha1[20], sha256[32];
     uint8_t *digest;
     size_t dlen;

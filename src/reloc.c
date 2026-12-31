@@ -1,5 +1,7 @@
 #include "tld.h"
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 
 typedef struct SymRef {
     Symbol *gs;
@@ -1065,20 +1067,90 @@ void reloc_apply(Link *l) {
 }
 
 typedef struct {
+    uint64_t lo, hi;
+} FuseItem;
+
+typedef struct {
+    uint8_t kind;   /* 0 = output region, 1 = build-id hash chunk */
+    size_t idx;
+} FuseWork;
+
+typedef struct {
     Link *l;
     CopyTask *tasks;
+    FuseItem *items;
     size_t *heads;
     size_t *next;
     RelaTask *rt;
     size_t *order;
+    size_t *dyn_head;
+    size_t *dyn_next;
+    DynWrite *dw;
+    _Atomic size_t pending[4];
+    uint8_t hash_parts[4][20];
+    FuseWork *work;
 } FuseCtx;
+
+static void copy_task_range(Link *l, const CopyTask *t, uint64_t *lo, uint64_t *hi) {
+    if (t->src) {
+        *lo = t->dst_off;
+        *hi = t->dst_off + t->len;
+    } else if (t->gen) {
+        OutSection *o = &l->os[t->sec_id];
+        *lo = o->offset;
+        *hi = o->offset + o->gen.len;
+    } else if (t->sec_id >= 0 && (size_t)t->sec_id < (size_t)l->nos &&
+               t->end > t->start) {
+        OutSection *o = &l->os[t->sec_id];
+        InputSection *first = o->ins[t->start];
+        InputSection *last = o->ins[t->end - 1];
+        *lo = o->offset + first->out_off;
+        *hi = o->offset + last->out_off + last->copy_size;
+    } else {
+        *lo = 0;
+        *hi = 0;
+    }
+}
+
+static void fuse_item_run(FuseCtx *c, size_t ti) {
+    Link *l = c->l;
+    copy_task_exec(l, &c->tasks[ti]);
+    for (size_t k = c->heads[ti]; k != SIZE_MAX; k = c->next[k])
+        reloc_apply_one(&c->rt[k]);
+    if (c->dyn_head) {
+        for (size_t k = c->dyn_head[ti]; k != SIZE_MAX; k = c->dyn_next[k])
+            memcpy(l->outbuf + c->dw[k].off, &c->dw[k].val, 8);
+    }
+}
 
 static void fused_region_task(void *arg, size_t idx) {
     FuseCtx *c = arg;
-    size_t ti = c->order[idx];
-    copy_task_exec(c->l, &c->tasks[ti]);
-    for (size_t k = c->heads[ti]; k != SIZE_MAX; k = c->next[k])
-        reloc_apply_one(&c->rt[k]);
+    fuse_item_run(c, c->order[idx]);
+}
+
+static void overlap_task(void *arg, size_t idx) {
+    FuseCtx *c = arg;
+    Link *l = c->l;
+    FuseWork *w = &c->work[idx];
+    if (w->kind == 0) {
+        fuse_item_run(c, w->idx);
+        FuseItem *it = &c->items[w->idx];
+        size_t q = (size_t)l->file_size / 4;
+        if (q && it->hi > it->lo) {
+            size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
+            if (c1 > 3) c1 = 3;
+            for (size_t ch = c0; ch <= c1; ch++)
+                atomic_fetch_sub_explicit(&c->pending[ch], 1, memory_order_acq_rel);
+        }
+        return;
+    }
+    size_t ch = w->idx;
+    while (atomic_load_explicit(&c->pending[ch], memory_order_acquire) != 0)
+        sched_yield();
+    size_t q = (size_t)l->file_size / 4;
+    size_t start = q * ch;
+    size_t len = ch == 3 ? (size_t)l->file_size - 3 * q : q;
+    build_id_tree_part(l->outbuf + start, len, c->hash_parts[ch]);
 }
 
 typedef struct {
@@ -1093,10 +1165,28 @@ static int cmp_fuse_order(const void *a, const void *b) {
     return x->ti < y->ti ? -1 : (x->ti > y->ti ? 1 : 0);
 }
 
-/* Copy the input bytes and apply the static relocations that target them in
-   one work item per output region: the target bytes a relocation patches
-   were just written by the same task, so they sit in cache and the copy and
-   apply passes spend one dispatch instead of two with a barrier between. */
+typedef struct {
+    uint64_t off;
+    size_t idx;
+} DynOrder;
+
+static int cmp_dyn_order(const void *a, const void *b) {
+    const DynOrder *x = a, *y = b;
+    if (x->off < y->off) return -1;
+    if (x->off > y->off) return 1;
+    return x->idx < y->idx ? -1 : (x->idx > y->idx ? 1 : 0);
+}
+
+/* Copy the input bytes and apply the static and dynamic relocations that
+   target them in one work item per output region: the target bytes a
+   relocation patches were just written by the same task, so they sit in
+   cache and the copy and apply passes spend one dispatch instead of two
+   with a barrier between.
+
+   When the link asks for the tree build-id over a large output, the four
+   SHA-1 chunks are appended to the same dispatch, each right after the
+   last region that writes it: a worker can start hashing a finished
+   quarter while other workers still copy and patch later quarters. */
 int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     if (l->machine == EM_AARCH64 || l->machine == EM_S390 ||
         l->machine == EM_RISCV || l->machine == EM_PPC64 ||
@@ -1200,26 +1290,128 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     free(reg_ti);
     free(reg_off);
 
+    FuseCtx ctx = {0};
+    ctx.l = l;
+    ctx.tasks = tasks;
+    ctx.heads = heads;
+    ctx.next = next;
+    ctx.rt = rt;
+
+    FuseItem *items = xmalloc((ntasks ? ntasks : 1) * sizeof(FuseItem));
+    for (size_t ti = 0; ti < ntasks; ti++)
+        copy_task_range(l, &tasks[ti], &items[ti].lo, &items[ti].hi);
+    ctx.items = items;
+
+    /* Dynamic relocation stores are binned to the region that writes the
+       slot, so they land in the same task after the copy and static
+       relocations instead of a separate pass over the output. */
+    DynWrite *dw = NULL;
+    size_t ndw = dyn_reloc_writes(l, &dw);
+    size_t *dyn_head = xmalloc((ntasks ? ntasks : 1) * sizeof(size_t));
+    for (size_t i = 0; i < ntasks; i++) dyn_head[i] = SIZE_MAX;
+    size_t *dyn_next = xmalloc((ndw ? ndw : 1) * sizeof(size_t));
+    if (ndw) {
+        FuseOrder *fio = xmalloc(ntasks * sizeof(FuseOrder));
+        for (size_t ti = 0; ti < ntasks; ti++) {
+            fio[ti].key = items[ti].lo;
+            fio[ti].ti = ti;
+        }
+        qsort(fio, ntasks, sizeof(FuseOrder), cmp_fuse_order);
+        DynOrder *do_ = xmalloc(ndw * sizeof(DynOrder));
+        for (size_t i = 0; i < ndw; i++) { do_[i].off = dw[i].off; do_[i].idx = i; }
+        qsort(do_, ndw, sizeof(DynOrder), cmp_dyn_order);
+        size_t ip = 0;
+        for (size_t k = 0; k < ndw; k++) {
+            uint64_t off = do_[k].off;
+            while (ip + 1 < ntasks && fio[ip + 1].key <= off) ip++;
+            size_t ti = fio[ip].ti;
+            if (ntasks == 0 || off < items[ti].lo || off + 8 > items[ti].hi) {
+                memcpy(l->outbuf + dw[do_[k].idx].off, &dw[do_[k].idx].val, 8);
+                continue;
+            }
+            size_t wi = do_[k].idx;
+            dyn_next[wi] = dyn_head[ti];
+            dyn_head[ti] = wi;
+        }
+        free(fio);
+        free(do_);
+    }
+    ctx.dyn_head = dyn_head;
+    ctx.dyn_next = dyn_next;
+    ctx.dw = dw;
+
     FuseOrder *fo = xmalloc((ntasks ? ntasks : 1) * sizeof(FuseOrder));
     for (size_t ti = 0; ti < ntasks; ti++) {
-        CopyTask *t = &tasks[ti];
-        uint64_t key;
-        if (t->src) key = t->dst_off;
-        else if (t->gen) key = l->os[t->sec_id].vaddr;
-        else if (t->sec_id >= 0 && (size_t)t->sec_id < nos)
-            key = l->os[t->sec_id].vaddr + l->os[t->sec_id].ins[t->start]->out_off;
-        else key = 0;
-        fo[ti].key = key;
+        fo[ti].key = items[ti].lo;
         fo[ti].ti = ti;
     }
     qsort(fo, ntasks, sizeof(FuseOrder), cmp_fuse_order);
     size_t *order = xmalloc((ntasks ? ntasks : 1) * sizeof(size_t));
     for (size_t i = 0; i < ntasks; i++) order[i] = fo[i].ti;
     free(fo);
+    ctx.order = order;
 
-    FuseCtx ctx = { .l = l, .tasks = tasks, .heads = heads, .next = next,
-                    .rt = rt, .order = order };
-    pool_parallel(fused_region_task, &ctx, ntasks);
+    int overlap = build_id_tree_hash_applies(l) && !l->opt.rewrite_endbr &&
+                  l->file_size >= 8;
+    if (!overlap) {
+        pool_parallel(fused_region_task, &ctx, ntasks);
+    } else {
+        /* The eh_frame and eh_frame_hdr regions finish first so that
+           eh_frame_finalize can run before the quarters are hashed. */
+        size_t n1 = 0, n2 = 0;
+        for (size_t i = 0; i < ntasks; i++) {
+            CopyTask *t = &tasks[order[i]];
+            int sec = t->src ? -1 : t->sec_id;
+            int p1 = (sec == OS_EH_FRAME || sec == OS_EH_FRAME_HDR);
+            if (p1) n1++; else n2++;
+        }
+        size_t *order1 = xmalloc((n1 ? n1 : 1) * sizeof(size_t));
+        size_t *order2 = xmalloc((n2 ? n2 : 1) * sizeof(size_t));
+        size_t i1 = 0, i2 = 0;
+        for (size_t i = 0; i < ntasks; i++) {
+            CopyTask *t = &tasks[order[i]];
+            int sec = t->src ? -1 : t->sec_id;
+            if (sec == OS_EH_FRAME || sec == OS_EH_FRAME_HDR) order1[i1++] = order[i];
+            else order2[i2++] = order[i];
+        }
+        ctx.order = order1;
+        if (n1) pool_parallel(fused_region_task, &ctx, n1);
+        link_build_headers(l);
+        eh_frame_finalize(l);
+
+        size_t q = (size_t)l->file_size / 4;
+        size_t last_pos[4] = { SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX };
+        for (size_t c = 0; c < 4; c++) atomic_init(&ctx.pending[c], 0);
+        for (size_t p = 0; p < n2; p++) {
+            FuseItem *it = &items[order2[p]];
+            if (!q || it->hi <= it->lo) continue;
+            size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
+            if (c1 > 3) c1 = 3;
+            for (size_t ch = c0; ch <= c1; ch++) {
+                ctx.pending[ch]++;
+                last_pos[ch] = p;
+            }
+        }
+        FuseWork *work = xmalloc((n2 + 4) * sizeof(FuseWork));
+        size_t nw = 0;
+        for (size_t ch = 0; ch < 4; ch++)
+            if (last_pos[ch] == SIZE_MAX) work[nw++] = (FuseWork){ .kind = 1, .idx = ch };
+        for (size_t p = 0; p < n2; p++) {
+            work[nw++] = (FuseWork){ .kind = 0, .idx = order2[p] };
+            for (size_t ch = 0; ch < 4; ch++)
+                if (last_pos[ch] == p) work[nw++] = (FuseWork){ .kind = 1, .idx = ch };
+        }
+        ctx.work = work;
+        pool_parallel(overlap_task, &ctx, nw);
+        free(work);
+        free(order1);
+        free(order2);
+        uint8_t digest[20];
+        build_id_tree_combine(ctx.hash_parts, digest);
+        memcpy(l->build_id_precomputed, digest, 20);
+        l->build_id_precomputed_ok = 1;
+        l->build_tail_done = 1;
+    }
 
     RelaTask *first_err = NULL;
     for (size_t i = 0; i < nt; i++) {
@@ -1232,6 +1424,10 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     free(heads);
     free(next);
     free(order);
+    free(items);
+    free(dyn_head);
+    free(dyn_next);
+    free(dw);
     return 1;
 }
 

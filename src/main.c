@@ -2715,9 +2715,11 @@ int main(int argc, char **argv) {
     debug_finalize(l);
     emit_relocs_finalize(l);
     build_outbuf_and_reloc(l);
-    eh_frame_finalize(l);
-    dyn_apply_relocs(l);
-    if (l->opt.rewrite_endbr) rewrite_endbr(l);
+    if (!l->build_tail_done) {
+        eh_frame_finalize(l);
+        dyn_apply_relocs(l);
+        if (l->opt.rewrite_endbr) rewrite_endbr(l);
+    }
     prof_mark("reloc");
     link_write(l);
     prof_mark("write");

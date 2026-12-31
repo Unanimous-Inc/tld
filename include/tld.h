@@ -613,6 +613,10 @@ typedef struct Link {
     uint8_t *outbuf;
     size_t outbuf_size;
     int out_fd;
+    uint8_t build_id_precomputed[20];
+    int build_id_precomputed_ok;
+    int build_tail_done;
+    int headers_written;
 
     /* dynamic */
     uint64_t dynsym_count;
@@ -799,9 +803,17 @@ void symtab_prepare(Link *l);
 void build_id_prepare(Link *l);
 void package_metadata_prepare(Link *l);
 void build_id_finalize(Link *l);
+int build_id_tree_hash_applies(const Link *l);
+void build_id_tree_part(const uint8_t *p, size_t len, uint8_t out[20]);
+void build_id_tree_combine(const uint8_t parts[4][20], uint8_t out[20]);
 void symtab_finalize(Link *l);
 void dyn_finalize(Link *l);
 void dyn_emit_sizes(Link *l);
+typedef struct {
+    uint64_t off;
+    uint64_t val;
+} DynWrite;
+size_t dyn_reloc_writes(Link *l, DynWrite **out);
 void dyn_apply_relocs(Link *l);
 void rewrite_endbr(Link *l);
 
@@ -905,6 +917,7 @@ void link_enable_dynamic(Link *l, int shared, int pie);
 int link_write(Link *l);
 
 /* memory.c */
+void link_build_headers(Link *l);
 void link_build_image(Link *l);
 
 /* relocout.c */
