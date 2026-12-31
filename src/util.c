@@ -334,6 +334,7 @@ void *huge_alloc(size_t n) {
     uintptr_t end = aligned + len;
     if (base + total > end) munmap((void *)end, base + total - end);
     madvise((void *)aligned, len, MADV_HUGEPAGE);
+    madvise((void *)aligned, len, MADV_POPULATE_WRITE);
     return (void *)aligned;
 }
 
