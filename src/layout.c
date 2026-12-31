@@ -638,6 +638,10 @@ typedef struct {
     size_t n;
 } OutSecHash;
 
+static uint64_t outsec_key_flags(uint64_t flags) {
+    return flags & ~(uint64_t)(SHF_GROUP | SHF_MERGE | SHF_STRINGS);
+}
+
 static uint32_t outsec_hash_key(const char *name, uint32_t type, uint64_t flags) {
     uint32_t h = hash_bytes(name, strlen(name));
     h ^= type * 0x9e3779b1u;
@@ -651,7 +655,8 @@ static int outsec_hash_find(const OutSecHash *h, const Link *l, const char *name
     size_t idx = outsec_hash_key(name, type, flags) & mask;
     while (h->ids[idx] >= 0) {
         const OutSection *o = &l->os[h->ids[idx]];
-        if (o->type == type && o->flags == flags && strcmp(o->name, name) == 0)
+        if (o->type == type && outsec_key_flags(o->flags) == flags &&
+            strcmp(o->name, name) == 0)
             return h->ids[idx];
         idx = (idx + 1) & mask;
     }
@@ -666,7 +671,8 @@ static void outsec_hash_insert(OutSecHash *h, const Link *l, int id) {
         for (size_t i = 0; i < h->cap; i++) {
             if (h->ids[i] < 0) continue;
             const OutSection *o = &l->os[h->ids[i]];
-            size_t idx = outsec_hash_key(o->name, o->type, o->flags) & (ncap - 1);
+            size_t idx = outsec_hash_key(o->name, o->type, outsec_key_flags(o->flags)) &
+                         (ncap - 1);
             while (nids[idx] >= 0) idx = (idx + 1) & (ncap - 1);
             nids[idx] = h->ids[i];
         }
@@ -674,8 +680,8 @@ static void outsec_hash_insert(OutSecHash *h, const Link *l, int id) {
         h->ids = nids;
         h->cap = ncap;
     }
-    size_t idx = outsec_hash_key(l->os[id].name, l->os[id].type, l->os[id].flags) &
-                 (h->cap - 1);
+    size_t idx = outsec_hash_key(l->os[id].name, l->os[id].type,
+                                 outsec_key_flags(l->os[id].flags)) & (h->cap - 1);
     while (h->ids[idx] >= 0) idx = (idx + 1) & (h->cap - 1);
     h->ids[idx] = id;
     h->n++;
@@ -700,10 +706,10 @@ void extra_sections_prepare(Link *l) {
                 is->outsec = -1;
                 continue;
             }
-            uint64_t key_flags = is->flags & ~(uint64_t)SHF_GROUP;
+            uint64_t key_flags = outsec_key_flags(is->flags);
             int found = outsec_hash_find(&hash, l, is->name, is->type, key_flags);
             if (found < 0) {
-                found = outsec_add(l, is->name, is->type, key_flags,
+                found = outsec_add(l, is->name, is->type, is->flags,
                                    is->align, is->entsize);
                 outsec_hash_insert(&hash, l, found);
             } else {
