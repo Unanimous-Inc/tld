@@ -883,12 +883,13 @@ static void prefault_written_ranges(Link *l, size_t mapsize, size_t workers) {
     size_t cap = l->nos + l->nerels + 4, nspan = 0;
     PrefaultSpan *spans = xmalloc(cap * sizeof(PrefaultSpan));
     size_t hdr_end = sizeof(Elf64_Ehdr) + (size_t)l->nphdr * sizeof(Elf64_Phdr);
-    if (l->shnum) {
-        size_t sh_end = l->shoff + (size_t)l->shnum * sizeof(Elf64_Shdr);
-        if (sh_end > hdr_end) hdr_end = sh_end;
-    }
     if (hdr_end > mapsize) hdr_end = mapsize;
     if (hdr_end) spans[nspan++] = (PrefaultSpan){ 0, hdr_end };
+    if (l->shnum && l->shoff < mapsize) {
+        size_t sh_end = l->shoff + (size_t)l->shnum * sizeof(Elf64_Shdr);
+        if (sh_end > mapsize) sh_end = mapsize;
+        if (sh_end > l->shoff) spans[nspan++] = (PrefaultSpan){ l->shoff, sh_end };
+    }
     for (int id = 0; id < l->nos; id++) {
         OutSection *o = &l->os[id];
         if (!o->present || o->detached || o->type == SHT_NOBITS || o->size == 0) continue;
@@ -907,7 +908,7 @@ static void prefault_written_ranges(Link *l, size_t mapsize, size_t workers) {
     qsort(spans, nspan, sizeof(PrefaultSpan), prefault_span_cmp);
     size_t max_slice = 2u << 20;
     if (max_slice < mapsize / (workers * 4)) max_slice = mapsize / (workers * 4);
-    if (max_slice < PAGE_SIZE) max_slice = PAGE_SIZE;
+    max_slice = ALIGN_UP(max_slice, PAGE_SIZE);
     size_t nrange = 0, rcap = nspan + 1;
     PrefaultRange *ranges = xmalloc(rcap * sizeof(PrefaultRange));
     for (size_t i = 0; i < nspan; ) {
