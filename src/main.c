@@ -630,6 +630,9 @@ static void archive_index_members(Archive *ar) {
 }
 
 static int process_archive_once(Link *l, Archive *ar) {
+    if (ar->scanned && ar->last_scan_epoch == l->sym_epoch) return 0;
+    ar->scanned = 1;
+    ar->last_scan_epoch = l->sym_epoch;
     int pulled = 0;
     if (ar->whole) {
         for (int i = 0; i < ar->nmembers; i++) {
