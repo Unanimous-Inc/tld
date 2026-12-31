@@ -113,17 +113,45 @@ static int init_fini_priority(const InputSection *is) {
     return 65536;
 }
 
+typedef struct {
+    int pri;
+    size_t pos;
+    InputSection *is;
+} InitFiniKey;
+
+static int init_fini_cmp(const void *pa, const void *pb) {
+    const InitFiniKey *a = pa;
+    const InitFiniKey *b = pb;
+    if (a->pri != b->pri) return a->pri < b->pri ? -1 : 1;
+    if (a->pos != b->pos) return a->pos < b->pos ? -1 : 1;
+    return 0;
+}
+
 static void sort_init_fini(OutSection *o) {
-    for (size_t i = 1; i < o->nins; i++) {
-        InputSection *key = o->ins[i];
-        int kp = init_fini_priority(key);
-        size_t j = i;
-        while (j > 0 && init_fini_priority(o->ins[j - 1]) > kp) {
-            o->ins[j] = o->ins[j - 1];
-            j--;
+    size_t n = o->nins;
+    if (n < 2) return;
+    if (n <= 64) {
+        for (size_t i = 1; i < n; i++) {
+            InputSection *key = o->ins[i];
+            int kp = init_fini_priority(key);
+            size_t j = i;
+            while (j > 0 && init_fini_priority(o->ins[j - 1]) > kp) {
+                o->ins[j] = o->ins[j - 1];
+                j--;
+            }
+            o->ins[j] = key;
         }
-        o->ins[j] = key;
+        return;
     }
+    InitFiniKey *keys = xmalloc(n * sizeof(InitFiniKey));
+    for (size_t i = 0; i < n; i++) {
+        keys[i].pri = init_fini_priority(o->ins[i]);
+        keys[i].pos = i;
+        keys[i].is = o->ins[i];
+    }
+    qsort(keys, n, sizeof(InitFiniKey), init_fini_cmp);
+    for (size_t i = 0; i < n; i++) o->ins[i] = keys[i].is;
+    free(keys);
 }
 
 static int text_prefix_section(Link *l, const char *name) {
@@ -199,6 +227,8 @@ static void order_sections(Link *l, OutSection *o, int id) {
 
 static void size_inputs(Link *l) {
     OutSection *os = l->os;
+    int order_opts = l->opt.sort_section || l->opt.reverse_sections ||
+                     l->opt.shuffle_sections;
     InputSection **folded = NULL;
     size_t nfolded = 0, capfolded = 0;
     for (size_t oi = 0; oi < l->nordered; oi++) {
@@ -233,7 +263,7 @@ static void size_inputs(Link *l) {
         if (!o->is_input) continue;
         if (id == OS_INIT_ARRAY || id == OS_FINI_ARRAY || id == OS_PREINIT_ARRAY)
             sort_init_fini(o);
-        order_sections(l, o, id);
+        if (order_opts) order_sections(l, o, id);
         uint64_t off = 0;
         uint64_t oalign = o->align;
         if (id == OS_BSS) off = l->bss_used;
