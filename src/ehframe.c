@@ -237,18 +237,43 @@ static int eh_parse(const uint8_t *b, size_t len, uint64_t base, int resolve, Eh
 
 static int eh_count_fdes(Link *l) {
     OutSection *os = &l->os[OS_EH_FRAME];
-    EhParse ep = {0};
     int total = 0;
+    size_t cies_cap = 0;
+    size_t *cies = NULL;
     for (size_t i = 0; i < os->nins; i++) {
         InputSection *is = os->ins[i];
         if (!is->data || !is->copy_size) continue;
-        size_t start = ep.nents;
-        eh_parse(is->data, (size_t)is->copy_size, 0, 0, &ep);
-        total += (int)(ep.nents - start);
-        ep.ncies = 0;
+        const uint8_t *b = is->data;
+        size_t len = (size_t)is->copy_size;
+        size_t ncies = 0;
+        size_t p = 0;
+        while (p + 4 <= len) {
+            uint32_t elen;
+            memcpy(&elen, b + p, 4);
+            if (elen == 0) { p += 4; continue; }
+            if (elen == 0xffffffffu || elen < 4) break;
+            if (p + 8 > len) break;
+            uint32_t ident;
+            memcpy(&ident, b + p + 4, 4);
+            if (ident == 0) {
+                uint8_t enc = 0;
+                if (parse_cie(b, len, p, &enc) == 0) {
+                    if (ncies == cies_cap) {
+                        cies_cap = cies_cap ? cies_cap * 2 : 8;
+                        cies = xrealloc(cies, cies_cap * sizeof(size_t));
+                    }
+                    cies[ncies++] = p;
+                }
+            } else {
+                size_t cie_off = (size_t)(p + 4) - ident;
+                for (size_t c = ncies; c > 0; c--) {
+                    if (cies[c - 1] == cie_off) { total++; break; }
+                }
+            }
+            p += 4 + (size_t)elen;
+        }
     }
-    free(ep.ents);
-    free(ep.cies);
+    free(cies);
     return total;
 }
 
