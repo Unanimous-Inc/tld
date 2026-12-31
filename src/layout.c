@@ -882,12 +882,50 @@ void build_outbuf(Link *l) {
 #define OUT_CHUNK (1u << 20)
 #define OUT_IOV 64
 
+typedef struct {
+    Link *l;
+    int fd;
+    size_t chunk;
+} FlushWork;
+
+static void flush_task(void *arg, size_t idx) {
+    FlushWork *w = arg;
+    size_t total = w->l->outbuf_size;
+    size_t off = idx * w->chunk;
+    if (off >= total) return;
+    size_t left = total - off;
+    if (left > w->chunk) left = w->chunk;
+    uint8_t *p = w->l->outbuf + off;
+    while (left) {
+        ssize_t n = pwrite(w->fd, p, left, (off_t)off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            die("cannot write %s: %s", w->l->opt.output, strerror(errno));
+        }
+        p += n;
+        off += (size_t)n;
+        left -= (size_t)n;
+    }
+}
+
 void flush_outbuf(Link *l) {
     if (l->out_fd < 0) return;
     int fd = l->out_fd;
     l->out_fd = -1;
+    size_t total = l->outbuf_size;
+    size_t workers = (size_t)pool_workers();
+    struct stat st;
+    if (workers > 1 && total >= 8UL * 1024 * 1024 &&
+        fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        size_t chunk = ALIGN_UP((total + workers - 1) / workers, 2UL * 1024 * 1024);
+        size_t n = (total + chunk - 1) / chunk;
+        FlushWork w = { .l = l, .fd = fd, .chunk = chunk };
+        pool_parallel(flush_task, &w, n);
+        close(fd);
+        return;
+    }
     uint8_t *p = l->outbuf;
-    size_t left = l->outbuf_size;
+    size_t left = total;
     while (left) {
         struct iovec iov[OUT_IOV];
         int niov = 0;
