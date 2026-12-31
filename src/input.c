@@ -466,7 +466,13 @@ uint32_t input_sym_shndx(const InputFile *f, const Elf64_Sym *es) {
 InputFile *input_load_member(const uint8_t *data, size_t size, const char *name) {
     InputFile *f = xcalloc(1, sizeof(InputFile));
     f->path = xstrdup(name);
-    f->data = (uint8_t *)data;
+    if (((uintptr_t)data & 7) != 0 ||
+        (size >= EI_NIDENT && data[EI_DATA] == ELFDATA2MSB)) {
+        f->data = xmalloc(size ? size : 1);
+        if (size) memcpy(f->data, data, size);
+    } else {
+        f->data = (uint8_t *)data;
+    }
     f->size = size;
     f->is_archive_member = 1;
     parse_elf_file(f);

@@ -821,6 +821,9 @@ else
         "$CLANG" --target="$ptriple" $pabi -c tests/progs/ppc64_static.s -o "$OUT/ppc64_static_$ptag.o"
         "$TLD" -m "$ptarget" -no-pie -o "$OUT/ppc64_static_$ptag" "$OUT/ppc64_static_$ptag.o"
         runcheck "ppc64_static_$ptag" python3 tests/check_ppc64.py static "$ptag" "$OUT/ppc64_static_$ptag"
+        ar rcs "$OUT/libppc64_$ptag.a" "$OUT/ppc64_static_$ptag.o"
+        "$TLD" -m "$ptarget" -no-pie --whole-archive "$OUT/libppc64_$ptag.a" -o "$OUT/ppc64_static_ar_$ptag"
+        runcheck "ppc64_static_archive_$ptag" python3 tests/check_ppc64.py static "$ptag" "$OUT/ppc64_static_ar_$ptag"
 
         "$CLANG" --target="$ptriple" $pabi -c tests/progs/ppc64_lib.s -o "$OUT/ppc64_lib_$ptag.o"
         "$CLANG" --target="$ptriple" $pabi -c tests/progs/ppc64_pie.s -o "$OUT/ppc64_pie_$ptag.o"
