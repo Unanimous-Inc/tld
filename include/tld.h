@@ -291,6 +291,7 @@ struct InputFile {
     int nisec;
     Elf64_Sym *syms;
     size_t nsyms;
+    uint64_t *gc_seen;    /* per-symbol-index dedup bits during gc_sections */
     const uint32_t *sym_xshndx;
     size_t sym_nxshndx;
     size_t nglobal_entries;
