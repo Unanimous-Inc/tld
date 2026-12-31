@@ -410,7 +410,6 @@ int parse_elf_file(InputFile *f) {
             is->flags = sh->sh_flags;
             is->type = sh->sh_type;
             is->size = sh->sh_size;
-            is->mem_size = sh->sh_size;
             is->align = sh->sh_addralign ? sh->sh_addralign : 1;
             is->entsize = sh->sh_entsize;
             is->link = sh->sh_link;
@@ -439,7 +438,6 @@ int parse_elf_file(InputFile *f) {
                 }
                 is->data = raw;
                 is->size = ch->ch_size;
-                is->mem_size = ch->ch_size;
                 if (ch->ch_addralign) is->align = ch->ch_addralign;
                 is->flags &= ~(uint64_t)SHF_COMPRESSED;
             }
