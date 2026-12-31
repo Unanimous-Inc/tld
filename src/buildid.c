@@ -455,7 +455,7 @@ static void sha1_tree_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
         parts[i].len = i == 3 ? len - chunk * 3 : chunk;
     }
 #ifdef TLD_SHA1_X86
-    if (pool_workers() < 4 && sha1_have_ssse3()) {
+    if ((pool_workers() < 4 || pool_cpu_cores() < 4) && sha1_have_ssse3()) {
         uint32_t h[4][5];
         for (int i = 0; i < 4; i++) sha1_lane_init(h[i]);
         size_t common = (chunk / 64) * 64;
