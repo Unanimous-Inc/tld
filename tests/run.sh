@@ -278,6 +278,34 @@ readelf --dyn-syms "$OUT/libfoo_gc.so.1" > "$OUT/check.out"
 grep -q foo_value "$OUT/check.out"
 check gc_keep_exported_shared 0 $?
 
+# 18b. version-script exports are GC roots and keep everything reachable from them
+cat > "$OUT/gc_ver.c" <<'CEOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+static int gc_ver_data = 37;
+__attribute__((noinline)) static int gc_ver_helper(void) { return gc_ver_data; }
+__attribute__((noinline)) int gc_ver_exported(void) { return gc_ver_helper() + 5; }
+int main(void) {
+    int (*fn)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "gc_ver_exported");
+    return (fn && fn() == 42) ? 0 : 1;
+}
+CEOF
+cat > "$OUT/gc_ver.map" <<'CEOF'
+{
+  global:
+    gc_ver_exported;
+  local:
+    *;
+};
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/gc_ver.c" -o "$OUT/gc_ver.o"
+"$TLD" -pie --dynamic-linker "$DL" --version-script="$OUT/gc_ver.map" --gc-sections --icf=all \
+    -o "$OUT/gc_ver" "${CRT_PIE[@]}" "$OUT/gc_ver.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/gc_ver"; check gc_version_script_export_run 0 $?
+readelf --dyn-syms -W "$OUT/gc_ver" > "$OUT/check.out"
+grep -q gc_ver_exported "$OUT/check.out"
+check gc_version_script_export_dynsym 0 $?
+
 # 19. --entry-symbol is a GC root
 "$TLD" -pie --gc-sections --entry-symbol gc_unused_func --dynamic-linker "$DL" -o "$OUT/gc_entry" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
 readelf -sW "$OUT/gc_entry" > "$OUT/check.out"
