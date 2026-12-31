@@ -137,12 +137,7 @@ check repro_env_tar 1 "$(test -f "$OUT/repro_env.tar" && echo 1 || echo 0)"
 # 12. in-process link API (tld_link_memory): two in-memory objects, run output
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_a.c -o "$OUT/mem_a.o"
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_b.c -o "$OUT/mem_b.o"
-mem_objs=$(ls src/*.o 2>/dev/null | grep -v '/main.o$' || true)
-if [ -n "$mem_objs" ] && [ "$(printf '%s\n' "$mem_objs" | wc -l)" -eq "$(ls src/*.c | grep -vc '/main.c$')" ]; then
-    "$GCC" -O1 -pthread -Iinclude tests/mem_link_test.c $mem_objs -o "$OUT/mem_link_test" -lz -lzstd
-else
-    "$GCC" -O0 -pthread -Iinclude tests/mem_link_test.c $(ls src/*.c | grep -v '/main.c$') -o "$OUT/mem_link_test" -lz -lzstd
-fi
+"$GCC" -O0 -pthread -Iinclude tests/mem_link_test.c $(ls src/*.c | grep -v '/main.c$') -o "$OUT/mem_link_test" -lz -lzstd
 check mem_link "$("$OUT/mem_link_test" "$OUT/mem_a.o" "$OUT/mem_b.o")" "mem link ok"
 # 13. relocatable output: merge sections and symbols, keep relocations
 "$GCC" -c -fPIE -O1 tests/progs/reloc_a.c -o "$OUT/reloc_a.o"
