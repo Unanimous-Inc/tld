@@ -531,6 +531,7 @@ static void ordered_add(Link *l, InputFile *f) {
         l->ordered = xrealloc(l->ordered, l->capordered * sizeof(InputFile *));
     }
     f->sym_rank = (uint32_t)l->nordered;
+    f->ord = (int)l->nordered;
     l->ordered[l->nordered++] = f;
     f->loaded = 1;
 }
@@ -2218,6 +2219,7 @@ int main(int argc, char **argv) {
             batch[nbatch++] = p->f;
         } else {
             if (nbatch) {
+                sym_assign_batch(batch, nbatch);
                 pool_parallel(register_sym_task, batch, nbatch);
                 nbatch = 0;
             }
@@ -2227,6 +2229,7 @@ int main(int argc, char **argv) {
         }
     }
     if (nbatch) {
+        sym_assign_batch(batch, nbatch);
         pool_parallel(register_sym_task, batch, nbatch);
         nbatch = 0;
     }

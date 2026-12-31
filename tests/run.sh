@@ -1522,6 +1522,48 @@ done
 "$TLD" -static --build-id=sha1 --threads 4 -o "$OUT/det/t4b" "$OUT/det/start.o" "$OUT"/det/d*.o
 if cmp -s "$OUT/det/t1a" "$OUT/det/t1b"; then check deterministic_runs_1 0 0; else check deterministic_runs_1 0 1; fi
 if cmp -s "$OUT/det/t4a" "$OUT/det/t4b"; then check deterministic_runs_4 0 0; else check deterministic_runs_4 0 1; fi
+
+# Determinism with dynamic symbol/PLT/GOT/relocation allocation and weak
+# duplicate definitions: bytes must match across runs and thread counts.
+cat > "$OUT/det_a.c" <<'CEOF'
+#include <stdio.h>
+#include <string.h>
+int det_data = 7;
+const char *det_str = "deterministic";
+extern int det_other(int);
+int main(void) {
+    char buf[64];
+    snprintf(buf, sizeof buf, "%d %d %zu", det_other(3), det_data, strlen(det_str));
+    puts(buf);
+    return 0;
+}
+CEOF
+cat > "$OUT/det_b.c" <<'CEOF'
+#include <string.h>
+extern int det_data;
+extern const char *det_str;
+int det_other(int x) { return x + det_data + (int)strlen(det_str); }
+CEOF
+cat > "$OUT/det_w.c" <<'CEOF'
+__attribute__((weak)) int det_weak(void) { return 11; }
+CEOF
+cat > "$OUT/det_w2.c" <<'CEOF'
+__attribute__((weak)) int det_weak(void) { return 22; }
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/det_a.c" -o "$OUT/det_a.o"
+"$GCC" -c -fPIE -O1 "$OUT/det_b.c" -o "$OUT/det_b.o"
+"$GCC" -c -fPIE -O1 "$OUT/det_w.c" -o "$OUT/det_w.o"
+"$GCC" -c -fPIE -O1 "$OUT/det_w2.c" -o "$OUT/det_w2.o"
+for pass in 1a:1 1b:1 4a:4 4b:4; do
+    name=${pass%:*}; thr=${pass#*:}
+    "$TLD" -pie --dynamic-linker "$DL" -z now --threads "$thr" -o "$OUT/det/pie_$name" "${CRT_PIE[@]}" "$OUT/det_a.o" "$OUT/det_b.o" "$OUT/det_w.o" "$OUT/det_w2.o" -lc "${CRT_PIE_END[@]}"
+done
+check determinism_pie_run "$("$OUT/det/pie_4a")" "23 7 13"
+if cmp -s "$OUT/det/pie_1a" "$OUT/det/pie_1b" && cmp -s "$OUT/det/pie_1a" "$OUT/det/pie_4a" && cmp -s "$OUT/det/pie_1a" "$OUT/det/pie_4b"; then
+    check determinism_pie_bytes 0 0
+else
+    check determinism_pie_bytes 0 1
+fi
 if cmp -s "$OUT/det/t1a" "$OUT/det/t4a"; then check deterministic_threads 0 0; else check deterministic_threads 0 1; fi
 "$OUT/det/t4a"; check deterministic_exec 0 $?
 "$TLD" -pie --dynamic-linker "$DL" --build-id=sha1 --threads 1 -o "$OUT/det/p1a" "$OUT"/det/d*.o

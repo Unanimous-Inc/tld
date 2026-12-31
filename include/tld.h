@@ -317,6 +317,7 @@ struct InputFile {
     const char *archive_path;
     InputFile *next;
     uint32_t sym_rank;
+    int ord;
 };
 
 typedef struct ArchiveMember {
@@ -381,6 +382,7 @@ struct Symbol {
     int is_import;
     int is_exported;
     int needs_plt;
+    int needs_copy;
     int is_copy;
     const char *ver_base; /* base name for .symver dynamics */
     int ver_idx;          /* version definition index, 0 if none */
@@ -677,6 +679,7 @@ void comdat_reset(void);
 void sym_init(Link *l);
 void sym_reset(void);
 void sym_reserve(Link *l, size_t total_syms, size_t global_entries);
+void sym_assign_batch(InputFile **batch, size_t n);
 Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);
@@ -848,6 +851,7 @@ void tls_write_phdr(Link *l, Elf64_Phdr *p);
 uint64_t tls_sym_st_value(Link *l, Symbol *s);
 int tls_got_value_symbol(Link *l, Symbol *s, uint64_t *out);
 int tls_got_value_local(Link *l, InputFile *f, uint32_t symidx, uint64_t *out);
+int tls_reloc_type(uint32_t type);
 int tls_reloc_prescan(Link *l, InputFile *f, InputSection *target, const Elf64_Rela *r,
                       Symbol *gs, InputSection *sym_isec, uint64_t sym_value,
                       int is_local, int is_abs, int is_zero, int weak_undef);

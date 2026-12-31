@@ -205,53 +205,110 @@ static int is_got_reloc(uint32_t t) {
            t == R_X86_64_GOTPC64 || t == R_X86_64_GOTOFF64;
 }
 
-static pthread_mutex_t prescan_mu = PTHREAD_MUTEX_INITIALIZER;
+typedef struct {
+    InputFile *f;
+    InputSection *target;
+    const Elf64_Rela *r;
+} RelocRec;
 
 typedef struct {
-    DynReloc *arr;
-    size_t n, cap;
-} LocalDyn;
-
-static void local_dyn_add(LocalDyn *ld, const DynReloc *d) {
-    if (ld->n == ld->cap) {
-        ld->cap = ld->cap ? ld->cap * 2 : 8;
-        ld->arr = xrealloc(ld->arr, ld->cap * sizeof(DynReloc));
-    }
-    ld->arr[ld->n++] = *d;
-}
-
-static void need_plt_parallel(Link *l, Symbol *gs) {
-    if (__atomic_load_n(&gs->plt_idx, __ATOMIC_ACQUIRE) >= 0) return;
-    pthread_mutex_lock(&prescan_mu);
-    if (gs->plt_idx < 0) {
-        gs->needs_plt = 1;
-        int pi = (int)l->nplt++;
-        int is_ifunc = (gs->type == STT_GNU_IFUNC && gs->state == 1);
-        if (!is_ifunc) sym_ensure_dynsym(l, gs);
-        DynReloc *d = add_dynrel(l, 1);
-        memset(d, 0, sizeof(*d));
-        d->type = is_ifunc
-            ? ((l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE)
-            : R_X86_64_JUMP_SLOT;
-        d->sym = gs;
-        d->got_kind = 2;
-        d->got_off = 24 + 8 * (uint64_t)pi;
-        d->is_rela_plt = 1;
-        __atomic_store_n(&gs->plt_idx, pi, __ATOMIC_RELEASE);
-    }
-    pthread_mutex_unlock(&prescan_mu);
-}
+    DynReloc d;
+    Symbol *ensure;
+} DynRec;
 
 typedef struct {
-    Link *l;
+    RelocRec *relaxes;
+    size_t nrelaxes, caprelaxes;
+    RelocRec *tls;
+    size_t ntls, captls;
+    DynRec *dyn;
+    size_t ndyn, capdyn;
+    Symbol **local_plts;
+    size_t nlocal_plts, caplocal_plts;
+    Symbol **local_gs_got;
+    size_t nlocal_gs_got, caplocal_gs_got;
+} PrescanOut;
+
+typedef struct {
     InputFile *f;
     int si;
 } PrescanTask;
 
+typedef struct {
+    Link *l;
+    PrescanTask *tasks;
+    PrescanOut *outs;
+} PrescanCtx;
+
+static void reloc_rec_add(RelocRec **arr, size_t *n, size_t *cap, RelocRec v) {
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *arr = xrealloc(*arr, *cap * sizeof(RelocRec));
+    }
+    (*arr)[(*n)++] = v;
+}
+
+static void sym_ptr_add(Symbol ***arr, size_t *n, size_t *cap, Symbol *s) {
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *arr = xrealloc(*arr, *cap * sizeof(Symbol *));
+    }
+    (*arr)[(*n)++] = s;
+}
+
+static void mark_plt(PrescanOut *out, Symbol *gs) {
+    if (gs->binding == STB_LOCAL) {
+        sym_ptr_add(&out->local_plts, &out->nlocal_plts, &out->caplocal_plts, gs);
+        return;
+    }
+    __atomic_store_n(&gs->needs_plt, 1, __ATOMIC_RELAXED);
+}
+
+static void dyn_rec_add(DynRec **arr, size_t *n, size_t *cap, const DynRec *v) {
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *arr = xrealloc(*arr, *cap * sizeof(DynRec));
+    }
+    (*arr)[(*n)++] = *v;
+}
+
+/* Same as relax_site but ignores is_copy, which is only settled by the
+   serial replay pass; candidates are re-checked there. */
+static int relax_candidate(Link *l, InputSection *target,
+                           const Elf64_Rela *r, const SymRef *sr) {
+    if (!l->opt.relax) return 0;
+    if (!target || !target->data) return 0;
+    uint32_t type = ELF64_R_TYPE(r->r_info);
+    if (type != R_X86_64_GOTPCRELX && type != R_X86_64_REX_GOTPCRELX) return 0;
+    int relaxable;
+    if (sr->is_local) {
+        relaxable = !sr->is_abs;
+    } else {
+        Symbol *s = sr->gs;
+        if (!s || sr->is_zero || sr->weak_undef) return 0;
+        if (s->state != 1 && s->state != 3) return 0;
+        relaxable = !l->opt.shared || s->binding == STB_LOCAL ||
+                    s->visibility == STV_HIDDEN || s->visibility == STV_PROTECTED;
+    }
+    if (!relaxable) return 0;
+    if (r->r_offset < 3 || r->r_offset + 4 > target->size) return 0;
+    const uint8_t *p = target->data + r->r_offset;
+    if (type == R_X86_64_REX_GOTPCRELX) {
+        if ((p[-3] & 0xf8) == 0x48 && p[-2] == 0x8b && (p[-1] & 0xc7) == 0x05)
+            return 1;
+    } else {
+        if (p[-2] == 0xff && p[-1] == 0x15) return 2;
+    }
+    return 0;
+}
+
+/* Phase 1 runs in parallel and only records what the relocations need. */
 static void prescan_task(void *arg, size_t idx) {
-    PrescanTask *t = &((PrescanTask *)arg)[idx];
-    Link *l = t->l;
+    PrescanCtx *cx = arg;
+    PrescanTask *t = &cx->tasks[idx];
+    Link *l = cx->l;
     InputFile *f = t->f;
+    PrescanOut *out = &cx->outs[idx];
     Elf64_Shdr *rsh = &f->shdrs[t->si];
     uint32_t ti = rsh->sh_info;
     if (ti >= (uint32_t)f->nisec) return;
@@ -260,7 +317,6 @@ static void prescan_task(void *arg, size_t idx) {
     const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
     size_t n = rsh->sh_size / sizeof(Elf64_Rela);
     int dynamic = l->opt.pie || l->opt.shared;
-    LocalDyn ld = {0};
 
     for (size_t ri = 0; ri < n; ri++) {
         if (ri + 1 < n) __builtin_prefetch(&rels[ri + 1], 0, 1);
@@ -268,181 +324,264 @@ static void prescan_task(void *arg, size_t idx) {
         uint32_t type = ELF64_R_TYPE(r->r_info);
         uint32_t symidx = ELF64_R_SYM(r->r_info);
         if (type == R_X86_64_NONE) continue;
+        if (tls_reloc_type(type)) {
+            reloc_rec_add(&out->tls, &out->ntls, &out->captls,
+                          (RelocRec){ .f = f, .target = target, .r = r });
+            continue;
+        }
         SymRef sr;
         get_symref(f, symidx, &sr);
 
-        if (tls_reloc_prescan(l, f, target, r, sr.gs, sr.isec, sr.value,
-                              sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef))
-            continue;
-
         if (is_got_reloc(type)) {
-            if (relax_site(l, f, target, r, &sr)) continue;
+            if (relax_candidate(l, target, r, &sr)) {
+                reloc_rec_add(&out->relaxes, &out->nrelaxes, &out->caprelaxes,
+                              (RelocRec){ .f = f, .target = target, .r = r });
+                continue;
+            }
             if (sr.is_local) {
-                int slot = __atomic_load_n(&f->local_got[symidx], __ATOMIC_ACQUIRE);
-                if (slot < 0) {
-                    pthread_mutex_lock(&prescan_mu);
-                    slot = f->local_got[symidx];
-                    if (slot < 0) {
-                        slot = (int)l->ngot++;
-                        f->local_got[symidx] = slot;
-                        add_local_got_ref(l, f, symidx, (uint32_t)slot);
-                        if (dynamic && !sr.is_abs) {
-                            DynReloc *d = add_dynrel(l, 0);
-                            memset(d, 0, sizeof(*d));
-                            d->type = R_X86_64_RELATIVE;
-                            d->is_local = 1;
-                            d->local_isec = sr.isec;
-                            d->local_value = sr.value;
-                            d->got_kind = 1;
-                            d->got_off = 8 * (uint64_t)slot;
-                        }
-                    }
-                    pthread_mutex_unlock(&prescan_mu);
-                }
-            } else {
-                Symbol *gs = sr.gs;
-                if (__atomic_load_n(&gs->got_idx, __ATOMIC_ACQUIRE) < 0) {
-                    pthread_mutex_lock(&prescan_mu);
-                    if (gs->got_idx < 0) {
-                        int got = (int)l->ngot++;
-                        gs->got_idx = got;
-                        if (gs->state == 2 || (gs->state == 1 && gs->preemptible)) {
-                            sym_ensure_dynsym(l, gs);
-                            DynReloc *d = add_dynrel(l, 0);
-                            memset(d, 0, sizeof(*d));
-                            d->type = R_X86_64_GLOB_DAT;
-                            d->sym = gs;
-                            d->got_kind = 1;
-                            d->got_off = 8 * (uint64_t)got;
-                        } else if ((gs->state == 1 || gs->state == 3 ||
-                                    (gs->state == 5 && gs->start_stop)) &&
-                                   (dynamic || gs->type == STT_GNU_IFUNC)) {
-                            DynReloc *d = add_dynrel(l, 0);
-                            memset(d, 0, sizeof(*d));
-                            d->type = (gs->type == STT_GNU_IFUNC)
-                                ? ((l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE)
-                                : R_X86_64_RELATIVE;
-                            d->sym = gs;
-                            d->got_kind = 1;
-                            d->got_off = 8 * (uint64_t)got;
-                        }
-                    }
-                    pthread_mutex_unlock(&prescan_mu);
-                }
+                if (f->local_got[symidx] < 0) f->local_got[symidx] = -2;
+            } else if (sr.gs && sr.gs->binding == STB_LOCAL) {
+                sym_ptr_add(&out->local_gs_got, &out->nlocal_gs_got,
+                            &out->caplocal_gs_got, sr.gs);
+            } else if (sr.gs && sr.gs->got_idx < 0) {
+                __atomic_store_n(&sr.gs->got_idx, -2, __ATOMIC_RELAXED);
             }
             continue;
         }
         switch (type) {
         case R_X86_64_PLT32:
-            if (!sr.is_local && (sr.gs->state == 2 || (sr.gs->state == 1 && sr.gs->preemptible)) &&
-                !__atomic_load_n(&sr.gs->is_copy, __ATOMIC_ACQUIRE)) {
-                need_plt_parallel(l, sr.gs);
-            } else if (!sr.is_local && sr.gs && sr.gs->state == 1 &&
-                       sr.gs->type == STT_GNU_IFUNC) {
-                need_plt_parallel(l, sr.gs);
-            }
+            if (!sr.is_local && (sr.gs->state == 2 ||
+                                 (sr.gs->state == 1 && sr.gs->preemptible)))
+                mark_plt(out, sr.gs);
+            else if (!sr.is_local && sr.gs && sr.gs->state == 1 &&
+                     sr.gs->type == STT_GNU_IFUNC)
+                mark_plt(out, sr.gs);
             break;
         case R_X86_64_PC32:
-            if (!sr.is_local && (sr.gs->state == 2 || (sr.gs->state == 1 && sr.gs->preemptible)) &&
-                !__atomic_load_n(&sr.gs->is_copy, __ATOMIC_ACQUIRE)) {
+            if (!sr.is_local && (sr.gs->state == 2 ||
+                                 (sr.gs->state == 1 && sr.gs->preemptible))) {
                 if (sr.gs->type == STT_FUNC || sr.gs->type == STT_NOTYPE ||
-                    sr.gs->type == STT_GNU_IFUNC) {
-                    need_plt_parallel(l, sr.gs);
-                } else {
-                    pthread_mutex_lock(&prescan_mu);
-                    ensure_copy_reloc(l, sr.gs);
-                    pthread_mutex_unlock(&prescan_mu);
-                }
+                    sr.gs->type == STT_GNU_IFUNC)
+                    mark_plt(out, sr.gs);
+                else
+                    __atomic_store_n(&sr.gs->needs_copy, 1, __ATOMIC_RELAXED);
             } else if (!sr.is_local && sr.gs && sr.gs->state == 1 &&
                        sr.gs->type == STT_GNU_IFUNC) {
-                need_plt_parallel(l, sr.gs);
+                mark_plt(out, sr.gs);
             }
             break;
         case R_X86_64_64:
             if (dynamic) {
                 if (sr.is_local) {
                     if (!sr.is_abs) {
-                        DynReloc d;
-                        memset(&d, 0, sizeof(d));
-                        d.type = R_X86_64_RELATIVE;
-                        d.is_local = 1;
-                        d.local_isec = sr.isec;
-                        d.local_value = sr.value;
-                        d.isec = target;
-                        d.off = r->r_offset;
-                        d.addend = (uint64_t)r->r_addend;
-                        local_dyn_add(&ld, &d);
+                        DynRec dr;
+                        memset(&dr, 0, sizeof(dr));
+                        dr.d.type = R_X86_64_RELATIVE;
+                        dr.d.is_local = 1;
+                        dr.d.local_isec = sr.isec;
+                        dr.d.local_value = sr.value;
+                        dr.d.isec = target;
+                        dr.d.off = r->r_offset;
+                        dr.d.addend = (uint64_t)r->r_addend;
+                        dyn_rec_add(&out->dyn, &out->ndyn, &out->capdyn, &dr);
                     }
                 } else {
                     Symbol *gs = sr.gs;
                     if (gs->state == 2 || (gs->state == 1 && gs->preemptible)) {
-                        pthread_mutex_lock(&prescan_mu);
-                        sym_ensure_dynsym(l, gs);
-                        pthread_mutex_unlock(&prescan_mu);
-                        DynReloc d;
-                        memset(&d, 0, sizeof(d));
-                        d.type = R_X86_64_64;
-                        d.sym = gs;
-                        d.isec = target;
-                        d.off = r->r_offset;
-                        d.addend = (uint64_t)r->r_addend;
-                        local_dyn_add(&ld, &d);
+                        DynRec dr;
+                        memset(&dr, 0, sizeof(dr));
+                        dr.d.type = R_X86_64_64;
+                        dr.d.sym = gs;
+                        dr.d.isec = target;
+                        dr.d.off = r->r_offset;
+                        dr.d.addend = (uint64_t)r->r_addend;
+                        dr.ensure = gs;
+                        dyn_rec_add(&out->dyn, &out->ndyn, &out->capdyn, &dr);
                     } else if (gs->state == 1 || gs->state == 3 ||
                                (gs->state == 5 && gs->start_stop)) {
-                        DynReloc d;
-                        memset(&d, 0, sizeof(d));
-                        d.type = (gs->type == STT_GNU_IFUNC)
+                        DynRec dr;
+                        memset(&dr, 0, sizeof(dr));
+                        dr.d.type = (gs->type == STT_GNU_IFUNC)
                             ? ((l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE)
                             : R_X86_64_RELATIVE;
-                        d.sym = gs;
-                        d.isec = target;
-                        d.off = r->r_offset;
-                        d.addend = (uint64_t)r->r_addend;
-                        local_dyn_add(&ld, &d);
+                        dr.d.sym = gs;
+                        dr.d.isec = target;
+                        dr.d.off = r->r_offset;
+                        dr.d.addend = (uint64_t)r->r_addend;
+                        dyn_rec_add(&out->dyn, &out->ndyn, &out->capdyn, &dr);
                     }
                 }
             } else if (!sr.is_local && !sr.is_zero && !sr.weak_undef) {
                 Symbol *gs = sr.gs;
                 if (gs && gs->state == 1 && gs->type == STT_GNU_IFUNC) {
-                    DynReloc d;
-                    memset(&d, 0, sizeof(d));
-                    d.type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
-                    d.sym = gs;
-                    d.isec = target;
-                    d.off = r->r_offset;
-                    d.addend = (uint64_t)r->r_addend;
-                    local_dyn_add(&ld, &d);
-                } else if (gs->state == 2 && !gs->is_copy) {
-                    if (gs->type == STT_FUNC || gs->type == STT_GNU_IFUNC) {
-                        need_plt_parallel(l, gs);
-                    } else {
-                        pthread_mutex_lock(&prescan_mu);
-                        ensure_copy_reloc(l, gs);
-                        pthread_mutex_unlock(&prescan_mu);
-                    }
+                    DynRec dr;
+                    memset(&dr, 0, sizeof(dr));
+                    dr.d.type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
+                    dr.d.sym = gs;
+                    dr.d.isec = target;
+                    dr.d.off = r->r_offset;
+                    dr.d.addend = (uint64_t)r->r_addend;
+                    dyn_rec_add(&out->dyn, &out->ndyn, &out->capdyn, &dr);
+                } else if (gs->state == 2) {
+                    if (gs->type == STT_FUNC || gs->type == STT_GNU_IFUNC)
+                        mark_plt(out, gs);
+                    else
+                        __atomic_store_n(&gs->needs_copy, 1, __ATOMIC_RELAXED);
                 }
             }
             break;
         case R_X86_64_32:
         case R_X86_64_32S:
-            if (!sr.is_local && sr.gs->state == 2) {
-                pthread_mutex_lock(&prescan_mu);
-                ensure_copy_reloc(l, sr.gs);
-                pthread_mutex_unlock(&prescan_mu);
-            }
+            if (!sr.is_local && sr.gs->state == 2)
+                __atomic_store_n(&sr.gs->needs_copy, 1, __ATOMIC_RELAXED);
             break;
         default:
             break;
         }
     }
-    if (ld.n) {
-        pthread_mutex_lock(&prescan_mu);
-        for (size_t i = 0; i < ld.n; i++) {
-            DynReloc *d = add_dynrel(l, 0);
-            *d = ld.arr[i];
+}
+
+static void alloc_plt_entry(Link *l, Symbol *gs) {
+    int pi = (int)l->nplt++;
+    int is_ifunc = gs->type == STT_GNU_IFUNC && gs->state == 1;
+    if (!is_ifunc) sym_ensure_dynsym(l, gs);
+    DynReloc *d = add_dynrel(l, 1);
+    memset(d, 0, sizeof(*d));
+    d->type = is_ifunc
+        ? ((l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE)
+        : R_X86_64_JUMP_SLOT;
+    d->sym = gs;
+    d->got_kind = 2;
+    d->got_off = 24 + 8 * (uint64_t)pi;
+    d->is_rela_plt = 1;
+    gs->plt_idx = pi;
+}
+
+static void alloc_local_got_slot(Link *l, InputFile *f, uint32_t symidx) {
+    if (f->local_got[symidx] >= 0) return;
+    Elf64_Sym *es = &f->syms[symidx];
+    uint32_t shndx = input_sym_shndx(f, es);
+    InputSection *isec = NULL;
+    uint64_t value = es->st_value;
+    int is_abs = 0;
+    if (shndx == SHN_ABS) {
+        is_abs = 1;
+    } else if (shndx == SHN_UNDEF) {
+        is_abs = 1;
+        value = 0;
+    } else if (shndx < (uint32_t)f->nisec) {
+        isec = &f->isecs[shndx];
+    }
+    int slot = (int)l->ngot++;
+    f->local_got[symidx] = slot;
+    add_local_got_ref(l, f, symidx, (uint32_t)slot);
+    int dynamic = l->opt.pie || l->opt.shared;
+    if (dynamic && !is_abs) {
+        DynReloc *d = add_dynrel(l, 0);
+        memset(d, 0, sizeof(*d));
+        d->type = R_X86_64_RELATIVE;
+        d->is_local = 1;
+        d->local_isec = isec;
+        d->local_value = value;
+        d->got_kind = 1;
+        d->got_off = 8 * (uint64_t)slot;
+    }
+}
+
+static void alloc_global_got_slot(Link *l, Symbol *gs) {
+    if (gs->got_idx >= 0) return;
+    int dynamic = l->opt.pie || l->opt.shared;
+    int got = (int)l->ngot++;
+    gs->got_idx = got;
+    if (gs->state == 2 || (gs->state == 1 && gs->preemptible)) {
+        sym_ensure_dynsym(l, gs);
+        DynReloc *d = add_dynrel(l, 0);
+        memset(d, 0, sizeof(*d));
+        d->type = R_X86_64_GLOB_DAT;
+        d->sym = gs;
+        d->got_kind = 1;
+        d->got_off = 8 * (uint64_t)got;
+    } else if ((gs->state == 1 || gs->state == 3 ||
+                (gs->state == 5 && gs->start_stop)) &&
+               (dynamic || gs->type == STT_GNU_IFUNC)) {
+        DynReloc *d = add_dynrel(l, 0);
+        memset(d, 0, sizeof(*d));
+        d->type = (gs->type == STT_GNU_IFUNC)
+            ? ((l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE)
+            : R_X86_64_RELATIVE;
+        d->sym = gs;
+        d->got_kind = 1;
+        d->got_off = 8 * (uint64_t)got;
+    }
+}
+
+/* Phase 2 replays every recorded request in task, then relocation, order. */
+static void prescan_serial(Link *l, PrescanCtx *cx, size_t ntasks) {
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *s = l->sym_all[si];
+        if (s->needs_copy && !s->is_copy) ensure_copy_reloc(l, s);
+    }
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->syms || !f->local_got) continue;
+        for (size_t idx = 1; idx < f->nsyms; idx++) {
+            if (f->local_got[idx] != -2) continue;
+            alloc_local_got_slot(l, f, (uint32_t)idx);
         }
-        pthread_mutex_unlock(&prescan_mu);
-        free(ld.arr);
+    }
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *gs = l->sym_all[si];
+        if (gs->got_idx == -2) alloc_global_got_slot(l, gs);
+    }
+    for (size_t ti = 0; ti < ntasks; ti++) {
+        PrescanOut *o = &cx->outs[ti];
+        for (size_t k = 0; k < o->nlocal_gs_got; k++)
+            alloc_global_got_slot(l, o->local_gs_got[k]);
+    }
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *gs = l->sym_all[si];
+        if (!gs->needs_plt || gs->is_copy || gs->plt_idx >= 0) continue;
+        alloc_plt_entry(l, gs);
+    }
+    for (size_t ti = 0; ti < ntasks; ti++) {
+        PrescanOut *o = &cx->outs[ti];
+        for (size_t k = 0; k < o->nlocal_plts; k++) {
+            Symbol *gs = o->local_plts[k];
+            if (gs->is_copy || gs->plt_idx >= 0) continue;
+            alloc_plt_entry(l, gs);
+        }
+    }
+    for (size_t ti = 0; ti < ntasks; ti++) {
+        PrescanOut *o = &cx->outs[ti];
+        for (size_t k = 0; k < o->nrelaxes; k++) {
+            RelocRec *rc = &o->relaxes[k];
+            uint32_t symidx = ELF64_R_SYM(rc->r->r_info);
+            SymRef sr;
+            get_symref(rc->f, symidx, &sr);
+            if (relax_site(l, rc->f, rc->target, rc->r, &sr)) continue;
+            if (sr.is_local) alloc_local_got_slot(l, rc->f, symidx);
+            else if (sr.gs) alloc_global_got_slot(l, sr.gs);
+        }
+    }
+    for (size_t ti = 0; ti < ntasks; ti++) {
+        PrescanOut *o = &cx->outs[ti];
+        for (size_t k = 0; k < o->ntls; k++) {
+            RelocRec *rc = &o->tls[k];
+            uint32_t symidx = ELF64_R_SYM(rc->r->r_info);
+            SymRef sr;
+            get_symref(rc->f, symidx, &sr);
+            tls_reloc_prescan(l, rc->f, rc->target, rc->r, sr.gs, sr.isec, sr.value,
+                              sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef);
+        }
+    }
+    for (size_t ti = 0; ti < ntasks; ti++) {
+        PrescanOut *o = &cx->outs[ti];
+        for (size_t k = 0; k < o->ndyn; k++) {
+            DynRec *dr = &o->dyn[k];
+            if (dr->ensure) sym_ensure_dynsym(l, dr->ensure);
+            DynReloc *d = add_dynrel(l, 0);
+            *d = dr->d;
+        }
     }
 }
 
@@ -494,10 +633,23 @@ void reloc_prescan(Link *l) {
                 cap = cap ? cap * 2 : 64;
                 tasks = xrealloc(tasks, cap * sizeof(PrescanTask));
             }
-            tasks[ntasks++] = (PrescanTask){ .l = l, .f = f, .si = si };
+            tasks[ntasks++] = (PrescanTask){ .f = f, .si = si };
         }
     }
-    if (ntasks) pool_parallel(prescan_task, tasks, ntasks);
+    if (ntasks) {
+        PrescanOut *outs = xcalloc(ntasks, sizeof(PrescanOut));
+        PrescanCtx cx = { .l = l, .tasks = tasks, .outs = outs };
+        pool_parallel(prescan_task, &cx, ntasks);
+        prescan_serial(l, &cx, ntasks);
+        for (size_t i = 0; i < ntasks; i++) {
+            free(outs[i].relaxes);
+            free(outs[i].tls);
+            free(outs[i].dyn);
+            free(outs[i].local_plts);
+            free(outs[i].local_gs_got);
+        }
+        free(outs);
+    }
     free(tasks);
     if (l->nplt && (l->opt.pie || l->opt.shared)) {
         DynReloc *d = add_dynrel(l, 0);
