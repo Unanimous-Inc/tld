@@ -3,6 +3,7 @@
 #include <time.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+#include <pthread.h>
 
 typedef struct {
     int kind; /* 0=path, 1=lib, 2=start-group, 3=end-group, 4=start-lib, 5=end-lib */
@@ -101,6 +102,12 @@ static void pl_add(PendingList *pl, Pending p) {
         pl->items = xrealloc(pl->items, pl->cap * sizeof(Pending));
     }
     pl->items[pl->n++] = p;
+}
+
+
+static void *symtab_prepare_thread(void *arg) {
+    symtab_prepare((Link *)arg);
+    return NULL;
 }
 
 static double prof_last;
@@ -2680,9 +2687,18 @@ int main(int argc, char **argv) {
     prof_mark("gc");
     merge_sections(l);
     prof_mark("merge");
+    /* symtab_prepare reads only the finalized symbols and the gc/merge
+       section flags, so it runs on a side thread while the pool is busy
+       with the relocation prescan. */
+    pthread_t symtab_th;
+    int symtab_bg = 0;
+    if (l->opt.emit_symtab && l->opt.icf == 0 &&
+        pthread_create(&symtab_th, NULL, symtab_prepare_thread, l) == 0)
+        symtab_bg = 1;
     reloc_prescan(l);
 
     icf_fold(l);
+    if (symtab_bg) pthread_join(symtab_th, NULL);
     layout_size_inputs(l);
     eh_frame_prepare(l);
     tls_pre_layout(l);
@@ -2692,7 +2708,7 @@ int main(int argc, char **argv) {
     if (l->has_dynamic) dyn_prepare(l);
     build_id_prepare(l);
     package_metadata_prepare(l);
-    symtab_prepare(l);
+    if (!symtab_bg) symtab_prepare(l);
     emit_relocs_prepare(l);
 
     layout_sections(l);
