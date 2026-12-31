@@ -683,13 +683,16 @@ int parse_elf_file(InputFile *f) {
                 }
             }
         }
-        if (nrela) f->rela_secs = xmalloc((size_t)nrela * sizeof(uint32_t));
+        if (nrela) f->relas = xmalloc((size_t)nrela * sizeof(InputRela));
         for (int i = 0; i < f->nisec; i++) {
             Elf64_Shdr *sh = &f->shdrs[i];
             if (sh->sh_type != SHT_RELA || sh->sh_entsize != sizeof(Elf64_Rela)) continue;
             if (sh->sh_info >= (uint32_t)f->nisec) continue;
-            f->rela_secs[f->nrela++] = (uint32_t)i;
             InputSection *t = &f->isecs[sh->sh_info];
+            InputRela *ir = &f->relas[f->nrela++];
+            ir->rels = (const Elf64_Rela *)(f->data + sh->sh_offset);
+            ir->target = t;
+            ir->n = sh->sh_size / sizeof(Elf64_Rela);
             if (t->relsec < 0) {
                 t->relsec = i;
             } else if (!t->reloc_sec) {
