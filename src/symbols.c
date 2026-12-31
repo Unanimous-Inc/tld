@@ -710,7 +710,6 @@ static int dso_pick(InputFile *dso, uint32_t idx, const char *want_ver, int want
     }
     return 0;
 }
-}
 
 static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
                            uint32_t gh, uint32_t eh, const char *want_ver,
@@ -1285,8 +1284,6 @@ void sym_finalize(Link *l) {
             dso_found = dso_lookup(l, s->name, lookup_len, want_ver, want_hidden, &hit);
         if (!dso_found && at_name)
             dso_found = dso_lookup(l, s->name, lookup_len, NULL, 0, &hit);
-        }
-        int dso_found = dso_lookup(l, s->name, lookup_len, want_ver, want_hidden, &hit);
         if (!dso_found) {
             size_t nl = strlen(s->name);
             const char *at = memchr(s->name, '@', nl);
