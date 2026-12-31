@@ -27,8 +27,19 @@ static void task(void *arg, size_t idx) {
 static void commit(void *arg, size_t idx) {
     (void)arg;
     if (atomic_load_explicit(&exec_count[idx], memory_order_relaxed) != 1 ||
-        values[idx] != serial_values[idx])
+        values[idx] != serial_values[idx]) {
         commit_err = 1;
+    }
+    if (idx == 0) {
+        /* No commit may run until every task has finished. */
+        for (size_t i = 0; i < NTASKS; i++) {
+            if (atomic_load_explicit(&exec_count[i], memory_order_relaxed) != 1 ||
+                values[i] != serial_values[i]) {
+                commit_err = 1;
+                break;
+            }
+        }
+    }
     commit_seq[commit_n++] = (int)idx;
 }
 
