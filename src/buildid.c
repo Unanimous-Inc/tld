@@ -55,66 +55,353 @@ static void wr64be(uint8_t *p, uint64_t v) {
     for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (56 - 8 * i));
 }
 
-static void md5_hash(const uint8_t *data, size_t len, uint8_t out[16]) {
-    uint32_t a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
-    size_t total = ((len + 8) / 64 + 1) * 64;
-    uint8_t *buf = xcalloc(total, 1);
-    memcpy(buf, data, len);
-    buf[len] = 0x80;
-    uint64_t bits = (uint64_t)len * 8;
-    for (int i = 0; i < 8; i++) buf[total - 8 + i] = (uint8_t)(bits >> (8 * i));
-    for (size_t off = 0; off < total; off += 64) {
-        uint32_t M[16];
-        for (int i = 0; i < 16; i++) M[i] = rd32le(buf + off + 4 * i);
-        uint32_t A = a0, B = b0, C = c0, D = d0;
-        for (int i = 0; i < 64; i++) {
-            uint32_t f;
-            int g;
-            if (i < 16) { f = (B & C) | (~B & D); g = i; }
-            else if (i < 32) { f = (D & B) | (~D & C); g = (5 * i + 1) & 15; }
-            else if (i < 48) { f = B ^ C ^ D; g = (3 * i + 5) & 15; }
-            else { f = C ^ (B | ~D); g = (7 * i) & 15; }
-            uint32_t tmp = D;
-            D = C;
-            C = B;
-            uint32_t sum = A + f + md5_k[i] + M[g];
-            B = B + ((sum << md5_s[i]) | (sum >> (32 - md5_s[i])));
-            A = tmp;
-        }
-        a0 += A; b0 += B; c0 += C; d0 += D;
+static void md5_block(uint32_t st[4], const uint8_t *p) {
+    uint32_t M[16];
+    for (int i = 0; i < 16; i++) M[i] = rd32le(p + 4 * i);
+    uint32_t A = st[0], B = st[1], C = st[2], D = st[3];
+    for (int i = 0; i < 64; i++) {
+        uint32_t f;
+        int g;
+        if (i < 16) { f = (B & C) | (~B & D); g = i; }
+        else if (i < 32) { f = (D & B) | (~D & C); g = (5 * i + 1) & 15; }
+        else if (i < 48) { f = B ^ C ^ D; g = (3 * i + 5) & 15; }
+        else { f = C ^ (B | ~D); g = (7 * i) & 15; }
+        uint32_t tmp = D;
+        D = C;
+        C = B;
+        uint32_t sum = A + f + md5_k[i] + M[g];
+        B = B + ((sum << md5_s[i]) | (sum >> (32 - md5_s[i])));
+        A = tmp;
     }
-    free(buf);
-    wr32le(out, a0); wr32le(out + 4, b0);
-    wr32le(out + 8, c0); wr32le(out + 12, d0);
+    st[0] += A; st[1] += B; st[2] += C; st[3] += D;
+}
+
+static void md5_hash(const uint8_t *data, size_t len, uint8_t out[16]) {
+    uint32_t st[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
+    size_t off = 0;
+    for (; off + 64 <= len; off += 64) md5_block(st, data + off);
+    uint8_t tail[128];
+    size_t rem = len - off;
+    memset(tail, 0, sizeof(tail));
+    memcpy(tail, data + off, rem);
+    tail[rem] = 0x80;
+    size_t nb = rem + 9 <= 64 ? 1 : 2;
+    uint64_t bits = (uint64_t)len * 8;
+    for (int i = 0; i < 8; i++) tail[nb * 64 - 8 + i] = (uint8_t)(bits >> (8 * i));
+    for (size_t i = 0; i < nb; i++) md5_block(st, tail + i * 64);
+    wr32le(out, st[0]); wr32le(out + 4, st[1]);
+    wr32le(out + 8, st[2]); wr32le(out + 12, st[3]);
+}
+
+static void sha1_block(uint32_t h[5], const uint8_t *p) {
+    uint32_t w[16];
+    for (int i = 0; i < 16; i++)
+        w[i] = ((uint32_t)p[4 * i] << 24) | ((uint32_t)p[4 * i + 1] << 16) |
+               ((uint32_t)p[4 * i + 2] << 8) | (uint32_t)p[4 * i + 3];
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[0];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[1];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[2];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[3];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[4];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[5];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[6];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[7];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[8];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[9];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[10];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[11];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[12];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[13];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[14];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[15];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[0] = ((w[13] ^ w[8] ^ w[2] ^ w[0]) << 1) |
+               ((w[13] ^ w[8] ^ w[2] ^ w[0]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[0];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[1] = ((w[14] ^ w[9] ^ w[3] ^ w[1]) << 1) |
+               ((w[14] ^ w[9] ^ w[3] ^ w[1]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[1];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[2] = ((w[15] ^ w[10] ^ w[4] ^ w[2]) << 1) |
+               ((w[15] ^ w[10] ^ w[4] ^ w[2]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[2];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[3] = ((w[0] ^ w[11] ^ w[5] ^ w[3]) << 1) |
+               ((w[0] ^ w[11] ^ w[5] ^ w[3]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (~b & d)) + e + 0x5a827999u + w[3];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[4] = ((w[1] ^ w[12] ^ w[6] ^ w[4]) << 1) |
+               ((w[1] ^ w[12] ^ w[6] ^ w[4]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[4];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[5] = ((w[2] ^ w[13] ^ w[7] ^ w[5]) << 1) |
+               ((w[2] ^ w[13] ^ w[7] ^ w[5]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[5];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[6] = ((w[3] ^ w[14] ^ w[8] ^ w[6]) << 1) |
+               ((w[3] ^ w[14] ^ w[8] ^ w[6]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[6];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[7] = ((w[4] ^ w[15] ^ w[9] ^ w[7]) << 1) |
+               ((w[4] ^ w[15] ^ w[9] ^ w[7]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[7];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[8] = ((w[5] ^ w[0] ^ w[10] ^ w[8]) << 1) |
+               ((w[5] ^ w[0] ^ w[10] ^ w[8]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[8];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[9] = ((w[6] ^ w[1] ^ w[11] ^ w[9]) << 1) |
+               ((w[6] ^ w[1] ^ w[11] ^ w[9]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[9];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[10] = ((w[7] ^ w[2] ^ w[12] ^ w[10]) << 1) |
+               ((w[7] ^ w[2] ^ w[12] ^ w[10]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[10];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[11] = ((w[8] ^ w[3] ^ w[13] ^ w[11]) << 1) |
+               ((w[8] ^ w[3] ^ w[13] ^ w[11]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[11];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[12] = ((w[9] ^ w[4] ^ w[14] ^ w[12]) << 1) |
+               ((w[9] ^ w[4] ^ w[14] ^ w[12]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[12];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[13] = ((w[10] ^ w[5] ^ w[15] ^ w[13]) << 1) |
+               ((w[10] ^ w[5] ^ w[15] ^ w[13]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[13];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[14] = ((w[11] ^ w[6] ^ w[0] ^ w[14]) << 1) |
+               ((w[11] ^ w[6] ^ w[0] ^ w[14]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[14];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[15] = ((w[12] ^ w[7] ^ w[1] ^ w[15]) << 1) |
+               ((w[12] ^ w[7] ^ w[1] ^ w[15]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[15];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[0] = ((w[13] ^ w[8] ^ w[2] ^ w[0]) << 1) |
+               ((w[13] ^ w[8] ^ w[2] ^ w[0]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[0];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[1] = ((w[14] ^ w[9] ^ w[3] ^ w[1]) << 1) |
+               ((w[14] ^ w[9] ^ w[3] ^ w[1]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[1];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[2] = ((w[15] ^ w[10] ^ w[4] ^ w[2]) << 1) |
+               ((w[15] ^ w[10] ^ w[4] ^ w[2]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[2];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[3] = ((w[0] ^ w[11] ^ w[5] ^ w[3]) << 1) |
+               ((w[0] ^ w[11] ^ w[5] ^ w[3]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[3];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[4] = ((w[1] ^ w[12] ^ w[6] ^ w[4]) << 1) |
+               ((w[1] ^ w[12] ^ w[6] ^ w[4]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[4];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[5] = ((w[2] ^ w[13] ^ w[7] ^ w[5]) << 1) |
+               ((w[2] ^ w[13] ^ w[7] ^ w[5]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[5];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[6] = ((w[3] ^ w[14] ^ w[8] ^ w[6]) << 1) |
+               ((w[3] ^ w[14] ^ w[8] ^ w[6]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[6];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[7] = ((w[4] ^ w[15] ^ w[9] ^ w[7]) << 1) |
+               ((w[4] ^ w[15] ^ w[9] ^ w[7]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0x6ed9eba1u + w[7];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[8] = ((w[5] ^ w[0] ^ w[10] ^ w[8]) << 1) |
+               ((w[5] ^ w[0] ^ w[10] ^ w[8]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[8];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[9] = ((w[6] ^ w[1] ^ w[11] ^ w[9]) << 1) |
+               ((w[6] ^ w[1] ^ w[11] ^ w[9]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[9];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[10] = ((w[7] ^ w[2] ^ w[12] ^ w[10]) << 1) |
+               ((w[7] ^ w[2] ^ w[12] ^ w[10]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[10];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[11] = ((w[8] ^ w[3] ^ w[13] ^ w[11]) << 1) |
+               ((w[8] ^ w[3] ^ w[13] ^ w[11]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[11];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[12] = ((w[9] ^ w[4] ^ w[14] ^ w[12]) << 1) |
+               ((w[9] ^ w[4] ^ w[14] ^ w[12]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[12];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[13] = ((w[10] ^ w[5] ^ w[15] ^ w[13]) << 1) |
+               ((w[10] ^ w[5] ^ w[15] ^ w[13]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[13];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[14] = ((w[11] ^ w[6] ^ w[0] ^ w[14]) << 1) |
+               ((w[11] ^ w[6] ^ w[0] ^ w[14]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[14];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[15] = ((w[12] ^ w[7] ^ w[1] ^ w[15]) << 1) |
+               ((w[12] ^ w[7] ^ w[1] ^ w[15]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[15];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[0] = ((w[13] ^ w[8] ^ w[2] ^ w[0]) << 1) |
+               ((w[13] ^ w[8] ^ w[2] ^ w[0]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[0];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[1] = ((w[14] ^ w[9] ^ w[3] ^ w[1]) << 1) |
+               ((w[14] ^ w[9] ^ w[3] ^ w[1]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[1];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[2] = ((w[15] ^ w[10] ^ w[4] ^ w[2]) << 1) |
+               ((w[15] ^ w[10] ^ w[4] ^ w[2]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[2];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[3] = ((w[0] ^ w[11] ^ w[5] ^ w[3]) << 1) |
+               ((w[0] ^ w[11] ^ w[5] ^ w[3]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[3];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[4] = ((w[1] ^ w[12] ^ w[6] ^ w[4]) << 1) |
+               ((w[1] ^ w[12] ^ w[6] ^ w[4]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[4];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[5] = ((w[2] ^ w[13] ^ w[7] ^ w[5]) << 1) |
+               ((w[2] ^ w[13] ^ w[7] ^ w[5]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[5];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[6] = ((w[3] ^ w[14] ^ w[8] ^ w[6]) << 1) |
+               ((w[3] ^ w[14] ^ w[8] ^ w[6]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[6];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[7] = ((w[4] ^ w[15] ^ w[9] ^ w[7]) << 1) |
+               ((w[4] ^ w[15] ^ w[9] ^ w[7]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[7];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[8] = ((w[5] ^ w[0] ^ w[10] ^ w[8]) << 1) |
+               ((w[5] ^ w[0] ^ w[10] ^ w[8]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[8];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[9] = ((w[6] ^ w[1] ^ w[11] ^ w[9]) << 1) |
+               ((w[6] ^ w[1] ^ w[11] ^ w[9]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[9];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[10] = ((w[7] ^ w[2] ^ w[12] ^ w[10]) << 1) |
+               ((w[7] ^ w[2] ^ w[12] ^ w[10]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[10];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[11] = ((w[8] ^ w[3] ^ w[13] ^ w[11]) << 1) |
+               ((w[8] ^ w[3] ^ w[13] ^ w[11]) >> 31);
+    t = ((a << 5) | (a >> 27)) + ((b & c) | (b & d) | (c & d)) + e + 0x8f1bbcdcu + w[11];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[12] = ((w[9] ^ w[4] ^ w[14] ^ w[12]) << 1) |
+               ((w[9] ^ w[4] ^ w[14] ^ w[12]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[12];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[13] = ((w[10] ^ w[5] ^ w[15] ^ w[13]) << 1) |
+               ((w[10] ^ w[5] ^ w[15] ^ w[13]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[13];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[14] = ((w[11] ^ w[6] ^ w[0] ^ w[14]) << 1) |
+               ((w[11] ^ w[6] ^ w[0] ^ w[14]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[14];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[15] = ((w[12] ^ w[7] ^ w[1] ^ w[15]) << 1) |
+               ((w[12] ^ w[7] ^ w[1] ^ w[15]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[15];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[0] = ((w[13] ^ w[8] ^ w[2] ^ w[0]) << 1) |
+               ((w[13] ^ w[8] ^ w[2] ^ w[0]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[0];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[1] = ((w[14] ^ w[9] ^ w[3] ^ w[1]) << 1) |
+               ((w[14] ^ w[9] ^ w[3] ^ w[1]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[1];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[2] = ((w[15] ^ w[10] ^ w[4] ^ w[2]) << 1) |
+               ((w[15] ^ w[10] ^ w[4] ^ w[2]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[2];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[3] = ((w[0] ^ w[11] ^ w[5] ^ w[3]) << 1) |
+               ((w[0] ^ w[11] ^ w[5] ^ w[3]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[3];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[4] = ((w[1] ^ w[12] ^ w[6] ^ w[4]) << 1) |
+               ((w[1] ^ w[12] ^ w[6] ^ w[4]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[4];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[5] = ((w[2] ^ w[13] ^ w[7] ^ w[5]) << 1) |
+               ((w[2] ^ w[13] ^ w[7] ^ w[5]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[5];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[6] = ((w[3] ^ w[14] ^ w[8] ^ w[6]) << 1) |
+               ((w[3] ^ w[14] ^ w[8] ^ w[6]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[6];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[7] = ((w[4] ^ w[15] ^ w[9] ^ w[7]) << 1) |
+               ((w[4] ^ w[15] ^ w[9] ^ w[7]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[7];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[8] = ((w[5] ^ w[0] ^ w[10] ^ w[8]) << 1) |
+               ((w[5] ^ w[0] ^ w[10] ^ w[8]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[8];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[9] = ((w[6] ^ w[1] ^ w[11] ^ w[9]) << 1) |
+               ((w[6] ^ w[1] ^ w[11] ^ w[9]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[9];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[10] = ((w[7] ^ w[2] ^ w[12] ^ w[10]) << 1) |
+               ((w[7] ^ w[2] ^ w[12] ^ w[10]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[10];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[11] = ((w[8] ^ w[3] ^ w[13] ^ w[11]) << 1) |
+               ((w[8] ^ w[3] ^ w[13] ^ w[11]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[11];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[12] = ((w[9] ^ w[4] ^ w[14] ^ w[12]) << 1) |
+               ((w[9] ^ w[4] ^ w[14] ^ w[12]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[12];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[13] = ((w[10] ^ w[5] ^ w[15] ^ w[13]) << 1) |
+               ((w[10] ^ w[5] ^ w[15] ^ w[13]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[13];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[14] = ((w[11] ^ w[6] ^ w[0] ^ w[14]) << 1) |
+               ((w[11] ^ w[6] ^ w[0] ^ w[14]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[14];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    w[15] = ((w[12] ^ w[7] ^ w[1] ^ w[15]) << 1) |
+               ((w[12] ^ w[7] ^ w[1] ^ w[15]) >> 31);
+    t = ((a << 5) | (a >> 27)) + (b ^ c ^ d) + e + 0xca62c1d6u + w[15];
+    e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
 }
 
 static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
     uint32_t h[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
-    size_t total = ((len + 8) / 64 + 1) * 64;
-    uint8_t *buf = xcalloc(total, 1);
-    memcpy(buf, data, len);
-    buf[len] = 0x80;
-    uint64_t bits = (uint64_t)len * 8;
-    wr64be(buf + total - 8, bits);
-    for (size_t off = 0; off < total; off += 64) {
-        uint32_t w[80];
-        for (int i = 0; i < 16; i++) w[i] = rd32be(buf + off + 4 * i);
-        for (int i = 16; i < 80; i++)
-            w[i] = ((w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]) << 1) |
-                   ((w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]) >> 31);
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
-        for (int i = 0; i < 80; i++) {
-            uint32_t f, k;
-            if (i < 20) { f = (b & c) | (~b & d); k = 0x5a827999; }
-            else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
-            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
-            else { f = b ^ c ^ d; k = 0xca62c1d6; }
-            uint32_t t = ((a << 5) | (a >> 27)) + f + e + k + w[i];
-            e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
-    }
-    free(buf);
+    size_t off = 0;
+    for (; off + 64 <= len; off += 64) sha1_block(h, data + off);
+    uint8_t tail[128];
+    size_t rem = len - off;
+    memset(tail, 0, sizeof(tail));
+    memcpy(tail, data + off, rem);
+    tail[rem] = 0x80;
+    size_t nb = rem + 9 <= 64 ? 1 : 2;
+    wr64be(tail + nb * 64 - 8, (uint64_t)len * 8);
+    for (size_t i = 0; i < nb; i++) sha1_block(h, tail + i * 64);
     for (int i = 0; i < 5; i++) wr32be(out + 4 * i, h[i]);
 }
 
@@ -131,41 +418,45 @@ static uint32_t sha256_k[64] = {
 
 static uint32_t rotr32(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
 
+static void sha256_block(uint32_t h[8], const uint8_t *p) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) w[i] = rd32be(p + 4 * i);
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+    uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = hh + S1 + ch + sha256_k[i] + w[i];
+        uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + maj;
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
 static void sha256_hash(const uint8_t *data, size_t len, uint8_t out[32]) {
     uint32_t h[8] = {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
     };
-    size_t total = ((len + 8) / 64 + 1) * 64;
-    uint8_t *buf = xcalloc(total, 1);
-    memcpy(buf, data, len);
-    buf[len] = 0x80;
-    uint64_t bits = (uint64_t)len * 8;
-    wr64be(buf + total - 8, bits);
-    for (size_t off = 0; off < total; off += 64) {
-        uint32_t w[64];
-        for (int i = 0; i < 16; i++) w[i] = rd32be(buf + off + 4 * i);
-        for (int i = 16; i < 64; i++) {
-            uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
-        uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; i++) {
-            uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-            uint32_t ch = (e & f) ^ (~e & g);
-            uint32_t t1 = hh + S1 + ch + sha256_k[i] + w[i];
-            uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            uint32_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1;
-            d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-    free(buf);
+    size_t off = 0;
+    for (; off + 64 <= len; off += 64) sha256_block(h, data + off);
+    uint8_t tail[128];
+    size_t rem = len - off;
+    memset(tail, 0, sizeof(tail));
+    memcpy(tail, data + off, rem);
+    tail[rem] = 0x80;
+    size_t nb = rem + 9 <= 64 ? 1 : 2;
+    wr64be(tail + nb * 64 - 8, (uint64_t)len * 8);
+    for (size_t i = 0; i < nb; i++) sha256_block(h, tail + i * 64);
     for (int i = 0; i < 8; i++) wr32be(out + 4 * i, h[i]);
 }
 
