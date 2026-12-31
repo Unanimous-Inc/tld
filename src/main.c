@@ -564,17 +564,41 @@ static void archive_member_ready(Archive *ar, ArchiveMember *m) {
         die("%s: cannot open thin archive member %s: %s", ar->path, m->name, strerror(errno));
 }
 
+/* True when the file backing a member is the output file, which is truncated
+   before sections are copied, so the member bytes must not alias it. */
+static int archive_member_aliases_output(Archive *ar, ArchiveMember *m) {
+    if (!map_output_stat_ok) return 0;
+    char *tmp = NULL;
+    const char *path = ar->path;
+    if (ar->thin) {
+        tmp = thin_member_path(ar->path, m->name);
+        path = tmp;
+    } else if (ar->out_checked) {
+        return ar->out_is_output;
+    }
+    struct stat st;
+    int same = stat(path, &st) == 0 && st.st_dev == map_output_dev &&
+               st.st_ino == map_output_ino;
+    free(tmp);
+    if (!ar->thin) {
+        ar->out_checked = 1;
+        ar->out_is_output = same;
+    }
+    return same;
+}
+
 /* Resolve a member to its parsed ELF object once and cache it on the member.
    Non-thin member bytes stay in the mapped archive (no copy); big-endian
-   inputs are copied because normalization rewrites them in place. */
+   inputs and members whose backing file is the output are copied. */
 static InputFile *archive_member_file(Archive *ar, ArchiveMember *m) {
     if (m->parsed) return m->file;
     m->parsed = 1;
     archive_member_ready(ar, m);
     if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) return NULL;
+    int be = m->size >= EI_NIDENT && m->data[EI_DATA] == ELFDATA2MSB;
     InputFile *f = xcalloc(1, sizeof(InputFile));
     f->path = xstrdup(m->name);
-    if (m->data[EI_DATA] == ELFDATA2MSB) {
+    if (be || archive_member_aliases_output(ar, m)) {
         f->data = xmalloc(m->size);
         memcpy(f->data, m->data, m->size);
     } else {
