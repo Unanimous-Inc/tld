@@ -466,8 +466,7 @@ uint32_t input_sym_shndx(const InputFile *f, const Elf64_Sym *es) {
 InputFile *input_load_member(const uint8_t *data, size_t size, const char *name) {
     InputFile *f = xcalloc(1, sizeof(InputFile));
     f->path = xstrdup(name);
-    f->data = xmalloc(size);
-    memcpy(f->data, data, size);
+    f->data = (uint8_t *)data;
     f->size = size;
     f->is_archive_member = 1;
     parse_elf_file(f);
@@ -484,11 +483,7 @@ static uint64_t be64_at(const uint8_t *p) {
     return v;
 }
 
-Archive *archive_load(const char *path) {
-    uint8_t *data;
-    size_t size;
-    if (read_file(path, &data, &size) < 0)
-        die("cannot open %s: %s", path, strerror(errno));
+Archive *archive_load_data(const char *path, uint8_t *data, size_t size) {
     if (!archive_magic(data, size))
         die("%s: not an archive", path);
     int thin = memcmp(data, "!<thin>\n", 8) == 0;
@@ -579,6 +574,14 @@ Archive *archive_load(const char *path) {
         if (off & 1) off++;
     }
     return ar;
+}
+
+Archive *archive_load(const char *path) {
+    uint8_t *data;
+    size_t size;
+    if (read_file(path, &data, &size) < 0)
+        die("cannot open %s: %s", path, strerror(errno));
+    return archive_load_data(path, data, size);
 }
 
 static const char **comdat_names;

@@ -192,6 +192,15 @@ static uint8_t *read_whole(const char *path, size_t *size) {
     struct stat st;
     if (fstat(fd, &st) < 0) die("%s: %s", path, strerror(errno));
     size_t sz = (size_t)st.st_size;
+    if (S_ISREG(st.st_mode) && sz > 0) {
+        uint8_t *p = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (p != MAP_FAILED) {
+            madvise(p, sz, MADV_WILLNEED);
+            close(fd);
+            *size = sz;
+            return p;
+        }
+    }
     uint8_t *buf = xmalloc(sz ? sz : 1);
     size_t done = 0;
     while (done < sz) {
