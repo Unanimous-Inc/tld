@@ -1709,8 +1709,6 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
         ctx.ntasks = n2;
         if (hash_mode == 2) stream_advance(&ctx);
         pool_parallel(overlap_task, &ctx, n2);
-        free(order1);
-        free(order2);
         uint8_t digest[20];
         if (hash_mode == 1) {
             build_id_tree_combine(ctx.hash_parts, digest);
@@ -1720,6 +1718,8 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
             pthread_mutex_destroy(&ctx.hash_mu);
             free(ctx.item_done);
         }
+        free(order1);
+        free(order2);
         memcpy(l->build_id_precomputed, digest, 20);
         l->build_id_precomputed_ok = 1;
         l->build_tail_done = 1;
