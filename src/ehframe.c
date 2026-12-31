@@ -170,6 +170,7 @@ typedef struct {
     size_t ncies, capcies;
     EhEntry *ents;
     size_t nents, capents;
+    int count_only;
 } EhParse;
 
 static void eh_add_cie(EhParse *ep, uint64_t off, uint8_t enc) {
@@ -190,6 +191,10 @@ static int eh_find_cie(EhParse *ep, uint64_t off, uint8_t *enc) {
 }
 
 static void eh_add_ent(EhParse *ep, uint64_t pc, uint64_t fde) {
+    if (ep->count_only) {
+        ep->nents++;
+        return;
+    }
     if (ep->nents == ep->capents) {
         ep->capents = ep->capents ? ep->capents * 2 : 16;
         ep->ents = xrealloc(ep->ents, ep->capents * sizeof(EhEntry));
@@ -219,16 +224,18 @@ static int eh_parse(const uint8_t *b, size_t len, uint64_t base, int resolve, Eh
         }
         uint64_t cie_off = (uint64_t)(p + 4) - ident;
         uint8_t enc = 0;
-        if (eh_find_cie(ep, cie_off, &enc) == 0 && resolve) {
-            size_t q = p + 8;
-            int64_t pc = 0;
-            if (read_encoded(b, e, &q, enc, base + q, &pc) == 0) {
-                int64_t range = 0;
-                read_encoded(b, e, &q, (uint8_t)(enc & 0x0f), base + q, &range);
-                eh_add_ent(ep, (uint64_t)pc, base + p);
+        if (eh_find_cie(ep, cie_off, &enc) == 0) {
+            if (resolve) {
+                size_t q = p + 8;
+                int64_t pc = 0;
+                if (read_encoded(b, e, &q, enc, base + q, &pc) == 0) {
+                    int64_t range = 0;
+                    read_encoded(b, e, &q, (uint8_t)(enc & 0x0f), base + q, &range);
+                    eh_add_ent(ep, (uint64_t)pc, base + p);
+                }
+            } else {
+                eh_add_ent(ep, 0, 0);
             }
-        } else if (eh_find_cie(ep, cie_off, &enc) == 0 && !resolve) {
-            eh_add_ent(ep, 0, 0);
         }
         p = e;
     }
@@ -238,6 +245,7 @@ static int eh_parse(const uint8_t *b, size_t len, uint64_t base, int resolve, Eh
 static int eh_count_fdes(Link *l) {
     OutSection *os = &l->os[OS_EH_FRAME];
     EhParse ep = {0};
+    ep.count_only = 1;
     int total = 0;
     for (size_t i = 0; i < os->nins; i++) {
         InputSection *is = os->ins[i];
