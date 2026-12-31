@@ -982,7 +982,7 @@ static int debug_reloc_fast_s(Link *l, InputFile *f, uint32_t symidx, uint64_t *
     if (symidx >= f->nsyms) return 0;
     const Elf64_Sym *es = &f->syms[symidx];
     if (ELF64_ST_BIND(es->st_info) != STB_LOCAL || ELF64_ST_TYPE(es->st_info) != STT_SECTION ||
-        es->st_shndx == SHN_UNDEF || es->st_shndx == SHN_XINDEX ||
+        es->st_shndx == SHN_UNDEF || es->st_shndx >= SHN_LORESERVE ||
         es->st_shndx >= (uint32_t)f->nisec)
         return 0;
     InputSection *tsec = &f->isecs[es->st_shndx];
