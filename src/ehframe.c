@@ -172,7 +172,6 @@ typedef struct {
     size_t cie_map_cap;
     EhEntry *ents;
     size_t nents, capents;
-    int count_only;
 } EhParse;
 
 static size_t eh_hash_cie(uint64_t off) {
@@ -220,22 +219,7 @@ static int eh_find_cie(EhParse *ep, uint64_t off, uint8_t *enc) {
     return -1;
 }
 
-static void eh_reset_cies(EhParse *ep) {
-    if (ep->cie_map_cap > 64) {
-        free(ep->cie_map);
-        ep->cie_map = NULL;
-        ep->cie_map_cap = 0;
-    } else if (ep->cie_map) {
-        memset(ep->cie_map, 0, ep->cie_map_cap * sizeof(size_t));
-    }
-    ep->ncies = 0;
-}
-
 static void eh_add_ent(EhParse *ep, uint64_t pc, uint64_t fde) {
-    if (ep->count_only) {
-        ep->nents++;
-        return;
-    }
     if (ep->nents == ep->capents) {
         ep->capents = ep->capents ? ep->capents * 2 : 16;
         ep->ents = xrealloc(ep->ents, ep->capents * sizeof(EhEntry));
@@ -285,20 +269,27 @@ static int eh_parse(const uint8_t *b, size_t len, uint64_t base, int resolve, Eh
 
 static int eh_count_fdes(Link *l) {
     OutSection *os = &l->os[OS_EH_FRAME];
-    EhParse ep = {0};
-    ep.count_only = 1;
     int total = 0;
     for (size_t i = 0; i < os->nins; i++) {
         InputSection *is = os->ins[i];
-        if (!is->data || !is->copy_size) continue;
-        size_t start = ep.nents;
-        eh_parse(is->data, (size_t)is->copy_size, 0, 0, &ep);
-        total += (int)(ep.nents - start);
-        eh_reset_cies(&ep);
+        const uint8_t *b = is->data;
+        size_t len = (size_t)is->copy_size;
+        if (!b || !len) continue;
+        size_t p = 0;
+        while (p + 4 <= len) {
+            uint32_t elen;
+            memcpy(&elen, b + p, 4);
+            if (elen == 0) { p += 4; continue; }
+            if (elen == 0xffffffffu) break;
+            if (elen < 4) break;
+            size_t e = p + 4 + elen;
+            if (e > len) e = len;
+            uint32_t ident;
+            memcpy(&ident, b + p + 4, 4);
+            if (ident != 0) total++;
+            p = e;
+        }
     }
-    free(ep.ents);
-    free(ep.cies);
-    free(ep.cie_map);
     return total;
 }
 
