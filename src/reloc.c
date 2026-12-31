@@ -560,7 +560,8 @@ static void reloc_apply_task(void *arg, size_t idx) {
                 continue;
         }
 
-        if (tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
+        if (type >= R_X86_64_DTPMOD64 && type <= R_X86_64_TPOFF32 &&
+            tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
                             sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef, P, A))
             continue;
 
