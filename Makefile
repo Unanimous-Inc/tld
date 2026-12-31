@@ -16,8 +16,8 @@ BIN  := tld
 .DELETE_ON_ERROR:
 
 ifeq ($(PGO),1)
-CC_NAME := $(notdir $(firstword $(CC)))
-ifneq (,$(findstring clang,$(CC_NAME)))
+CC_IS_CLANG := $(shell $(CC) -E -dM -x c /dev/null 2>/dev/null | grep -q __clang__ && echo 1)
+ifeq ($(CC_IS_CLANG),1)
 PGO_PROFILE := $(PGO_DIR)/profile/default.profdata
 PGO_MERGE = llvm-profdata merge -sparse $(PGO_DIR)/profile/*.profraw -o $(PGO_PROFILE)
 else
