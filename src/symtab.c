@@ -155,7 +155,7 @@ static void name_copy_task(void *arg, size_t i) {
     NameEnt *e = &ca->ents[i];
     if (!e->len) return;
     memcpy(ca->data + e->off, e->name, e->len);
-    ca->data[e->off + e->len] = 0;
+    ca->data[(size_t)e->off + e->len] = 0;
 }
 
 static void name_push(NameEnt **ents, size_t *n, size_t *cap,
@@ -309,7 +309,7 @@ void symtab_prepare(Link *l) {
         free(chunks);
     }
 
-    uint32_t buflen = 1;
+    size_t buflen = 1;
     if (nents) {
         pool_parallel(name_hash_task, ents, nents);
         uint32_t *canon = xmalloc(nents * sizeof(uint32_t));
@@ -320,8 +320,11 @@ void symtab_prepare(Link *l) {
             } else if (ents[i].len == 0) {
                 ents[i].off = 0;
             } else {
-                ents[i].off = buflen;
-                buflen += ents[i].len + 1;
+                size_t next = buflen + ents[i].len + 1;
+                if (buflen > UINT32_MAX || next > (size_t)UINT32_MAX + 1)
+                    die("symbol string table exceeds 4 GiB");
+                ents[i].off = (uint32_t)buflen;
+                buflen = next;
             }
         }
         char *data = xmalloc(buflen);
