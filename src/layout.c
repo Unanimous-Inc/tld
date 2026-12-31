@@ -756,7 +756,11 @@ void build_outbuf(Link *l) {
         } else {
             if (ftruncate(fd, (off_t)mapsize) < 0)
                 die("cannot size %s: %s", l->opt.output, strerror(errno));
-            uint8_t *buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            /* every page of the output is written, so populate the mapping up
+               front instead of taking one write fault per page from the copy
+               threads */
+            uint8_t *buf = mmap(NULL, mapsize, PROT_READ | PROT_WRITE,
+                                MAP_SHARED | MAP_POPULATE, fd, 0);
             if (buf == MAP_FAILED) die("cannot map output %s: %s", l->opt.output, strerror(errno));
             close(fd);
             l->outbuf = buf;
