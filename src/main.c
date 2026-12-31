@@ -367,14 +367,14 @@ static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, cons
                                uint8_t *data, size_t size, int whole, int as_needed) {
     if (archive_magic(data, size)) {
         Archive *ar = archive_load_data(path, data, size, whole);
-        Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path), .as_needed = as_needed };
+        Pending p = { .kind = 1, .ar = ar, .path = arena_strdup(path), .as_needed = as_needed };
         pending_add_any(pl, grp, p);
     } else if (size >= 4 && memcmp(data, ELFMAG, 4) == 0) {
-        InputFile *f = xcalloc(1, sizeof(InputFile));
-        f->path = xstrdup(path);
+        InputFile *f = arena_calloc(1, sizeof(InputFile));
+        f->path = arena_strdup(path);
         f->data = data;
         f->size = size;
-        Pending p = { .kind = 0, .f = f, .path = xstrdup(path), .as_needed = as_needed };
+        Pending p = { .kind = 0, .f = f, .path = arena_strdup(path), .as_needed = as_needed };
         pending_add_any(pl, grp, p);
     } else {
         PendingList sub = {0};
@@ -404,14 +404,14 @@ static void add_path_pending(Link *l, PendingList *pl, const char *path, int as_
     }
     if (archive_magic(data, size)) {
         Archive *ar = archive_load_data(path, data, size, 0);
-        Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path) };
+        Pending p = { .kind = 1, .ar = ar, .path = arena_strdup(path) };
         pl_add(pl, p);
     } else if (size >= 4 && memcmp(data, ELFMAG, 4) == 0) {
-        InputFile *f = xcalloc(1, sizeof(InputFile));
-        f->path = xstrdup(path);
+        InputFile *f = arena_calloc(1, sizeof(InputFile));
+        f->path = arena_strdup(path);
         f->data = data;
         f->size = size;
-        Pending p = { .kind = 0, .f = f, .path = xstrdup(path), .as_needed = as_needed };
+        Pending p = { .kind = 0, .f = f, .path = arena_strdup(path), .as_needed = as_needed };
         pl_add(pl, p);
     } else {
         char *sdir = path_dironly(path);
@@ -775,7 +775,7 @@ static void expand_response_files(int argc, char **argv, int *out_argc, char ***
             char saved = *p;
             *p = 0;
             if (n == cap) { cap *= 2; args = xrealloc(args, cap * sizeof(char *)); }
-            args[n++] = xstrdup(start);
+            args[n++] = arena_strdup(start);
             *p = saved;
             if (*p) p++;
         }
