@@ -121,7 +121,7 @@ the linker cannot avoid.
 | finalize tables | 0.15 |
 | copy input sections (parallel, one pass per claimed output section) | 0.57 |
 | relocate (parallel) | 0.27 |
-| write (ELF headers and build-id; output already mapped) | 1.93 |
+| write (buffered write on btrfs; snapshot before direct mapping) | 1.93 |
 | **internal total** | **5.88** |
 
 ### 6 ms target
