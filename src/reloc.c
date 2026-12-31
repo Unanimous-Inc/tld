@@ -272,13 +272,8 @@ typedef struct {
 } PrescanOut;
 
 typedef struct {
-    InputFile *f;
-    int si;
-} PrescanTask;
-
-typedef struct {
     Link *l;
-    PrescanTask *tasks;
+    RelaWork *tasks;
     PrescanOut *outs;
 } PrescanCtx;
 
@@ -347,17 +342,15 @@ static int relax_candidate(Link *l, InputSection *target,
 /* Phase 1 runs in parallel and only records what the relocations need. */
 static void prescan_task(void *arg, size_t idx) {
     PrescanCtx *cx = arg;
-    PrescanTask *t = &cx->tasks[idx];
+    RelaWork *t = &cx->tasks[idx];
     Link *l = cx->l;
     InputFile *f = t->f;
     PrescanOut *out = &cx->outs[idx];
-    Elf64_Shdr *rsh = &f->shdrs[t->si];
-    uint32_t ti = rsh->sh_info;
-    if (ti >= (uint32_t)f->nisec) return;
-    InputSection *target = &f->isecs[ti];
+    const InputRela *ir = t->rel;
+    InputSection *target = ir->target;
     if (target->discarded || target->outsec < 0) return;
-    const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
-    size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+    const Elf64_Rela *rels = ir->rels;
+    size_t n = (size_t)ir->n;
     int dynamic = l->opt.pie || l->opt.shared;
 
     for (size_t ri = 0; ri < n; ri++) {
@@ -659,25 +652,24 @@ void reloc_prescan(Link *l) {
     if (l->machine == EM_SPARCV9) { sparc64_prescan(l); return; }
     if (l->machine == EM_LOONGARCH) { loongarch_prescan(l); return; }
     size_t ntasks = 0, cap = 0;
-    PrescanTask *tasks = NULL;
+    RelaWork *tasks = NULL;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->shdrs) continue;
-        for (int si = 0; si < f->nisec; si++) {
-            Elf64_Shdr *rsh = &f->shdrs[si];
-            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
-            uint32_t ti = rsh->sh_info;
-            if (ti >= (uint32_t)f->nisec) continue;
-            InputSection *target = &f->isecs[ti];
+        for (int k = 0; k < f->nrela; k++) {
+            const InputRela *ir = &f->relas[k];
+            InputSection *target = ir->target;
             if (target->discarded || target->folded || target->outsec < 0) continue;
             if (!(target->flags & SHF_ALLOC)) continue;
             if (ntasks == cap) {
                 cap = cap ? cap * 2 : 64;
-                tasks = xrealloc(tasks, cap * sizeof(PrescanTask));
+                tasks = xrealloc(tasks, cap * sizeof(RelaWork));
             }
-            tasks[ntasks++] = (PrescanTask){ .f = f, .si = si };
+            tasks[ntasks++] = (RelaWork){ .f = f, .rel = ir };
         }
     }
+    l->rela_work = tasks;
+    l->nrela_work = ntasks;
     if (ntasks) {
         PrescanOut *outs = xcalloc(ntasks, sizeof(PrescanOut));
         PrescanCtx cx = { .l = l, .tasks = tasks, .outs = outs };
@@ -692,7 +684,6 @@ void reloc_prescan(Link *l) {
         }
         free(outs);
     }
-    free(tasks);
     if (l->nplt && (l->opt.pie || l->opt.shared)) {
         DynReloc *d = add_dynrel(l, 0);
         memset(d, 0, sizeof(*d));
@@ -746,37 +737,60 @@ typedef struct {
     size_t n;
     uint64_t out_addr;
     uint64_t target_size;
-    char *err;   /* set only when the task fails */
 } RelaTask;
 
-/* Order relocation runs by their output address with a counting sort over
- * output pages: pages are counted per output section and offset, so workers
- * sweep the output image in address order instead of jumping between output
- * sections in input file order. */
-static RelaTask *bucket_rela_tasks(RelaTask *tasks, size_t n) {
-    if (n < 2) return tasks;
-    uint64_t lo = UINT64_MAX, hi = 0;
-    for (size_t i = 0; i < n; i++) {
-        uint64_t a = tasks[i].out_addr;
-        if (a < lo) lo = a;
-        if (a > hi) hi = a;
+/* Reorder the relocation work list by output address: tasks are counted per
+ * output section, then the work items are placed in ascending output-section
+ * address order, so workers sweep the output image in address order instead
+ * of jumping between output sections in input file order. */
+static RelaWork *sort_rela_work(Link *l, size_t *n_out) {
+    RelaWork *work = l->rela_work;
+    size_t nwork = l->nrela_work;
+    size_t *counts = xcalloc((size_t)l->nos, sizeof(size_t));
+    size_t n = 0;
+    for (size_t w = 0; w < nwork; w++) {
+        InputSection *target = work[w].rel->target;
+        if (target->discarded || target->folded || target->outsec < 0) continue;
+        if (!(target->flags & SHF_ALLOC)) continue;
+        counts[target->outsec]++;
+        n++;
     }
-    uint64_t span = hi - lo;
-    unsigned shift = 12;
-    size_t limit = n > 1024 ? n * 4 : 4096;
-    while (shift < 63 && ((span >> shift) + 1) > limit) shift++;
-    size_t nbuckets = (size_t)((span >> shift) + 1);
-    size_t *counts = xcalloc(nbuckets + 1, sizeof(size_t));
-    for (size_t i = 0; i < n; i++)
-        counts[((tasks[i].out_addr - lo) >> shift) + 1]++;
-    for (size_t b = 0; b < nbuckets; b++) counts[b + 1] += counts[b];
-    RelaTask *sorted = xmalloc(n * sizeof(RelaTask));
-    for (size_t i = 0; i < n; i++) {
-        size_t b = (size_t)((tasks[i].out_addr - lo) >> shift);
-        sorted[counts[b]++] = tasks[i];
+    *n_out = n;
+    if (!n) {
+        free(counts);
+        return NULL;
+    }
+    size_t *order = xmalloc((size_t)l->nos * sizeof(size_t));
+    size_t no = 0;
+    for (size_t id = 0; id < (size_t)l->nos; id++)
+        if (counts[id]) order[no++] = id;
+    for (size_t i = 1; i < no; i++) {
+        size_t id = order[i];
+        uint64_t va = l->os[id].vaddr;
+        size_t j = i;
+        while (j > 0 && l->os[order[j - 1]].vaddr > va) {
+            order[j] = order[j - 1];
+            j--;
+        }
+        order[j] = id;
+    }
+    size_t *pos = xmalloc((size_t)l->nos * sizeof(size_t));
+    size_t at = 0;
+    for (size_t i = 0; i < no; i++) {
+        size_t id = order[i];
+        pos[id] = at;
+        at += counts[id];
+    }
+    RelaWork *sorted = xmalloc(n * sizeof(RelaWork));
+    for (size_t w = 0; w < nwork; w++) {
+        InputSection *target = work[w].rel->target;
+        if (target->discarded || target->folded || target->outsec < 0) continue;
+        if (!(target->flags & SHF_ALLOC)) continue;
+        sorted[pos[target->outsec]++] = work[w];
     }
     free(counts);
-    free(tasks);
+    free(order);
+    free(pos);
     return sorted;
 }
 
@@ -997,18 +1011,35 @@ static void apply_rela_task(RelaTask *t) {
     }
 }
 
+typedef struct {
+    Link *l;
+    RelaWork *work;
+    char **errs;
+} ApplyCtx;
+
 static void reloc_apply_task(void *arg, size_t idx) {
-    RelaTask *t = &((RelaTask *)arg)[idx];
+    ApplyCtx *cx = arg;
+    const InputRela *ir = cx->work[idx].rel;
+    InputSection *target = ir->target;
+    RelaTask t = {
+        .l = cx->l,
+        .f = cx->work[idx].f,
+        .target = target,
+        .rels = ir->rels,
+        .n = (size_t)ir->n,
+        .out_addr = cx->l->os[target->outsec].vaddr + target->out_off,
+        .target_size = target->size,
+    };
     jmp_buf jb;
     jmp_buf *prev = tld_die_jmp;
     tld_die_jmp = &jb;
     if (setjmp(jb) == 0) {
-        apply_rela_task(t);
+        apply_rela_task(&t);
         tld_die_jmp = prev;
         return;
     }
     tld_die_jmp = prev;
-    t->err = xstrdup(tld_die_msg);
+    cx->errs[idx] = xstrdup(tld_die_msg);
 }
 
 void reloc_apply(Link *l) {
@@ -1019,46 +1050,23 @@ void reloc_apply(Link *l) {
     if (l->machine == EM_SPARCV9) { sparc64_apply(l); return; }
     if (l->machine == EM_LOONGARCH) { loongarch_apply(l); return; }
     if (!l->outbuf) die("internal: outbuf not built");
-    size_t ntasks = 0, cap = 0;
-    RelaTask *tasks = NULL;
-    for (size_t oi = 0; oi < l->nordered; oi++) {
-        InputFile *f = l->ordered[oi];
-        if (!f->is_obj || !f->shdrs) continue;
-        for (int si = 0; si < f->nisec; si++) {
-            Elf64_Shdr *rsh = &f->shdrs[si];
-            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
-            uint32_t ti = rsh->sh_info;
-            if (ti >= (uint32_t)f->nisec) continue;
-            InputSection *target = &f->isecs[ti];
-            if (target->discarded || target->folded || target->outsec < 0) continue;
-            if (!(target->flags & SHF_ALLOC)) continue;
-            if (ntasks == cap) {
-                cap = cap ? cap * 2 : 64;
-                tasks = xrealloc(tasks, cap * sizeof(RelaTask));
-            }
-            tasks[ntasks++] = (RelaTask){
-                .l = l,
-                .f = f,
-                .target = target,
-                .rels = (const Elf64_Rela *)(f->data + rsh->sh_offset),
-                .n = rsh->sh_size / sizeof(Elf64_Rela),
-                .out_addr = l->os[target->outsec].vaddr + target->out_off,
-                .target_size = target->size,
-            };
-        }
-    }
+    size_t ntasks = 0;
+    RelaWork *work = sort_rela_work(l, &ntasks);
     if (ntasks) {
-        tasks = bucket_rela_tasks(tasks, ntasks);
-        pool_parallel(reloc_apply_task, tasks, ntasks);
-        RelaTask *first_err = NULL;
+        char **errs = xcalloc(ntasks, sizeof(char *));
+        ApplyCtx cx = { .l = l, .work = work, .errs = errs };
+        pool_parallel(reloc_apply_task, &cx, ntasks);
+        char *first_err = NULL;
         for (size_t i = 0; i < ntasks; i++) {
-            if (!tasks[i].err) continue;
-            if (!first_err || tasks[i].out_addr < first_err->out_addr)
-                first_err = &tasks[i];
+            if (errs[i]) { first_err = errs[i]; break; }
         }
-        if (first_err) die("%s", first_err->err);
+        if (first_err) die("%s", first_err);
+        free(errs);
     }
-    free(tasks);
+    free(work);
+    free(l->rela_work);
+    l->rela_work = NULL;
+    l->nrela_work = 0;
 }
 
 
