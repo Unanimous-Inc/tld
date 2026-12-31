@@ -389,29 +389,45 @@ typedef struct Archive {
 
 struct Symbol {
     const char *name;
-    uint64_t hash;
-    uint32_t name_len;
-    InputFile *file;
+    union {
+        InputFile *file;
+        InputFile *dso;
+    };
     InputSection *isec;
+    const char *ver_base; /* base name for .symver dynamics */
+    const char *dso_ver_name; /* version required from the providing DSO */
     uint64_t value;       /* st_value within section, or abs value, or common size */
-    uint64_t final_addr;
     uint64_t sym_size;
-    /* definition state: 0 unresolved, 1 local def, 2 DSO import, 3 common, 4 copy */
-    int state;
+    uint64_t final_addr;
+    /* canon_min is only needed while symbols are sorted at finalize;
+       common_off is assigned to commons/copies afterwards. */
+    union {
+        uint64_t canon_min;
+        uint64_t common_off;  /* offset inside .bss */
+    };
+    /* state 3 (common) and state 2/4 (DSO import/copy) are mutually exclusive */
+    union {
+        uint64_t common_size;
+        uint64_t dso_size;
+    };
+    /* common alignment, DSO value and IFUNC resolver are state-disjoint */
+    union {
+        uint64_t common_align;
+        uint64_t dso_value;
+        uint64_t resolver_addr;
+    };
+    uint32_t hash;
+    uint32_t name_len;
+    /* fields read concurrently by prescan tasks stay in separate bytes */
     uint8_t binding;
     uint8_t type;
-    uint8_t visibility;
+    uint8_t state;
+    uint8_t sym_lock;
+    uint8_t is_copy;
     uint8_t is_dynamic;
-    int plt_idx;
-    int got_idx;
-    int dynsym_idx;
-    uint32_t dynstr_off;
-    uint32_t symtab_off;
-    int abs_sec;          /* SHN_ABS */
-    int final_sec;        /* output section id */
-    int ver_idx;          /* version definition index, 0 if none */
-    int out_sym_idx;      /* 1-based index in the output .symtab, 0 if none */
-    int undefined_refs;
+    uint8_t needs_plt;
+    uint8_t needs_copy;
+    uint32_t visibility : 2;
     uint32_t is_import : 1;
     uint32_t is_exported : 1;
     uint32_t preemptible : 1;  /* shared-lib export that can be interposed */
@@ -420,25 +436,18 @@ struct Symbol {
     uint32_t ver_local : 1;    /* excluded by version script local pattern */
     uint32_t unresolved_deferred : 1;
     uint32_t unresolved_live : 1;
-    uint32_t : 23;
-    uint8_t needs_plt;
-    uint8_t is_copy;
-    uint8_t needs_copy;
-    uint8_t sym_lock;
-    uint64_t common_size;
-    uint64_t common_align;
-    uint64_t common_off;  /* offset inside .bss */
-    InputFile *dso;
-    uint64_t dso_size;
-    uint64_t dso_value;
-    uint64_t resolver_addr;
-    const char *ver_base; /* base name for .symver dynamics */
-    const char *dso_ver_name; /* version required from the providing DSO */
+    uint32_t is_abs : 1;
+    uint32_t dso_ver_hidden : 1; /* non-default version from the providing DSO */
+    uint32_t ver_idx : 16;     /* version definition index, 0 if none */
+    uint16_t dso_ver_idx;      /* output .gnu.version index for the needed version */
+    int32_t dynsym_idx;
+    uint32_t dynstr_off;
+    uint32_t symtab_off;
+    int32_t got_idx;
+    int32_t plt_idx;
+    int32_t out_sym_idx;       /* 1-based index in the output .symtab, 0 if none */
+    int32_t final_sec;         /* output section id */
     uint32_t dso_ver_hash;
-    int dso_ver_idx;      /* output .gnu.version index for the needed version */
-    int dso_ver_hidden;   /* non-default version from the providing DSO */
-    const char *ss_name;
-    uint64_t canon_min;
 };
 
 typedef struct DynReloc {

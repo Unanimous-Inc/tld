@@ -66,7 +66,7 @@ static InputSection *isec_of_symidx(InputFile *f, uint32_t idx) {
         const char *name = f->strtab + es->st_name;
         gs = sym_find(name);
     }
-    if (!gs || gs->state != 1 || gs->abs_sec == SHN_ABS || !gs->isec) return NULL;
+    if (!gs || gs->state != 1 || gs->is_abs || !gs->isec) return NULL;
     return gs->isec;
 }
 
@@ -219,7 +219,7 @@ static Target target_of(InputFile *f, uint32_t symidx) {
         return t;
     }
     if (gs->state == 1) {
-        if (gs->abs_sec == SHN_ABS) {
+        if (gs->is_abs) {
             t.kind = 0;
             t.value = gs->value;
             return t;
