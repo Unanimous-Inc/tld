@@ -369,6 +369,10 @@ static void prescan_task(void *arg, size_t idx) {
         uint32_t symidx = ELF64_R_SYM(r->r_info);
         if (type == R_X86_64_NONE) continue;
         if (tls_reloc_type(type)) {
+            if (!l->opt.shared &&
+                (type == R_X86_64_TLSGD || type == R_X86_64_TLSLD) &&
+                (r->r_offset < 4 || r->r_offset + 12 > target->size))
+                __atomic_store_n(&l->tls_window_cross, 1, __ATOMIC_RELAXED);
             reloc_rec_add(&out->tls, &out->ntls, &out->captls,
                           (RelocRec){ .f = f, .target = target, .r = r });
             continue;
@@ -1193,6 +1197,7 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
         l->machine == EM_SPARCV9 || l->machine == EM_LOONGARCH)
         return 0;
     if (!l->outbuf) die("internal: outbuf not built");
+    if (l->tls_window_cross) return 0;
     size_t nt = 0, capt = 0;
     RelaTask *rt = NULL;
     for (size_t oi = 0; oi < l->nordered; oi++) {
@@ -1206,6 +1211,12 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
             InputSection *target = &f->isecs[ti];
             if (target->discarded || target->folded || target->outsec < 0) continue;
             if (!(target->flags & SHF_ALLOC)) continue;
+            if (l->os[target->outsec].gen.len) {
+                /* the generated image of this section is a separate copy
+                   task that must land before the relocations run */
+                free(rt);
+                return 0;
+            }
             if (nt == capt) {
                 capt = capt ? capt * 2 : 64;
                 rt = xrealloc(rt, capt * sizeof(RelaTask));

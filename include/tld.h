@@ -614,6 +614,7 @@ typedef struct Link {
     size_t outbuf_size;
     int out_fd;
     uint8_t build_id_precomputed[20];
+    int tls_window_cross;
     int build_id_precomputed_ok;
     int build_tail_done;
     int headers_written;
