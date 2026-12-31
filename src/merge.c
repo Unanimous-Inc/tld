@@ -38,11 +38,25 @@ typedef struct {
 
 static uint64_t fnv1a64(const void *p, size_t n) {
     const uint8_t *q = p;
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) {
-        h ^= q[i];
-        h *= 1099511628211ULL;
+    uint64_t h = 0x9e3779b97f4a7c15ULL ^ (uint64_t)n;
+    while (n >= 8) {
+        uint64_t v;
+        memcpy(&v, q, 8);
+        h ^= v;
+        h *= 0xff51afd7ed558ccdULL;
+        h = (h << 31) | (h >> 33);
+        q += 8;
+        n -= 8;
     }
+    if (n) {
+        uint64_t v = 0;
+        memcpy(&v, q, n);
+        h ^= v;
+        h *= 0xff51afd7ed558ccdULL;
+    }
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ULL;
+    h ^= h >> 33;
     return h ? h : 1;
 }
 
@@ -128,11 +142,11 @@ void merge_sections(Link *l) {
                 while (p < is->size) {
                     const uint8_t *s = is->data + p;
                     size_t maxlen = is->size - p;
-                    size_t sl = 0;
-                    while (sl < maxlen && s[sl]) sl++;
+                    const uint8_t *nul = memchr(s, 0, maxlen);
+                    size_t sl = nul ? (size_t)(nul - s) : maxlen;
                     size_t keylen = (sl < maxlen) ? sl + 1 : sl;
                     uint32_t off = group_intern(g, s, (uint32_t)keylen);
-                    for (size_t k = 0; k <= sl && p + k < is->size; k++)
+                    for (size_t k = 0; k < keylen; k++)
                         map[p + k] = off + (uint32_t)k;
                     if (keylen == 0) break;
                     p += keylen;
