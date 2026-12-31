@@ -841,6 +841,7 @@ static void select_registered(Link *l, InputFile *f) {
 
 static void flush_registered(Link *l, InputFile **batch, size_t n) {
     if (!n) return;
+    sym_assign_batch(batch, n);
     pool_parallel(register_sym_task, batch, n);
 }
 

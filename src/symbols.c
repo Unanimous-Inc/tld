@@ -11,6 +11,7 @@ typedef struct {
 
 static SymSlot *sym_slots;
 static size_t sym_cap;
+static pthread_mutex_t sym_grow_mu = PTHREAD_MUTEX_INITIALIZER;
 static size_t nsyms_total;
 static int table_ready;
 static int sym_list_built;
@@ -154,9 +155,14 @@ static __thread SymCache sym_cache[SYM_CACHE_SIZE];
 static uint32_t sym_gen = 1;
 
 static void sym_table_alloc(size_t cap) {
-    sym_slots = huge_alloc(cap * sizeof(SymSlot));
-    sym_cap = cap;
-    table_ready = 1;
+    SymSlot *slots = huge_alloc(cap * sizeof(SymSlot));
+    pthread_mutex_lock(&sym_grow_mu);
+    if (!table_ready || sym_cap < cap) {
+        sym_slots = slots;
+        sym_cap = cap;
+        table_ready = 1;
+    }
+    pthread_mutex_unlock(&sym_grow_mu);
 }
 
 static int sym_stats_printed;
@@ -205,9 +211,15 @@ void sym_init(Link *l) {
 }
 
 static void sym_rehash_to(size_t cap) {
+    SymSlot *fresh = huge_alloc(cap * sizeof(SymSlot));
+    pthread_mutex_lock(&sym_grow_mu);
+    if (cap <= sym_cap) {
+        pthread_mutex_unlock(&sym_grow_mu);
+        return;
+    }
     SymSlot *old = sym_slots;
     size_t oldcap = sym_cap;
-    sym_slots = huge_alloc(cap * sizeof(SymSlot));
+    sym_slots = fresh;
     sym_cap = cap;
     for (size_t j = 0; j < oldcap; j++) {
         uint64_t h = old[j].meta;
@@ -221,6 +233,7 @@ static void sym_rehash_to(size_t cap) {
     }
     (void)old;
     table_ready = 1;
+    pthread_mutex_unlock(&sym_grow_mu);
 }
 
 static void dso_ver_reset_state(void);
