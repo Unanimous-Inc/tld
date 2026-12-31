@@ -675,13 +675,42 @@ static void dso_rebuild_needed(Link *l, int filter_unused) {
 
 /* Parallel registration allocates Symbols in thread arrival order. Order
    symbols by their first (input file, symbol index) appearance so passes over
-   sym_all produce identical output for any thread count. */
-static int sym_canon_cmp(const void *pa, const void *pb) {
+   sym_all produce identical output for any thread count. The key is a dense
+   64-bit value, so sort it with a linear radix pass and only name-sort ties
+   (symbols with no input occurrence share UINT64_MAX). */
+static int sym_name_cmp(const void *pa, const void *pb) {
     Symbol *a = *(Symbol *const *)pa;
     Symbol *b = *(Symbol *const *)pb;
-    if (a->canon_min != b->canon_min)
-        return a->canon_min < b->canon_min ? -1 : 1;
     return strcmp(a->name, b->name);
+}
+
+static void sym_canon_sort(Symbol **all, size_t n) {
+    if (n < 2) return;
+    Symbol **tmp = xmalloc(n * sizeof(Symbol *));
+    size_t *cnt = xmalloc(65536 * sizeof(size_t));
+    for (int shift = 0; shift < 64; shift += 16) {
+        memset(cnt, 0, 65536 * sizeof(size_t));
+        for (size_t i = 0; i < n; i++)
+            cnt[(all[i]->canon_min >> shift) & 0xffff]++;
+        size_t sum = 0;
+        for (size_t b = 0; b < 65536; b++) {
+            size_t c = cnt[b];
+            cnt[b] = sum;
+            sum += c;
+        }
+        for (size_t i = 0; i < n; i++)
+            tmp[cnt[(all[i]->canon_min >> shift) & 0xffff]++] = all[i];
+        memcpy(all, tmp, n * sizeof(Symbol *));
+    }
+    free(tmp);
+    free(cnt);
+    for (size_t i = 1; i < n; i++) {
+        if (all[i]->canon_min != all[i - 1]->canon_min) continue;
+        size_t j = i + 1;
+        while (j < n && all[j]->canon_min == all[i - 1]->canon_min) j++;
+        qsort(all + i - 1, j - i + 1, sizeof(Symbol *), sym_name_cmp);
+        i = j - 1;
+    }
 }
 
 void sym_finalize(Link *l) {
@@ -695,7 +724,7 @@ void sym_finalize(Link *l) {
             if (!s) continue;
             all[n++] = s;
         }
-        if (n > 1) qsort(all, n, sizeof(Symbol *), sym_canon_cmp);
+        sym_canon_sort(all, n);
         l->sym_all = all;
         l->nsym_all = n;
     }
