@@ -463,7 +463,8 @@ static int dso_name_eq(const char *dn, const char *name, size_t len) {
     return strncmp(dn, name, len) == 0 && dn[len] == '\0';
 }
 
-static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_t *out) {
+static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
+                           uint32_t gh, uint32_t eh, uint32_t *out) {
     if (!dso->dynsyms || !dso->dynstr) return 0;
     if (dso->gnu_hash && dso->gnu_hash_size >= 16) {
         const uint32_t *hdr = (const uint32_t *)dso->gnu_hash;
@@ -472,7 +473,7 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_
             const uint64_t *bloom = (const uint64_t *)(hdr + 4);
             const uint32_t *buckets = (const uint32_t *)(bloom + bloom_size);
             const uint32_t *chains = buckets + nbuckets;
-            uint32_t h = gnu_hash_bytes(name, len);
+            uint32_t h = gh;
             uint64_t word = bloom[(h / 64) % bloom_size];
             uint64_t mask = (1ULL << (h % 64)) | (1ULL << ((h >> bloom_shift) % 64));
             if ((word & mask) != mask) return 0;
@@ -495,7 +496,7 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_
     if (dso->sysv_hash && dso->sysv_hash_size >= 8) {
         const uint32_t *tab = dso->sysv_hash;
         uint32_t nbucket = tab[0], nchain = tab[1];
-        uint32_t h = elf_hash_bytes(name, len);
+        uint32_t h = eh;
         for (uint32_t i = tab[2 + h % nbucket]; i && i < nchain && i < dso->ndynsyms;
              i = tab[2 + nbucket + i]) {
             Elf64_Sym *ds = &dso->dynsyms[i];
@@ -519,10 +520,12 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len, uint32_
 }
 
 static int dso_lookup(Link *l, const char *name, size_t len, DsoHit *out) {
+    uint32_t gh = gnu_hash_bytes(name, len);
+    uint32_t eh = elf_hash_bytes(name, len);
     for (size_t di = 0; di < l->ndsos; di++) {
         InputFile *dso = l->dsos[di];
         uint32_t idx;
-        if (dso_hash_lookup(dso, name, len, &idx)) {
+        if (dso_hash_lookup(dso, name, len, gh, eh, &idx)) {
             out->dso = dso;
             out->sym_idx = idx;
             return 1;
