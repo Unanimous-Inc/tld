@@ -1554,8 +1554,8 @@ CEOF
 "$GCC" -c -fPIE -O1 "$OUT/det_b.c" -o "$OUT/det_b.o"
 "$GCC" -c -fPIE -O1 "$OUT/det_w.c" -o "$OUT/det_w.o"
 "$GCC" -c -fPIE -O1 "$OUT/det_w2.c" -o "$OUT/det_w2.o"
-for pass in 1a:1 1b:1 4a:4 4b:4; do
-    name=${pass%:*}; thr=${pass#*:}
+for dmode in 1a:1 1b:1 4a:4 4b:4; do
+    name=${dmode%:*}; thr=${dmode#*:}
     "$TLD" -pie --dynamic-linker "$DL" -z now --threads "$thr" -o "$OUT/det/pie_$name" "${CRT_PIE[@]}" "$OUT/det_a.o" "$OUT/det_b.o" "$OUT/det_w.o" "$OUT/det_w2.o" -lc "${CRT_PIE_END[@]}"
 done
 check determinism_pie_run "$("$OUT/det/pie_4a")" "23 7 13"
