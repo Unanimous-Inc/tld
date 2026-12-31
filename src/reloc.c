@@ -56,7 +56,8 @@ static void get_symref(InputFile *f, uint32_t idx, SymRef *sr) {
     uint8_t bind = ELF64_ST_BIND(es->st_info);
     uint8_t type = ELF64_ST_TYPE(es->st_info);
     sr->type = type;
-    uint32_t shndx = input_sym_shndx(f, es);
+    uint32_t shndx = es->st_shndx;
+    if (shndx == SHN_XINDEX) shndx = input_sym_shndx(f, es);
     if (bind == STB_LOCAL) {
         if (type == STT_GNU_IFUNC && shndx != SHN_ABS &&
             shndx != SHN_UNDEF && shndx < (uint32_t)f->nisec) {
@@ -98,6 +99,10 @@ uint64_t sym_addr(Symbol *s) {
 static uint64_t local_addr(InputSection *isec, uint64_t value) {
     if (!isec) return 0;
     if (isec->discarded) return 0;
+    if (!isec->merge_map) {
+        OutSection *os = &L->os[isec->outsec];
+        return os->vaddr + isec->out_off + value;
+    }
     return isec_addr(L, isec, value);
 }
 
@@ -560,7 +565,8 @@ static void reloc_apply_task(void *arg, size_t idx) {
                 continue;
         }
 
-        if (tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
+        if (type >= R_X86_64_DTPMOD64 && type <= R_X86_64_TPOFF32 &&
+            tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
                             sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef, P, A))
             continue;
 
