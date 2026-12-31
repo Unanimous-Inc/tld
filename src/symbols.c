@@ -100,6 +100,7 @@ static Symbol *sym_alloc(void) {
     s->dynsym_idx = -1;
     s->got_idx = -1;
     s->plt_idx = -1;
+    s->canon_min = UINT64_MAX;
     return s;
 }
 
@@ -288,12 +289,20 @@ static const char *sym_wrap_name(const char *name, int is_undef) {
     return name;
 }
 
+static void sym_note_rank(Symbol *s, uint64_t key) {
+    uint64_t cur = __atomic_load_n(&s->canon_min, __ATOMIC_RELAXED);
+    while (key < cur &&
+           !__atomic_compare_exchange_n(&s->canon_min, &cur, key, 1,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
 static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nlen, uint32_t h) {
     Elf64_Sym *es = &f->syms[i];
     Symbol *s = sym_find_raw(name, nlen, h, 1);
     uint8_t bind = ELF64_ST_BIND(es->st_info);
     uint8_t type = ELF64_ST_TYPE(es->st_info);
     f->symmap[i] = s;
+    sym_note_rank(s, ((uint64_t)f->sym_rank << 32) | (uint32_t)i);
 
     uint32_t shndx = input_sym_shndx(f, es);
     if (shndx != SHN_UNDEF && nlen > 0) {
@@ -656,37 +665,29 @@ static void dso_rebuild_needed(Link *l, int filter_unused) {
     l->ndsos = nk;
 }
 
+/* Parallel registration allocates Symbols in thread arrival order. Order
+   symbols by their first (input file, symbol index) appearance so passes over
+   sym_all produce identical output for any thread count. */
+static int sym_canon_cmp(const void *pa, const void *pb) {
+    Symbol *a = *(Symbol *const *)pa;
+    Symbol *b = *(Symbol *const *)pb;
+    if (a->canon_min != b->canon_min)
+        return a->canon_min < b->canon_min ? -1 : 1;
+    return strcmp(a->name, b->name);
+}
+
 void sym_finalize(Link *l) {
     if (!sym_list_built) {
         sym_list_built = 1;
         Symbol **all = xmalloc((nsyms_total + 1) * sizeof(Symbol *));
         size_t n = 0;
-        uintptr_t lo = UINTPTR_MAX, hi = 0;
         for (size_t i = 0; i < sym_cap; i++) {
             if (!sym_slots[i].meta) continue;
             Symbol *s = sym_slots[i].ptr;
             if (!s) continue;
             all[n++] = s;
-            uintptr_t a = (uintptr_t)s;
-            if (a < lo) lo = a;
-            if (a > hi) hi = a;
         }
-        /* Symbols are allocated from arena blocks, so ordering the list by
-           address (one linear counting sort over 4K pages) makes every later
-           pass walk sequential memory instead of chasing random pointers. */
-        size_t nb = ((hi - lo) >> 12) + 1;
-        if (n > 1 && nb <= (1u << 20)) {
-            uint32_t *pos = xcalloc(nb + 1, sizeof(uint32_t));
-            for (size_t i = 0; i < n; i++)
-                pos[(((uintptr_t)all[i] - lo) >> 12) + 1]++;
-            for (size_t b = 1; b <= nb; b++) pos[b] += pos[b - 1];
-            Symbol **sorted = xmalloc(n * sizeof(Symbol *));
-            for (size_t i = 0; i < n; i++)
-                sorted[pos[((uintptr_t)all[i] - lo) >> 12]++] = all[i];
-            free(all);
-            all = sorted;
-            free(pos);
-        }
+        if (n > 1) qsort(all, n, sizeof(Symbol *), sym_canon_cmp);
         l->sym_all = all;
         l->nsym_all = n;
     }

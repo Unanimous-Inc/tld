@@ -1489,6 +1489,37 @@ check threads_count "$("$OUT/thr_one")" "hello from tld"
 "$TLD" -pie --dynamic-linker "$DL" --thread-count 3 -o "$OUT/thr_three" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
 check threads_count3 "$("$OUT/thr_three")" "hello from tld"
 
+# Deterministic output: identical bytes across repeated runs and across
+# thread counts 1 and 4 on a multi-object link that exercises parallel
+# symbol registration, layout, and relocation scanning.
+mkdir -p "$OUT/det"
+for i in 1 2 3 4 5 6 7 8; do
+    {
+        for j in $(seq 1 40); do
+            echo "int det_${i}_${j} = ${i}*100+${j};"
+            echo "int detfn_${i}_${j}(int x) { return x + det_${i}_${j}; }"
+        done
+        if [ "$i" -eq 1 ]; then
+            echo 'int main(void) { int s = 0;'
+            for j in $(seq 1 40); do echo "s += detfn_1_${j}($j);"; done
+            echo 'return s == 0; }'
+        fi
+    } > "$OUT/det/d$i.c"
+    "$GCC" -c -fPIC -O1 "$OUT/det/d$i.c" -o "$OUT/det/d$i.o"
+done
+"$GCC" -c tests/progs/start.s -o "$OUT/det/start.o"
+"$TLD" -static --build-id=sha1 --threads 1 -o "$OUT/det/t1a" "$OUT/det/start.o" "$OUT"/det/d*.o
+"$TLD" -static --build-id=sha1 --threads 1 -o "$OUT/det/t1b" "$OUT/det/start.o" "$OUT"/det/d*.o
+"$TLD" -static --build-id=sha1 --threads 4 -o "$OUT/det/t4a" "$OUT/det/start.o" "$OUT"/det/d*.o
+"$TLD" -static --build-id=sha1 --threads 4 -o "$OUT/det/t4b" "$OUT/det/start.o" "$OUT"/det/d*.o
+if cmp -s "$OUT/det/t1a" "$OUT/det/t1b"; then check deterministic_runs_1 0 0; else check deterministic_runs_1 0 1; fi
+if cmp -s "$OUT/det/t4a" "$OUT/det/t4b"; then check deterministic_runs_4 0 0; else check deterministic_runs_4 0 1; fi
+if cmp -s "$OUT/det/t1a" "$OUT/det/t4a"; then check deterministic_threads 0 0; else check deterministic_threads 0 1; fi
+"$OUT/det/t4a"; check deterministic_exec 0 $?
+"$TLD" -pie --dynamic-linker "$DL" --build-id=sha1 --threads 1 -o "$OUT/det/p1a" "$OUT"/det/d*.o
+"$TLD" -pie --dynamic-linker "$DL" --build-id=sha1 --threads 4 -o "$OUT/det/p4a" "$OUT"/det/d*.o
+if cmp -s "$OUT/det/p1a" "$OUT/det/p4a"; then check deterministic_pie_threads 0 0; else check deterministic_pie_threads 0 1; fi
+
 # --fork / --no-fork
 "$TLD" -pie --dynamic-linker "$DL" --fork -o "$OUT/fork_on" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
 check fork_on "$("$OUT/fork_on")" "hello from tld"

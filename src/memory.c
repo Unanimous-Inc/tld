@@ -240,6 +240,7 @@ static void mem_add_ordered(Link *l, InputFile *f) {
         l->capordered = l->capordered ? l->capordered * 2 : 16;
         l->ordered = xrealloc(l->ordered, l->capordered * sizeof(InputFile *));
     }
+    f->sym_rank = (uint32_t)l->nordered;
     l->ordered[l->nordered++] = f;
     f->loaded = 1;
 }

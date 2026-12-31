@@ -315,6 +315,7 @@ struct InputFile {
     int lib_idx;
     const char *archive_path;
     InputFile *next;
+    uint32_t sym_rank;
 };
 
 typedef struct ArchiveMember {
@@ -387,6 +388,7 @@ struct Symbol {
     int unresolved_deferred;
     int unresolved_live;
     Symbol *next;
+    uint64_t canon_min;
 };
 
 typedef struct DynReloc {
