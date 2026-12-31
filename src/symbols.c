@@ -159,7 +159,11 @@ void sym_reset(void) {
 
 void sym_reserve(Link *l, size_t total, size_t global_entries) {
     if (!sym_arena) {
-        sym_arena_cap = total + 16;
+        /* Only non-local symtab entries get a Symbol record; local entries
+           live in the per-object symmap. Size the arena from the global count
+           so objects with many local entries do not over-reserve. */
+        sym_arena_cap = global_entries ? global_entries + global_entries / 8 + 256
+                                       : total + 16;
         sym_arena = huge_alloc(sym_arena_cap * sizeof(Symbol));
         sym_arena_used = 0;
         sym_block = sym_arena_cap / 8;
