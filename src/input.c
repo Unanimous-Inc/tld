@@ -631,14 +631,17 @@ void comdat_dedup(Link *l) {
             if (sh->sh_info >= f->nsyms) continue;
             Elf64_Sym *sig = &f->syms[sh->sh_info];
             const char *sname = f->strtab + sig->st_name;
-            size_t idx = hash_bytes(sname, strlen(sname)) & (nb - 1);
+            size_t slen = strlen(sname);
+            size_t idx = hash_bytes(sname, slen) & (nb - 1);
             int seen = 0;
             while (names[idx]) {
                 if (strcmp(names[idx], sname) == 0) { seen = 1; break; }
                 idx = (idx + 1) & (nb - 1);
             }
             if (!seen) {
-                names[idx] = xstrdup(sname);
+                char *pooled = thread_alloc(slen + 1);
+                memcpy(pooled, sname, slen + 1);
+                names[idx] = pooled;
                 comdat_count++;
             } else {
                 size_t members = (sh->sh_size - 4) / 4;
