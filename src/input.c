@@ -433,7 +433,8 @@ uint32_t input_sym_shndx(const InputFile *f, const Elf64_Sym *es) {
 InputFile *input_load_member(const uint8_t *data, size_t size, const char *name) {
     InputFile *f = xcalloc(1, sizeof(InputFile));
     f->path = xstrdup(name);
-    if (size >= EI_NIDENT && data[EI_DATA] == ELFDATA2MSB) {
+    if ((size >= EI_NIDENT && data[EI_DATA] == ELFDATA2MSB) ||
+        ((uintptr_t)data & 7) != 0) {
         f->data = xmalloc(size);
         memcpy(f->data, data, size);
     } else {
