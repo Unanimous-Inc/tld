@@ -108,7 +108,7 @@ static uint32_t secname_hash(const char *s) {
 /* Section names repeat across every object in a link, so classify each
    distinct name once and reuse the result from the shstrtab view. */
 static int classify_secname(const char *name, int *debug) {
-    size_t len = strlen(name);
+    size_t len = strnlen(name, SECNAME_CACHE_MAX);
     if (len >= SECNAME_CACHE_MAX) {
         return outsec_for_name_raw(name, debug);
     }
