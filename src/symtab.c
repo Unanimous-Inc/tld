@@ -43,13 +43,19 @@ void symtab_prepare(Link *l) {
         }
     }
     l->nsymtab_secsyms = nsyms_sec;
-    size_t strsize = 1;
     size_t count = 0;
+    StrIntern str;
+    str_intern_init(&str);
 
     for (size_t si = 0; si < l->nsym_all; si++) {
         Symbol *s = l->sym_all[si];
         if (!global_sym_eligible(l, s)) continue;
-        strsize += (size_t)s->name_len + 1;
+        if (l->nout_syms == l->cap_out_syms) {
+            l->cap_out_syms = l->cap_out_syms ? l->cap_out_syms * 2 : 256;
+            l->out_syms = xrealloc(l->out_syms, l->cap_out_syms * sizeof(Symbol *));
+        }
+        l->out_syms[l->nout_syms++] = s;
+        s->symtab_off = str_intern_add(&str, s->name, s->name_len);
         count++;
     }
     if (!l->nretain_syms && !l->opt.discard_all) {
@@ -60,51 +66,12 @@ void symtab_prepare(Link *l) {
             for (size_t i = 1; i < nlocal; i++) {
                 Elf64_Sym *es = &f->syms[i];
                 if (es->st_name == 0) continue;
+                uint8_t type = ELF64_ST_TYPE(es->st_info);
+                if (type == STT_SECTION) continue;
                 const char *name = f->strtab + es->st_name;
+                if (!l->opt.discard_none && name[0] == '.' && name[1] == 'L') continue;
                 size_t nlen = strlen(name);
                 if (!nlen) continue;
-                uint8_t type = ELF64_ST_TYPE(es->st_info);
-                if (!local_sym_eligible(l, name, nlen, type)) continue;
-                uint32_t shndx = input_sym_shndx(f, es);
-                if (shndx != SHN_ABS) {
-                    if (shndx == SHN_UNDEF || shndx == SHN_COMMON) continue;
-                    if (shndx >= (uint32_t)f->nisec) continue;
-                    InputSection *is = &f->isecs[shndx];
-                    if (is->discarded || is->outsec < 0) continue;
-                }
-                strsize += nlen + 1;
-                count++;
-            }
-        }
-    }
-
-    uint8_t *strp = thread_alloc(strsize);
-    strp[0] = 0;
-    size_t pos = 1;
-    for (size_t si = 0; si < l->nsym_all; si++) {
-        Symbol *s = l->sym_all[si];
-        if (!global_sym_eligible(l, s)) continue;
-        if (l->nout_syms == l->cap_out_syms) {
-            l->cap_out_syms = l->cap_out_syms ? l->cap_out_syms * 2 : 256;
-            l->out_syms = xrealloc(l->out_syms, l->cap_out_syms * sizeof(Symbol *));
-        }
-        l->out_syms[l->nout_syms++] = s;
-        s->symtab_off = (uint32_t)pos;
-        memcpy(strp + pos, s->name, s->name_len);
-        pos += (size_t)s->name_len + 1;
-    }
-    if (!l->nretain_syms && !l->opt.discard_all) {
-        for (size_t oi = 0; oi < l->nordered; oi++) {
-            InputFile *f = l->ordered[oi];
-            if (!f->is_obj || !f->syms || !f->strtab) continue;
-            size_t nlocal = f->nsyms - f->nglobal_entries;
-            for (size_t i = 1; i < nlocal; i++) {
-                Elf64_Sym *es = &f->syms[i];
-                if (es->st_name == 0) continue;
-                const char *name = f->strtab + es->st_name;
-                size_t nlen = strlen(name);
-                if (!nlen) continue;
-                uint8_t type = ELF64_ST_TYPE(es->st_info);
                 if (!local_sym_eligible(l, name, nlen, type)) continue;
                 InputSection *is = NULL;
                 uint32_t shndx = input_sym_shndx(f, es);
@@ -122,7 +89,7 @@ void symtab_prepare(Link *l) {
                 memset(lo, 0, sizeof(*lo));
                 lo->name = name;
                 lo->name_len = (uint32_t)nlen;
-                lo->symtab_off = (uint32_t)pos;
+                lo->symtab_off = str_intern_add(&str, name, nlen);
                 lo->file = f;
                 lo->isec = is;
                 lo->value = es->st_value;
@@ -130,15 +97,14 @@ void symtab_prepare(Link *l) {
                 lo->type = type;
                 lo->other = es->st_other;
                 lo->is_abs = input_sym_shndx(f, es) == SHN_ABS;
-                memcpy(strp + pos, name, nlen);
-                pos += nlen + 1;
+                count++;
             }
         }
     }
 
-    Buf str = { .p = strp, .len = strsize, .cap = strsize };
-    l->os[OS_STRTAB].gen = str;
-    l->os[OS_STRTAB].size = strsize;
+    l->os[OS_STRTAB].gen = str.buf;
+    l->os[OS_STRTAB].size = str.buf.len;
+    free(str.ents);
     l->os[OS_SYMTAB].size = (size_t)(nsyms_sec + 1 + count) * 24;
     l->symtab_first_global = 1 + nsyms_sec + l->nlocal_out_syms;
 }

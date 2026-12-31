@@ -69,6 +69,22 @@ void buf_set_u64(Buf *b, size_t off, uint64_t v);
 uint32_t hash_bytes(const char *s, size_t len);
 uint64_t hash_u64(uint64_t x);
 
+typedef struct {
+    uint32_t hash;
+    uint32_t off;
+    uint32_t len;
+} StrInternEnt;
+
+typedef struct {
+    Buf buf;
+    StrInternEnt *ents;
+    size_t cap;
+    size_t n;
+} StrIntern;
+
+void str_intern_init(StrIntern *si);
+uint32_t str_intern_add(StrIntern *si, const char *s, size_t len);
+
 /* ---------- options ---------- */
 typedef struct {
     const char *output;
