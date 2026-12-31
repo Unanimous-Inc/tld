@@ -539,7 +539,8 @@ void version_apply(Link *l) {
             s->ver_hidden = 0;
             if (s->state == 1 && s->abs_sec != SHN_ABS &&
                 s->visibility != STV_HIDDEN &&
-                (s->binding == STB_GLOBAL || s->binding == STB_WEAK)) {
+                (s->binding == STB_GLOBAL || s->binding == STB_WEAK) &&
+                !sym_lib_excluded(l, s)) {
                 sym_ensure_dynsym(l, s);
                 s->is_exported = 1;
             }

@@ -1060,7 +1060,7 @@ static int sym_auto_exportable(Symbol *s) {
            (s->binding == STB_GLOBAL || s->binding == STB_WEAK);
 }
 
-static int sym_lib_excluded(Link *l, Symbol *s) {
+int sym_lib_excluded(Link *l, Symbol *s) {
     if (!l->nexclude_libs || !s->file) return 0;
     const char *ap = s->file->archive_path;
     if (!ap) return 0;

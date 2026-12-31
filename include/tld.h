@@ -718,6 +718,7 @@ Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);
 Symbol *sym_find_hashed(const char *name, size_t len, uint64_t hash);
+int sym_lib_excluded(Link *l, Symbol *s);
 void sym_ensure_dynsym(Link *l, Symbol *s);
 Symbol *sym_insert(InputFile *f, Elf64_Sym *sym);
 void sym_register_object(InputFile *f);
