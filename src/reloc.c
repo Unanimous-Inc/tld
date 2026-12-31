@@ -997,8 +997,7 @@ static void apply_rela_task(RelaTask *t) {
     }
 }
 
-static void reloc_apply_task(void *arg, size_t idx) {
-    RelaTask *t = &((RelaTask *)arg)[idx];
+static void reloc_apply_one(RelaTask *t) {
     jmp_buf jb;
     jmp_buf *prev = tld_die_jmp;
     tld_die_jmp = &jb;
@@ -1009,6 +1008,10 @@ static void reloc_apply_task(void *arg, size_t idx) {
     }
     tld_die_jmp = prev;
     t->err = xstrdup(tld_die_msg);
+}
+
+static void reloc_apply_task(void *arg, size_t idx) {
+    reloc_apply_one(&((RelaTask *)arg)[idx]);
 }
 
 void reloc_apply(Link *l) {
@@ -1059,6 +1062,177 @@ void reloc_apply(Link *l) {
         if (first_err) die("%s", first_err->err);
     }
     free(tasks);
+}
+
+typedef struct {
+    Link *l;
+    CopyTask *tasks;
+    size_t *heads;
+    size_t *next;
+    RelaTask *rt;
+    size_t *order;
+} FuseCtx;
+
+static void fused_region_task(void *arg, size_t idx) {
+    FuseCtx *c = arg;
+    size_t ti = c->order[idx];
+    copy_task_exec(c->l, &c->tasks[ti]);
+    for (size_t k = c->heads[ti]; k != SIZE_MAX; k = c->next[k])
+        reloc_apply_one(&c->rt[k]);
+}
+
+typedef struct {
+    uint64_t key;
+    size_t ti;
+} FuseOrder;
+
+static int cmp_fuse_order(const void *a, const void *b) {
+    const FuseOrder *x = a, *y = b;
+    if (x->key < y->key) return -1;
+    if (x->key > y->key) return 1;
+    return x->ti < y->ti ? -1 : (x->ti > y->ti ? 1 : 0);
+}
+
+/* Copy the input bytes and apply the static relocations that target them in
+   one work item per output region: the target bytes a relocation patches
+   were just written by the same task, so they sit in cache and the copy and
+   apply passes spend one dispatch instead of two with a barrier between. */
+int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
+    if (l->machine == EM_AARCH64 || l->machine == EM_S390 ||
+        l->machine == EM_RISCV || l->machine == EM_PPC64 ||
+        l->machine == EM_SPARCV9 || l->machine == EM_LOONGARCH)
+        return 0;
+    if (!l->outbuf) die("internal: outbuf not built");
+    size_t nt = 0, capt = 0;
+    RelaTask *rt = NULL;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->shdrs) continue;
+        for (int si = 0; si < f->nisec; si++) {
+            Elf64_Shdr *rsh = &f->shdrs[si];
+            if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
+            uint32_t ti = rsh->sh_info;
+            if (ti >= (uint32_t)f->nisec) continue;
+            InputSection *target = &f->isecs[ti];
+            if (target->discarded || target->folded || target->outsec < 0) continue;
+            if (!(target->flags & SHF_ALLOC)) continue;
+            if (nt == capt) {
+                capt = capt ? capt * 2 : 64;
+                rt = xrealloc(rt, capt * sizeof(RelaTask));
+            }
+            rt[nt++] = (RelaTask){
+                .l = l,
+                .f = f,
+                .target = target,
+                .rels = (const Elf64_Rela *)(f->data + rsh->sh_offset),
+                .n = rsh->sh_size / sizeof(Elf64_Rela),
+                .out_addr = l->os[target->outsec].vaddr + target->out_off,
+                .target_size = target->size,
+            };
+        }
+    }
+
+    /* Index the input-section copy regions per output section: they were
+       built in o->ins order, so each section's out_off falls in the last
+       region whose first section starts at or before it. */
+    size_t nos = (size_t)l->nos;
+    size_t *sec_first = xmalloc((nos + 1) * sizeof(size_t));
+    size_t *sec_count = xmalloc((nos + 1) * sizeof(size_t));
+    for (size_t i = 0; i <= nos; i++) { sec_first[i] = SIZE_MAX; sec_count[i] = 0; }
+    size_t nreg = 0;
+    for (size_t ti = 0; ti < ntasks; ti++) {
+        CopyTask *t = &tasks[ti];
+        if (t->src || t->gen || t->end <= t->start) continue;
+        if (t->sec_id < 0 || (size_t)t->sec_id >= nos) continue;
+        nreg++;
+    }
+    size_t *reg_ti = xmalloc((nreg ? nreg : 1) * sizeof(size_t));
+    size_t *reg_off = xmalloc((nreg ? nreg : 1) * sizeof(uint64_t));
+    size_t ri = 0;
+    for (size_t ti = 0; ti < ntasks; ti++) {
+        CopyTask *t = &tasks[ti];
+        if (t->src || t->gen || t->end <= t->start) continue;
+        if (t->sec_id < 0 || (size_t)t->sec_id >= nos) continue;
+        OutSection *o = &l->os[t->sec_id];
+        if (sec_first[t->sec_id] == SIZE_MAX) sec_first[t->sec_id] = ri;
+        sec_count[t->sec_id]++;
+        reg_ti[ri] = ti;
+        reg_off[ri] = o->ins[t->start]->out_off;
+        ri++;
+    }
+
+    if (nt > 0 && nreg == 0) {
+        free(sec_first); free(sec_count); free(reg_ti); free(reg_off);
+        free(rt);
+        return 0;
+    }
+
+    size_t *heads = xmalloc((ntasks ? ntasks : 1) * sizeof(size_t));
+    for (size_t i = 0; i < ntasks; i++) heads[i] = SIZE_MAX;
+    size_t *next = xmalloc((nt ? nt : 1) * sizeof(size_t));
+    for (size_t k = 0; k < nt; k++) {
+        InputSection *target = rt[k].target;
+        int sid = target->outsec;
+        size_t r0 = sec_first[sid], rc = sec_count[sid];
+        if (r0 == SIZE_MAX || rc == 0) {
+            free(sec_first); free(sec_count); free(reg_ti); free(reg_off);
+            free(heads); free(next); free(rt);
+            return 0;
+        }
+        uint64_t off = target->out_off;
+        size_t lo = 0, hi = rc;
+        while (lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            if (reg_off[r0 + mid] <= off) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == 0) {
+            free(sec_first); free(sec_count); free(reg_ti); free(reg_off);
+            free(heads); free(next); free(rt);
+            return 0;
+        }
+        size_t ti = reg_ti[r0 + lo - 1];
+        next[k] = heads[ti];
+        heads[ti] = k;
+    }
+    free(sec_first);
+    free(sec_count);
+    free(reg_ti);
+    free(reg_off);
+
+    FuseOrder *fo = xmalloc((ntasks ? ntasks : 1) * sizeof(FuseOrder));
+    for (size_t ti = 0; ti < ntasks; ti++) {
+        CopyTask *t = &tasks[ti];
+        uint64_t key;
+        if (t->src) key = t->dst_off;
+        else if (t->gen) key = l->os[t->sec_id].vaddr;
+        else if (t->sec_id >= 0 && (size_t)t->sec_id < nos)
+            key = l->os[t->sec_id].vaddr + l->os[t->sec_id].ins[t->start]->out_off;
+        else key = 0;
+        fo[ti].key = key;
+        fo[ti].ti = ti;
+    }
+    qsort(fo, ntasks, sizeof(FuseOrder), cmp_fuse_order);
+    size_t *order = xmalloc((ntasks ? ntasks : 1) * sizeof(size_t));
+    for (size_t i = 0; i < ntasks; i++) order[i] = fo[i].ti;
+    free(fo);
+
+    FuseCtx ctx = { .l = l, .tasks = tasks, .heads = heads, .next = next,
+                    .rt = rt, .order = order };
+    pool_parallel(fused_region_task, &ctx, ntasks);
+
+    RelaTask *first_err = NULL;
+    for (size_t i = 0; i < nt; i++) {
+        if (!rt[i].err) continue;
+        if (!first_err || rt[i].out_addr < first_err->out_addr) first_err = &rt[i];
+    }
+    if (first_err) die("%s", first_err->err);
+    for (size_t i = 0; i < nt; i++) free(rt[i].err);
+    free(rt);
+    free(heads);
+    free(next);
+    free(order);
+    return 1;
 }
 
 

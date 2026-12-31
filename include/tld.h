@@ -767,7 +767,19 @@ void repro_write(Link *l);
 void layout_sections(Link *l);
 void rwx_segment_check(Link *l);
 void copy_input_sections(Link *l);
+typedef struct CopyTask {
+    int sec_id;
+    size_t start;
+    size_t end;
+    int gen;
+    size_t dst_off;
+    const uint8_t *src;
+    size_t len;
+} CopyTask;
+
+void copy_task_exec(Link *l, const CopyTask *t);
 void build_outbuf(Link *l);
+void build_outbuf_and_reloc(Link *l);
 void flush_outbuf(Link *l);
 
 /* version.c */
@@ -804,6 +816,7 @@ void eh_frame_finalize(Link *l);
 void zero_to_bss_sections(Link *l);
 void reloc_prescan(Link *l);
 void reloc_apply(Link *l);
+int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks);
 void textrel_check(Link *l);
 uint64_t sym_addr(Symbol *s);
 

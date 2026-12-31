@@ -2714,8 +2714,7 @@ int main(int argc, char **argv) {
     dyn_finalize(l);
     debug_finalize(l);
     emit_relocs_finalize(l);
-    build_outbuf(l);
-    reloc_apply(l);
+    build_outbuf_and_reloc(l);
     eh_frame_finalize(l);
     dyn_apply_relocs(l);
     if (l->opt.rewrite_endbr) rewrite_endbr(l);
