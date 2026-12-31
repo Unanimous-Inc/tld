@@ -342,7 +342,111 @@ static int has_wildcard(const char *pat) {
     return strpbrk(pat, "*?[") != NULL;
 }
 
+typedef struct {
+    const char *pat;
+    VersionNode *node;
+    uint32_t order;
+} WildPat;
+
+typedef struct {
+    const char *pat;
+    VersionNode *node;
+    uint32_t len;
+    uint32_t order;
+} ExactEnt;
+
+typedef struct {
+    ExactEnt *slots;
+    size_t cap;
+} ExactMap;
+
+typedef struct {
+    ExactMap global;
+    ExactMap local;
+    WildPat *gwild;
+    size_t ngwild;
+    WildPat *lwild;
+    size_t nlwild;
+} VerMatcher;
+
+static int pat_is_exact(const char *pat) {
+    return strpbrk(pat, "*?[\\") == NULL;
+}
+
+static void exact_map_init(ExactMap *m, size_t npats) {
+    size_t cap = 8;
+    while (cap < npats * 2 + 1) cap <<= 1;
+    m->cap = cap;
+    m->slots = xcalloc(cap, sizeof(ExactEnt));
+}
+
+static void exact_map_add(ExactMap *m, const char *pat, VersionNode *node,
+                          uint32_t order) {
+    uint32_t len = (uint32_t)strlen(pat);
+    size_t i = hash_bytes(pat, len) & (m->cap - 1);
+    while (m->slots[i].pat) {
+        if (m->slots[i].len == len && memcmp(m->slots[i].pat, pat, len) == 0) {
+            if (order < m->slots[i].order) {
+                m->slots[i].order = order;
+                m->slots[i].node = node;
+            }
+            return;
+        }
+        i = (i + 1) & (m->cap - 1);
+    }
+    m->slots[i] = (ExactEnt){ .pat = pat, .node = node, .len = len, .order = order };
+}
+
+static ExactEnt *exact_map_find(ExactMap *m, const char *name, uint32_t len) {
+    if (!m->cap) return NULL;
+    size_t i = hash_bytes(name, len) & (m->cap - 1);
+    for (size_t probes = 0; probes < m->cap; probes++) {
+        ExactEnt *e = &m->slots[i];
+        if (!e->pat) return NULL;
+        if (e->len == len && memcmp(e->pat, name, len) == 0) return e;
+        i = (i + 1) & (m->cap - 1);
+    }
+    return NULL;
+}
+
+static VersionNode *wild_match_node(const WildPat *w, size_t n, const char *name,
+                                    uint32_t limit) {
+    for (size_t i = 0; i < n && w[i].order < limit; i++)
+        if (pat_matches(w[i].pat, name)) return w[i].node;
+    return NULL;
+}
+
+static void ver_matcher_build(VerMatcher *vm, Link *l) {
+    memset(vm, 0, sizeof(*vm));
+    size_t ng = 0, nl = 0;
+    for (VersionNode *v = l->ver_nodes; v; v = v->next) {
+        ng += v->nglobal;
+        nl += v->nlocal;
+    }
+    if (ng) exact_map_init(&vm->global, ng);
+    if (nl) exact_map_init(&vm->local, nl);
+    if (ng) vm->gwild = xcalloc(ng, sizeof(WildPat));
+    if (nl) vm->lwild = xcalloc(nl, sizeof(WildPat));
+    uint32_t gorder = 0, lorder = 0;
+    for (VersionNode *v = l->ver_nodes; v; v = v->next) {
+        for (size_t i = 0; i < v->nglobal; i++) {
+            const char *pat = v->global_pats[i];
+            if (pat_is_exact(pat)) exact_map_add(&vm->global, pat, v, gorder);
+            else vm->gwild[vm->ngwild++] = (WildPat){ pat, v, gorder };
+            gorder++;
+        }
+        for (size_t i = 0; i < v->nlocal; i++) {
+            const char *pat = v->local_pats[i];
+            if (pat_is_exact(pat)) exact_map_add(&vm->local, pat, v, lorder);
+            else vm->lwild[vm->nlwild++] = (WildPat){ pat, v, lorder };
+            lorder++;
+        }
+    }
+}
+
 void version_apply(Link *l) {
+    VerMatcher vm;
+    ver_matcher_build(&vm, l);
     for (size_t si = 0; si < l->nsym_all; si++) {
         Symbol *s = l->sym_all[si];
         if (s->state != 1 && s->state != 3 && s->state != 4) continue;
@@ -367,31 +471,26 @@ void version_apply(Link *l) {
             s->ver_local = 0;
             continue;
         }
+        ExactEnt *ge = exact_map_find(&vm.global, s->name, s->name_len);
         VersionNode *matched = NULL;
-        for (VersionNode *v = l->ver_nodes; v && !matched; v = v->next) {
-            for (size_t i = 0; i < v->nglobal; i++) {
-                if (pat_matches(v->global_pats[i], s->name)) {
-                    matched = v;
-                    break;
-                }
-            }
-        }
+        if (ge) matched = wild_match_node(vm.gwild, vm.ngwild, s->name, ge->order);
+        if (!matched && ge) matched = ge->node;
+        if (!matched) matched = wild_match_node(vm.gwild, vm.ngwild, s->name, UINT32_MAX);
         if (matched) {
             s->ver_idx = matched->index;
             s->ver_hidden = 0;
             continue;
         }
         int is_local = 0;
-        for (VersionNode *v = l->ver_nodes; v && !is_local; v = v->next) {
-            for (size_t i = 0; i < v->nlocal; i++) {
-                if (pat_matches(v->local_pats[i], s->name)) {
-                    is_local = 1;
-                    break;
-                }
-            }
-        }
+        ExactEnt *le = exact_map_find(&vm.local, s->name, s->name_len);
+        if (le || wild_match_node(vm.lwild, vm.nlwild, s->name, le ? le->order : UINT32_MAX))
+            is_local = 1;
         if (is_local) s->ver_local = 1;
     }
+    free(vm.global.slots);
+    free(vm.local.slots);
+    free(vm.gwild);
+    free(vm.lwild);
     if (!l->opt.undefined_version) {
         for (VersionNode *v = l->ver_nodes; v; v = v->next) {
             if (!v->name) continue;
