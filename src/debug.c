@@ -172,6 +172,27 @@ static void write_separate_debug(Link *l) {
     free(f.p);
 }
 
+typedef struct {
+    Link *l;
+    uint8_t *buf;
+    size_t bufsize;
+    InputSection *is;
+} DbgTask;
+
+static void dbg_copy_task(void *arg, size_t idx) {
+    DbgTask *t = &((DbgTask *)arg)[idx];
+    InputSection *is = t->is;
+    if (!is->data || !is->copy_size) return;
+    if (is->out_off + is->copy_size > t->bufsize) return;
+    memcpy(t->buf + is->out_off, is->data, (size_t)is->copy_size);
+}
+
+static void dbg_reloc_task(void *arg, size_t idx) {
+    DbgTask *t = &((DbgTask *)arg)[idx];
+    if (!t->is->data) return;
+    reloc_apply_debug(t->l, t->is->file, t->is, t->buf, t->bufsize);
+}
+
 void debug_finalize(Link *l) {
     if (l->script) return;
     if (!l->opt.sectionheader) return;
@@ -208,16 +229,14 @@ void debug_finalize(Link *l) {
         }
         Buf b = {0};
         buf_zero(&b, (size_t)o->size);
-        for (size_t i = 0; i < o->nins; i++) {
-            InputSection *is = o->ins[i];
-            if (!is->data || !is->copy_size) continue;
-            if (is->out_off + is->copy_size > b.len) continue;
-            memcpy(b.p + is->out_off, is->data, (size_t)is->copy_size);
-        }
-        for (size_t i = 0; i < o->nins; i++) {
-            InputSection *is = o->ins[i];
-            if (!is->data) continue;
-            reloc_apply_debug(l, is->file, is, b.p, b.len);
+        if (o->nins) {
+            DbgTask *tasks = xmalloc(o->nins * sizeof(DbgTask));
+            for (size_t i = 0; i < o->nins; i++)
+                tasks[i] = (DbgTask){ .l = l, .buf = b.p, .bufsize = b.len,
+                                      .is = o->ins[i] };
+            pool_parallel(dbg_copy_task, tasks, o->nins);
+            pool_parallel(dbg_reloc_task, tasks, o->nins);
+            free(tasks);
         }
         o->gen = b;
         o->size = b.len;
