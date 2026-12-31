@@ -5,21 +5,74 @@
 #endif
 
 typedef struct {
-    InputSection **items;
-    size_t n, cap;
-} GcQueue;
+    InputFile *key;
+    uint32_t base;
+} GcFileSlot;
 
-static void gc_push(GcQueue *q, InputSection *is) {
-    if (!is || is->gc_live || is->discarded || is->outsec < 0) return;
-    is->gc_live = 1;
-    if (q->n == q->cap) {
-        q->cap = q->cap ? q->cap * 2 : 64;
-        q->items = xrealloc(q->items, q->cap * sizeof(InputSection *));
-    }
-    q->items[q->n++] = is;
+typedef struct {
+    InputSection **all;
+    size_t nsec;
+    uint32_t *work;
+    size_t nwork, workcap;
+    uint64_t *live;
+    GcFileSlot *file_slots;
+    size_t file_mask;
+} GcState;
+
+static uint64_t gc_ptr_hash(const void *p) {
+    uint64_t x = (uint64_t)(uintptr_t)p;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return x;
 }
 
-static void gc_mark_sym(InputFile *f, uint32_t idx, GcQueue *q) {
+static void gc_filemap_init(GcState *g, size_t nfiles) {
+    size_t cap = 16;
+    while (cap < nfiles * 2 + 8) cap <<= 1;
+    g->file_slots = xcalloc(cap, sizeof(GcFileSlot));
+    g->file_mask = cap - 1;
+}
+
+static void gc_filemap_put(GcState *g, InputFile *f, uint32_t base) {
+    size_t i = (size_t)gc_ptr_hash(f) & g->file_mask;
+    while (g->file_slots[i].key) i = (i + 1) & g->file_mask;
+    g->file_slots[i].key = f;
+    g->file_slots[i].base = base;
+}
+
+static int gc_filemap_get(GcState *g, InputFile *f, uint32_t *base) {
+    size_t i = (size_t)gc_ptr_hash(f) & g->file_mask;
+    while (g->file_slots[i].key) {
+        if (g->file_slots[i].key == f) {
+            *base = g->file_slots[i].base;
+            return 1;
+        }
+        i = (i + 1) & g->file_mask;
+    }
+    return 0;
+}
+
+static inline int gc_is_live(GcState *g, uint32_t id) {
+    return (int)((g->live[id >> 6] >> (id & 63)) & 1);
+}
+
+static void gc_push(GcState *g, InputSection *is) {
+    if (!is || is->discarded || is->outsec < 0) return;
+    uint32_t base;
+    if (!gc_filemap_get(g, is->file, &base)) return;
+    uint32_t id = base + (uint32_t)is->index;
+    uint64_t mask = 1ULL << (id & 63);
+    if (g->live[id >> 6] & mask) return;
+    g->live[id >> 6] |= mask;
+    if (g->nwork == g->workcap) {
+        g->workcap = g->workcap ? g->workcap * 2 : 64;
+        g->work = xrealloc(g->work, g->workcap * sizeof(uint32_t));
+    }
+    g->work[g->nwork++] = id;
+}
+
+static void gc_mark_sym(InputFile *f, uint32_t idx, GcState *g) {
     if (idx == 0 || idx >= f->nsyms) return;
     Elf64_Sym *es = &f->syms[idx];
     uint8_t bind = ELF64_ST_BIND(es->st_info);
@@ -29,7 +82,7 @@ static void gc_mark_sym(InputFile *f, uint32_t idx, GcQueue *q) {
             shndx = f->sym_xshndx[idx];
         if (shndx == SHN_UNDEF || shndx == SHN_ABS) return;
         if (shndx >= (uint32_t)f->nisec) return;
-        gc_push(q, &f->isecs[shndx]);
+        gc_push(g, &f->isecs[shndx]);
         return;
     }
     Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
@@ -38,7 +91,7 @@ static void gc_mark_sym(InputFile *f, uint32_t idx, GcQueue *q) {
         gs = sym_find(name);
     }
     if (!gs) return;
-    if (gs->state == 1 && gs->isec) gc_push(q, gs->isec);
+    if (gs->state == 1 && gs->isec) gc_push(g, gs->isec);
 }
 
 typedef struct {
@@ -49,6 +102,7 @@ typedef struct {
 
 static GcRelMap *gc_relmap_find(GcRelMap *maps, size_t nmaps,
                                 InputFile **tbl, size_t tcap, InputFile *f) {
+    (void)nmaps;
     size_t h = ((uintptr_t)f >> 4) & (tcap - 1);
     while (tbl[h]) {
         if (tbl[h] == f) return &maps[h];
@@ -57,7 +111,7 @@ static GcRelMap *gc_relmap_find(GcRelMap *maps, size_t nmaps,
     return NULL;
 }
 
-static void gc_mark_isec(GcRelMap *m, InputSection *is, GcQueue *q) {
+static void gc_mark_isec(GcRelMap *m, InputSection *is, GcState *g) {
     if (strcmp(is->name, ".eh_frame") == 0) return;
     InputFile *f = is->file;
     if (!m || is->index < 0 || is->index >= f->nisec) return;
@@ -84,15 +138,15 @@ static void gc_mark_isec(GcRelMap *m, InputSection *is, GcQueue *q) {
                 if (*w & bit) continue;
                 *w |= bit;
             }
-            gc_mark_sym(f, symidx, q);
+            gc_mark_sym(f, symidx, g);
         }
     }
 }
 
-static void gc_mark_named(Link *l, const char *name, GcQueue *q) {
+static void gc_mark_named(Link *l, const char *name, GcState *g) {
     Symbol *s = sym_find(name);
     if (!s) return;
-    if (s->state == 1 && s->isec && !s->isec->discarded) gc_push(q, s->isec);
+    if (s->state == 1 && s->isec && !s->isec->discarded) gc_push(g, s->isec);
 }
 
 static int gc_section_is_root(InputSection *is) {
@@ -112,24 +166,39 @@ static void gc_report(Link *l, FILE *out, InputFile *f, InputSection *is) {
 void gc_sections(Link *l) {
     if (!l->opt.gc_sections) return;
 
-    GcQueue q = {0};
+    GcState g = {0};
 
+    size_t total = 0, nfiles = 0;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs || !f->shdrs) continue;
+        total += (size_t)f->nisec;
+        nfiles++;
+    }
+    g.all = xmalloc((total ? total : 1) * sizeof(InputSection *));
+    g.live = xcalloc((total + 63) / 64 + 1, sizeof(uint64_t));
+    gc_filemap_init(&g, nfiles);
+
+    uint32_t id = 0;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs || !f->shdrs) continue;
+        gc_filemap_put(&g, f, id);
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
+            g.all[id++] = is;
             if (is->discarded || is->outsec < 0) continue;
-            if (gc_section_is_root(is)) gc_push(&q, is);
+            if (gc_section_is_root(is)) gc_push(&g, is);
         }
     }
+    g.nsec = id;
 
     const char *entry = l->opt.entry ? l->opt.entry : "_start";
-    gc_mark_named(l, entry, &q);
+    gc_mark_named(l, entry, &g);
     for (size_t i = 0; i < l->nundefined_syms; i++)
-        gc_mark_named(l, l->undefined_syms[i], &q);
+        gc_mark_named(l, l->undefined_syms[i], &g);
     for (size_t i = 0; i < l->nrequire_defined; i++)
-        gc_mark_named(l, l->require_defined[i], &q);
+        gc_mark_named(l, l->require_defined[i], &g);
 
     if (l->opt.gc_keep_exported) {
         for (size_t si = 0; si < l->nsym_all; si++) {
@@ -137,7 +206,7 @@ void gc_sections(Link *l) {
             if (s->state != 1 || s->abs_sec == SHN_ABS) continue;
             if (s->binding != STB_GLOBAL && s->binding != STB_WEAK) continue;
             if (s->visibility != STV_DEFAULT) continue;
-            if (s->isec) gc_push(&q, s->isec);
+            if (s->isec) gc_push(&g, s->isec);
         }
     }
 
@@ -165,9 +234,10 @@ void gc_sections(Link *l) {
         maps[h].head = head;
         maps[h].next = next;
     }
-    for (size_t qi = 0; qi < q.n; qi++)
-        gc_mark_isec(gc_relmap_find(maps, l->nordered, tbl, tcap, q.items[qi]->file),
-                     q.items[qi], &q);
+    for (size_t qi = 0; qi < g.nwork; qi++) {
+        InputSection *is = g.all[g.work[qi]];
+        gc_mark_isec(gc_relmap_find(maps, l->nordered, tbl, tcap, is->file), is, &g);
+    }
     for (size_t i = 0; i < tcap; i++)
         if (tbl[i]) { free(maps[i].head); free(maps[i].next); }
     free(tbl);
@@ -189,19 +259,15 @@ void gc_sections(Link *l) {
 
     size_t removed = 0;
     uint64_t removed_bytes = 0;
-    for (size_t oi = 0; oi < l->nordered; oi++) {
-        InputFile *f = l->ordered[oi];
-        if (!f->is_obj || !f->isecs || !f->shdrs) continue;
-        for (int i = 0; i < f->nisec; i++) {
-            InputSection *is = &f->isecs[i];
-            if (is->discarded || is->outsec < 0) continue;
-            if (is->outsec >= OS_COUNT) continue;
-            if (is->gc_live) continue;
-            is->discarded = 1;
-            removed++;
-            removed_bytes += is->size;
-            gc_report(l, gc_out, f, is);
-        }
+    for (uint32_t sid = 0; sid < g.nsec; sid++) {
+        InputSection *is = g.all[sid];
+        if (is->discarded || is->outsec < 0) continue;
+        if (is->outsec >= OS_COUNT) continue;
+        if (gc_is_live(&g, sid)) continue;
+        is->discarded = 1;
+        removed++;
+        removed_bytes += is->size;
+        gc_report(l, gc_out, is->file, is);
     }
     l->gc_removed_sections = removed;
     l->gc_removed_bytes = removed_bytes;
@@ -224,5 +290,8 @@ void gc_sections(Link *l) {
         InputFile *f = l->ordered[oi];
         if (f->is_obj) { free(f->gc_seen); f->gc_seen = NULL; }
     }
-    free(q.items);
+    free(g.all);
+    free(g.live);
+    free(g.work);
+    free(g.file_slots);
 }
