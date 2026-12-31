@@ -274,6 +274,7 @@ typedef struct InputSection {
     uint32_t info;
     const uint8_t *data;
     int index;
+    int relsec;          /* matching SHT_RELA section index, -1 if none */
     int discarded;
     int gc_live;
     int address_taken;    /* ICF safe-mode address significance */
