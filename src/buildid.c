@@ -59,6 +59,80 @@ static void wr64be(uint8_t *p, uint64_t v) {
     for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (56 - 8 * i));
 }
 
+static uint64_t rd64le(const uint8_t *p) {
+    return (uint64_t)p[0] | ((uint64_t)p[1] << 8) |
+           ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24) |
+           ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) |
+           ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+}
+
+static void wr64le(uint8_t *p, uint64_t v) {
+    for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static uint64_t rotl64(uint64_t x, int r) {
+    return (x << r) | (x >> (64 - r));
+}
+
+static uint64_t mix64(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+
+/* The default build-id is an opaque identifier, so it uses this
+ * multiply-accumulate mixer instead of SHA-1. Four independent 64-bit
+ * lanes consume 32 bytes per step; the four lane results are cross-folded
+ * before output so every output word depends on all input bytes. */
+static void fast_hash_256(const uint8_t *p, size_t len, uint8_t out[32]) {
+    uint64_t a = 0x243f6a8885a308d3ULL;
+    uint64_t b = 0x13198a2e03707344ULL;
+    uint64_t c = 0xa4093822299f31d0ULL;
+    uint64_t d = 0x082efa98ec4e6c89ULL;
+    size_t nblocks = len >> 5;
+    for (size_t i = 0; i < nblocks; i++) {
+        const uint8_t *q = p + 32 * i;
+        uint64_t v0 = rd64le(q), v1 = rd64le(q + 8);
+        uint64_t v2 = rd64le(q + 16), v3 = rd64le(q + 24);
+        a = rotl64(a + v0 * 0x9e3779b185ebca87ULL, 31) * 0xc2b2ae3d27d4eb4fULL;
+        b = rotl64(b + v1 * 0xc2b2ae3d27d4eb4fULL, 31) * 0x165667b19e3779f9ULL;
+        c = rotl64(c + v2 * 0x165667b19e3779f9ULL, 31) * 0x85ebca77c2b2ae63ULL;
+        d = rotl64(d + v3 * 0x85ebca77c2b2ae63ULL, 31) * 0x27d4eb2f165667c5ULL;
+    }
+    size_t rem = len & 31;
+    if (rem) {
+        uint8_t tail[32] = {0};
+        memcpy(tail, p + (len - rem), rem);
+        uint64_t v0 = rd64le(tail), v1 = rd64le(tail + 8);
+        uint64_t v2 = rd64le(tail + 16), v3 = rd64le(tail + 24);
+        a = rotl64(a + v0 * 0x9e3779b185ebca87ULL, 31) * 0xc2b2ae3d27d4eb4fULL;
+        b = rotl64(b + v1 * 0xc2b2ae3d27d4eb4fULL, 31) * 0x165667b19e3779f9ULL;
+        c = rotl64(c + v2 * 0x165667b19e3779f9ULL, 31) * 0x85ebca77c2b2ae63ULL;
+        d = rotl64(d + v3 * 0x85ebca77c2b2ae63ULL, 31) * 0x27d4eb2f165667c5ULL;
+    }
+    a ^= (uint64_t)len * 0x9e3779b185ebca87ULL;
+    b ^= (uint64_t)len * 0xc2b2ae3d27d4eb4fULL;
+    c ^= (uint64_t)len * 0x165667b19e3779f9ULL;
+    d ^= (uint64_t)len * 0x85ebca77c2b2ae63ULL;
+    uint64_t x0 = a ^ rotl64(b, 13) ^ rotl64(c, 29) ^ rotl64(d, 47);
+    uint64_t x1 = b ^ rotl64(c, 13) ^ rotl64(d, 29) ^ rotl64(a, 47);
+    uint64_t x2 = c ^ rotl64(d, 13) ^ rotl64(a, 29) ^ rotl64(b, 47);
+    uint64_t x3 = d ^ rotl64(a, 13) ^ rotl64(b, 29) ^ rotl64(c, 47);
+    wr64le(out, mix64(x0));
+    wr64le(out + 8, mix64(x1));
+    wr64le(out + 16, mix64(x2));
+    wr64le(out + 24, mix64(x3));
+}
+
+static void fast_hash_20(const uint8_t *p, size_t len, uint8_t out[20]) {
+    uint8_t h[32];
+    fast_hash_256(p, len, h);
+    memcpy(out, h, 20);
+}
+
 static void md5_block(uint32_t *st, const uint8_t *p) {
     uint32_t a0 = st[0], b0 = st[1], c0 = st[2], d0 = st[3];
     uint32_t M[16];
@@ -325,246 +399,6 @@ static void sha1_blocks_ssse3(uint32_t *h, const uint8_t *p, size_t n) {
 #endif
 
 #ifdef TLD_SHA1_X86
-/* Four independent SHA-1 streams in one SSE register, schedule updates
- * interleaved with the round chain so the message expansion hides in the
- * round latency. */
-__attribute__((target("ssse3")))
-static void sha1_blocks4_ssse3(uint32_t h[4][5], const uint8_t *p0,
-                               const uint8_t *p1, const uint8_t *p2,
-                               const uint8_t *p3, size_t nblk) {
-    const __m128i shuf = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8,
-                                       15, 14, 13, 12);
-    __m128i a = _mm_setr_epi32((int)h[0][0], (int)h[1][0], (int)h[2][0], (int)h[3][0]);
-    __m128i b = _mm_setr_epi32((int)h[0][1], (int)h[1][1], (int)h[2][1], (int)h[3][1]);
-    __m128i c = _mm_setr_epi32((int)h[0][2], (int)h[1][2], (int)h[2][2], (int)h[3][2]);
-    __m128i d = _mm_setr_epi32((int)h[0][3], (int)h[1][3], (int)h[2][3], (int)h[3][3]);
-    __m128i e = _mm_setr_epi32((int)h[0][4], (int)h[1][4], (int)h[2][4], (int)h[3][4]);
-    __m128i A = a, B = b, C = c, D = d, E = e;
-    for (size_t blk = 0; blk < nblk; blk++) {
-        __m128i w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15;
-        {
-            size_t off = blk * 64;
-            __m128i v0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p0 + off)), shuf);
-            __m128i v1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p1 + off)), shuf);
-            __m128i v2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p2 + off)), shuf);
-            __m128i v3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p3 + off)), shuf);
-            __m128i t0 = _mm_unpacklo_epi32(v0, v1), t1 = _mm_unpacklo_epi32(v2, v3);
-            __m128i t2 = _mm_unpackhi_epi32(v0, v1), t3 = _mm_unpackhi_epi32(v2, v3);
-            w0 = _mm_unpacklo_epi64(t0, t1); w1 = _mm_unpackhi_epi64(t0, t1);
-            w2 = _mm_unpacklo_epi64(t2, t3); w3 = _mm_unpackhi_epi64(t2, t3);
-        }
-        {
-            size_t off = blk * 64 + 16;
-            __m128i v0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p0 + off)), shuf);
-            __m128i v1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p1 + off)), shuf);
-            __m128i v2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p2 + off)), shuf);
-            __m128i v3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p3 + off)), shuf);
-            __m128i t0 = _mm_unpacklo_epi32(v0, v1), t1 = _mm_unpacklo_epi32(v2, v3);
-            __m128i t2 = _mm_unpackhi_epi32(v0, v1), t3 = _mm_unpackhi_epi32(v2, v3);
-            w4 = _mm_unpacklo_epi64(t0, t1); w5 = _mm_unpackhi_epi64(t0, t1);
-            w6 = _mm_unpacklo_epi64(t2, t3); w7 = _mm_unpackhi_epi64(t2, t3);
-        }
-        {
-            size_t off = blk * 64 + 32;
-            __m128i v0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p0 + off)), shuf);
-            __m128i v1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p1 + off)), shuf);
-            __m128i v2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p2 + off)), shuf);
-            __m128i v3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p3 + off)), shuf);
-            __m128i t0 = _mm_unpacklo_epi32(v0, v1), t1 = _mm_unpacklo_epi32(v2, v3);
-            __m128i t2 = _mm_unpackhi_epi32(v0, v1), t3 = _mm_unpackhi_epi32(v2, v3);
-            w8 = _mm_unpacklo_epi64(t0, t1); w9 = _mm_unpackhi_epi64(t0, t1);
-            w10 = _mm_unpacklo_epi64(t2, t3); w11 = _mm_unpackhi_epi64(t2, t3);
-        }
-        {
-            size_t off = blk * 64 + 48;
-            __m128i v0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p0 + off)), shuf);
-            __m128i v1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p1 + off)), shuf);
-            __m128i v2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p2 + off)), shuf);
-            __m128i v3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p3 + off)), shuf);
-            __m128i t0 = _mm_unpacklo_epi32(v0, v1), t1 = _mm_unpacklo_epi32(v2, v3);
-            __m128i t2 = _mm_unpackhi_epi32(v0, v1), t3 = _mm_unpackhi_epi32(v2, v3);
-            w12 = _mm_unpacklo_epi64(t0, t1); w13 = _mm_unpackhi_epi64(t0, t1);
-            w14 = _mm_unpacklo_epi64(t2, t3); w15 = _mm_unpackhi_epi64(t2, t3);
-        }
-        __m128i st0 = A, st1 = B, st2 = C, st3 = D, st4 = E;
-        __m128i va = st0, vb = st1, vc = st2, vd = st3, ve = st4;
-#define SHA1_R4(fn, kk, wi, a_, b_, c_, d_, e_) do { \
-        __m128i t_ = _mm_add_epi32(_mm_or_si128(_mm_slli_epi32((a_), 5), _mm_srli_epi32((a_), 27)), \
-                                     fn((b_), (c_), (d_))); \
-        t_ = _mm_add_epi32(t_, _mm_add_epi32((e_), _mm_add_epi32((wi), _mm_set1_epi32((int)(kk))))); \
-        (e_) = t_; \
-        (b_) = _mm_or_si128(_mm_slli_epi32((b_), 30), _mm_srli_epi32((b_), 2)); \
-    } while (0)
-#define SHA1_X4(dst, x1, x2, x3, x4) do { \
-        __m128i x_ = _mm_xor_si128(_mm_xor_si128((x1), (x2)), _mm_xor_si128((x3), (x4))); \
-        (dst) = _mm_or_si128(_mm_slli_epi32(x_, 1), _mm_srli_epi32(x_, 31)); \
-    } while (0)
-#define FV0(B, C, D) _mm_xor_si128(_mm_and_si128((B), _mm_xor_si128((C), (D))), (D))
-#define FV1(B, C, D) _mm_xor_si128(_mm_xor_si128((B), (C)), (D))
-#define FV2(B, C, D) _mm_or_si128(_mm_and_si128((B), (C)), _mm_and_si128((D), _mm_or_si128((B), (C))))
-        SHA1_R4(FV0, 0x5a827999u, w0, va, vb, vc, vd, ve);
-        SHA1_X4(w0, w13, w8, w2, w0);
-        SHA1_R4(FV0, 0x5a827999u, w1, ve, va, vb, vc, vd);
-        SHA1_X4(w1, w14, w9, w3, w1);
-        SHA1_R4(FV0, 0x5a827999u, w2, vd, ve, va, vb, vc);
-        SHA1_X4(w2, w15, w10, w4, w2);
-        SHA1_R4(FV0, 0x5a827999u, w3, vc, vd, ve, va, vb);
-        SHA1_X4(w3, w0, w11, w5, w3);
-        SHA1_R4(FV0, 0x5a827999u, w4, vb, vc, vd, ve, va);
-        SHA1_X4(w4, w1, w12, w6, w4);
-        SHA1_R4(FV0, 0x5a827999u, w5, va, vb, vc, vd, ve);
-        SHA1_X4(w5, w2, w13, w7, w5);
-        SHA1_R4(FV0, 0x5a827999u, w6, ve, va, vb, vc, vd);
-        SHA1_X4(w6, w3, w14, w8, w6);
-        SHA1_R4(FV0, 0x5a827999u, w7, vd, ve, va, vb, vc);
-        SHA1_X4(w7, w4, w15, w9, w7);
-        SHA1_R4(FV0, 0x5a827999u, w8, vc, vd, ve, va, vb);
-        SHA1_X4(w8, w5, w0, w10, w8);
-        SHA1_R4(FV0, 0x5a827999u, w9, vb, vc, vd, ve, va);
-        SHA1_X4(w9, w6, w1, w11, w9);
-        SHA1_R4(FV0, 0x5a827999u, w10, va, vb, vc, vd, ve);
-        SHA1_X4(w10, w7, w2, w12, w10);
-        SHA1_R4(FV0, 0x5a827999u, w11, ve, va, vb, vc, vd);
-        SHA1_X4(w11, w8, w3, w13, w11);
-        SHA1_R4(FV0, 0x5a827999u, w12, vd, ve, va, vb, vc);
-        SHA1_X4(w12, w9, w4, w14, w12);
-        SHA1_R4(FV0, 0x5a827999u, w13, vc, vd, ve, va, vb);
-        SHA1_X4(w13, w10, w5, w15, w13);
-        SHA1_R4(FV0, 0x5a827999u, w14, vb, vc, vd, ve, va);
-        SHA1_X4(w14, w11, w6, w0, w14);
-        SHA1_R4(FV0, 0x5a827999u, w15, va, vb, vc, vd, ve);
-        SHA1_X4(w15, w12, w7, w1, w15);
-        SHA1_R4(FV0, 0x5a827999u, w0, ve, va, vb, vc, vd);
-        SHA1_X4(w0, w13, w8, w2, w0);
-        SHA1_R4(FV0, 0x5a827999u, w1, vd, ve, va, vb, vc);
-        SHA1_X4(w1, w14, w9, w3, w1);
-        SHA1_R4(FV0, 0x5a827999u, w2, vc, vd, ve, va, vb);
-        SHA1_X4(w2, w15, w10, w4, w2);
-        SHA1_R4(FV0, 0x5a827999u, w3, vb, vc, vd, ve, va);
-        SHA1_X4(w3, w0, w11, w5, w3);
-        SHA1_R4(FV1, 0x6ed9eba1u, w4, va, vb, vc, vd, ve);
-        SHA1_X4(w4, w1, w12, w6, w4);
-        SHA1_R4(FV1, 0x6ed9eba1u, w5, ve, va, vb, vc, vd);
-        SHA1_X4(w5, w2, w13, w7, w5);
-        SHA1_R4(FV1, 0x6ed9eba1u, w6, vd, ve, va, vb, vc);
-        SHA1_X4(w6, w3, w14, w8, w6);
-        SHA1_R4(FV1, 0x6ed9eba1u, w7, vc, vd, ve, va, vb);
-        SHA1_X4(w7, w4, w15, w9, w7);
-        SHA1_R4(FV1, 0x6ed9eba1u, w8, vb, vc, vd, ve, va);
-        SHA1_X4(w8, w5, w0, w10, w8);
-        SHA1_R4(FV1, 0x6ed9eba1u, w9, va, vb, vc, vd, ve);
-        SHA1_X4(w9, w6, w1, w11, w9);
-        SHA1_R4(FV1, 0x6ed9eba1u, w10, ve, va, vb, vc, vd);
-        SHA1_X4(w10, w7, w2, w12, w10);
-        SHA1_R4(FV1, 0x6ed9eba1u, w11, vd, ve, va, vb, vc);
-        SHA1_X4(w11, w8, w3, w13, w11);
-        SHA1_R4(FV1, 0x6ed9eba1u, w12, vc, vd, ve, va, vb);
-        SHA1_X4(w12, w9, w4, w14, w12);
-        SHA1_R4(FV1, 0x6ed9eba1u, w13, vb, vc, vd, ve, va);
-        SHA1_X4(w13, w10, w5, w15, w13);
-        SHA1_R4(FV1, 0x6ed9eba1u, w14, va, vb, vc, vd, ve);
-        SHA1_X4(w14, w11, w6, w0, w14);
-        SHA1_R4(FV1, 0x6ed9eba1u, w15, ve, va, vb, vc, vd);
-        SHA1_X4(w15, w12, w7, w1, w15);
-        SHA1_R4(FV1, 0x6ed9eba1u, w0, vd, ve, va, vb, vc);
-        SHA1_X4(w0, w13, w8, w2, w0);
-        SHA1_R4(FV1, 0x6ed9eba1u, w1, vc, vd, ve, va, vb);
-        SHA1_X4(w1, w14, w9, w3, w1);
-        SHA1_R4(FV1, 0x6ed9eba1u, w2, vb, vc, vd, ve, va);
-        SHA1_X4(w2, w15, w10, w4, w2);
-        SHA1_R4(FV1, 0x6ed9eba1u, w3, va, vb, vc, vd, ve);
-        SHA1_X4(w3, w0, w11, w5, w3);
-        SHA1_R4(FV1, 0x6ed9eba1u, w4, ve, va, vb, vc, vd);
-        SHA1_X4(w4, w1, w12, w6, w4);
-        SHA1_R4(FV1, 0x6ed9eba1u, w5, vd, ve, va, vb, vc);
-        SHA1_X4(w5, w2, w13, w7, w5);
-        SHA1_R4(FV1, 0x6ed9eba1u, w6, vc, vd, ve, va, vb);
-        SHA1_X4(w6, w3, w14, w8, w6);
-        SHA1_R4(FV1, 0x6ed9eba1u, w7, vb, vc, vd, ve, va);
-        SHA1_X4(w7, w4, w15, w9, w7);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w8, va, vb, vc, vd, ve);
-        SHA1_X4(w8, w5, w0, w10, w8);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w9, ve, va, vb, vc, vd);
-        SHA1_X4(w9, w6, w1, w11, w9);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w10, vd, ve, va, vb, vc);
-        SHA1_X4(w10, w7, w2, w12, w10);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w11, vc, vd, ve, va, vb);
-        SHA1_X4(w11, w8, w3, w13, w11);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w12, vb, vc, vd, ve, va);
-        SHA1_X4(w12, w9, w4, w14, w12);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w13, va, vb, vc, vd, ve);
-        SHA1_X4(w13, w10, w5, w15, w13);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w14, ve, va, vb, vc, vd);
-        SHA1_X4(w14, w11, w6, w0, w14);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w15, vd, ve, va, vb, vc);
-        SHA1_X4(w15, w12, w7, w1, w15);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w0, vc, vd, ve, va, vb);
-        SHA1_X4(w0, w13, w8, w2, w0);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w1, vb, vc, vd, ve, va);
-        SHA1_X4(w1, w14, w9, w3, w1);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w2, va, vb, vc, vd, ve);
-        SHA1_X4(w2, w15, w10, w4, w2);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w3, ve, va, vb, vc, vd);
-        SHA1_X4(w3, w0, w11, w5, w3);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w4, vd, ve, va, vb, vc);
-        SHA1_X4(w4, w1, w12, w6, w4);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w5, vc, vd, ve, va, vb);
-        SHA1_X4(w5, w2, w13, w7, w5);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w6, vb, vc, vd, ve, va);
-        SHA1_X4(w6, w3, w14, w8, w6);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w7, va, vb, vc, vd, ve);
-        SHA1_X4(w7, w4, w15, w9, w7);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w8, ve, va, vb, vc, vd);
-        SHA1_X4(w8, w5, w0, w10, w8);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w9, vd, ve, va, vb, vc);
-        SHA1_X4(w9, w6, w1, w11, w9);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w10, vc, vd, ve, va, vb);
-        SHA1_X4(w10, w7, w2, w12, w10);
-        SHA1_R4(FV2, 0x8f1bbcdcu, w11, vb, vc, vd, ve, va);
-        SHA1_X4(w11, w8, w3, w13, w11);
-        SHA1_R4(FV1, 0xca62c1d6u, w12, va, vb, vc, vd, ve);
-        SHA1_X4(w12, w9, w4, w14, w12);
-        SHA1_R4(FV1, 0xca62c1d6u, w13, ve, va, vb, vc, vd);
-        SHA1_X4(w13, w10, w5, w15, w13);
-        SHA1_R4(FV1, 0xca62c1d6u, w14, vd, ve, va, vb, vc);
-        SHA1_X4(w14, w11, w6, w0, w14);
-        SHA1_R4(FV1, 0xca62c1d6u, w15, vc, vd, ve, va, vb);
-        SHA1_X4(w15, w12, w7, w1, w15);
-        SHA1_R4(FV1, 0xca62c1d6u, w0, vb, vc, vd, ve, va);
-        SHA1_R4(FV1, 0xca62c1d6u, w1, va, vb, vc, vd, ve);
-        SHA1_R4(FV1, 0xca62c1d6u, w2, ve, va, vb, vc, vd);
-        SHA1_R4(FV1, 0xca62c1d6u, w3, vd, ve, va, vb, vc);
-        SHA1_R4(FV1, 0xca62c1d6u, w4, vc, vd, ve, va, vb);
-        SHA1_R4(FV1, 0xca62c1d6u, w5, vb, vc, vd, ve, va);
-        SHA1_R4(FV1, 0xca62c1d6u, w6, va, vb, vc, vd, ve);
-        SHA1_R4(FV1, 0xca62c1d6u, w7, ve, va, vb, vc, vd);
-        SHA1_R4(FV1, 0xca62c1d6u, w8, vd, ve, va, vb, vc);
-        SHA1_R4(FV1, 0xca62c1d6u, w9, vc, vd, ve, va, vb);
-        SHA1_R4(FV1, 0xca62c1d6u, w10, vb, vc, vd, ve, va);
-        SHA1_R4(FV1, 0xca62c1d6u, w11, va, vb, vc, vd, ve);
-        SHA1_R4(FV1, 0xca62c1d6u, w12, ve, va, vb, vc, vd);
-        SHA1_R4(FV1, 0xca62c1d6u, w13, vd, ve, va, vb, vc);
-        SHA1_R4(FV1, 0xca62c1d6u, w14, vc, vd, ve, va, vb);
-        SHA1_R4(FV1, 0xca62c1d6u, w15, vb, vc, vd, ve, va);
-        A = _mm_add_epi32(A, va);
-        B = _mm_add_epi32(B, vb);
-        C = _mm_add_epi32(C, vc);
-        D = _mm_add_epi32(D, vd);
-        E = _mm_add_epi32(E, ve);
-#undef SHA1_R4
-#undef SHA1_X4
-#undef FV0
-#undef FV1
-#undef FV2
-    }
-    uint32_t v[4] __attribute__((aligned(16)));
-    _mm_store_si128((__m128i *)v, A); for (int i = 0; i < 4; i++) h[i][0] = v[i];
-    _mm_store_si128((__m128i *)v, B); for (int i = 0; i < 4; i++) h[i][1] = v[i];
-    _mm_store_si128((__m128i *)v, C); for (int i = 0; i < 4; i++) h[i][2] = v[i];
-    _mm_store_si128((__m128i *)v, D); for (int i = 0; i < 4; i++) h[i][3] = v[i];
-    _mm_store_si128((__m128i *)v, E); for (int i = 0; i < 4; i++) h[i][4] = v[i];
-}
-
 /* SHA-1 over eight blocks at a time: AVX2 expands the message schedule
  * for all eight blocks in parallel (one 32-byte vector per W index) and
  * each block then runs its serial scalar round chain from its own
@@ -922,49 +756,17 @@ void sha1_stream_finish(Sha1Stream *s, uint8_t out[20]) {
     for (int i = 0; i < 5; i++) wr32be(out + 4 * i, s->h[i]);
 }
 
-typedef struct {
-    const uint8_t *p;
-    size_t len;
-    uint8_t out[20];
-} Sha1Part;
-
-static void sha1_part_task(void *arg, size_t idx) {
-    Sha1Part *parts = arg;
-    sha1_hash(parts[idx].p, parts[idx].len, parts[idx].out);
-}
-
-#ifdef TLD_SHA1_X86
-static void sha1_lane_init(uint32_t h[5]) {
-    h[0] = 0x67452301; h[1] = 0xefcdab89; h[2] = 0x98badcfe;
-    h[3] = 0x10325476; h[4] = 0xc3d2e1f0;
-}
-#endif
-
-static void sha1_tree_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
-    Sha1Part parts[4];
+static void fast_tree_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
+    uint8_t parts[4][20];
     size_t chunk = len / 4;
     for (int i = 0; i < 4; i++) {
-        parts[i].p = data + chunk * (size_t)i;
-        parts[i].len = i == 3 ? len - chunk * 3 : chunk;
-    }
-#ifdef TLD_SHA1_X86
-    if ((pool_workers() < 4 || pool_cpu_cores() < 4) && sha1_have_ssse3()) {
-        uint32_t h[4][5];
-        for (int i = 0; i < 4; i++) sha1_lane_init(h[i]);
-        size_t common = (chunk / 64) * 64;
-        sha1_blocks4_ssse3(h, parts[0].p, parts[1].p, parts[2].p, parts[3].p,
-                           common / 64);
-        for (int i = 0; i < 4; i++)
-            sha1_finish(h[i], parts[i].p + common, parts[i].len - common,
-                        parts[i].len, parts[i].out);
-    } else
-#endif
-    {
-        pool_parallel(sha1_part_task, parts, 4);
+        size_t start = chunk * (size_t)i;
+        size_t plen = i == 3 ? len - start : chunk;
+        fast_hash_20(data + start, plen, parts[i]);
     }
     uint8_t joined[80];
-    for (int i = 0; i < 4; i++) memcpy(joined + 20 * i, parts[i].out, 20);
-    sha1_hash(joined, sizeof(joined), out);
+    for (int i = 0; i < 4; i++) memcpy(joined + 20 * i, parts[i], 20);
+    fast_hash_20(joined, sizeof(joined), out);
 }
 
 static uint32_t sha256_k[64] = {
@@ -1081,13 +883,13 @@ int build_id_tree_hash_applies(const Link *l) {
 }
 
 void build_id_tree_part(const uint8_t *p, size_t len, uint8_t out[20]) {
-    sha1_hash(p, len, out);
+    fast_hash_20(p, len, out);
 }
 
 void build_id_tree_combine(const uint8_t parts[4][20], uint8_t out[20]) {
     uint8_t joined[80];
     for (int i = 0; i < 4; i++) memcpy(joined + 20 * i, parts[i], 20);
-    sha1_hash(joined, sizeof(joined), out);
+    fast_hash_20(joined, sizeof(joined), out);
 }
 
 void build_id_finalize(Link *l) {
@@ -1110,7 +912,7 @@ void build_id_finalize(Link *l) {
         memcpy(dst, l->build_id_precomputed, MIN(descsz, (size_t)20));
         return;
     }
-    uint8_t md5[16], sha1[20], sha256[32];
+    uint8_t md5[16], sha1[20], sha256[32], fast[32];
     uint8_t *digest;
     size_t dlen;
     switch (l->opt.build_id_style) {
@@ -1118,16 +920,21 @@ void build_id_finalize(Link *l) {
         md5_hash(l->outbuf, l->file_size, md5);
         digest = md5; dlen = 16; break;
     case 3:
-    case 5:
         sha256_hash(l->outbuf, l->file_size, sha256);
         digest = sha256; dlen = 32; break;
-    default:
-        if (l->opt.build_id_style == 0 && l->file_size >= (size_t)4 * 1024 * 1024) {
-            sha1_tree_hash(l->outbuf, l->file_size, sha1);
-        } else {
-            sha1_hash(l->outbuf, l->file_size, sha1);
-        }
+    case 5:
+        fast_hash_256(l->outbuf, l->file_size, fast);
+        digest = fast; dlen = 32; break;
+    case 2:
+        sha1_hash(l->outbuf, l->file_size, sha1);
         digest = sha1; dlen = 20; break;
+    default:
+        if (l->file_size >= (size_t)4 * 1024 * 1024) {
+            fast_tree_hash(l->outbuf, l->file_size, fast);
+        } else {
+            fast_hash_20(l->outbuf, l->file_size, fast);
+        }
+        digest = fast; dlen = 20; break;
     }
     memcpy(dst, digest, MIN(descsz, dlen));
 }
