@@ -23,15 +23,13 @@ static int read_file(const char *path, uint8_t **data, size_t *size) {
 typedef struct {
     uint32_t hash;
     int16_t outsec; /* -2 = no name match, -1 = explicitly excluded */
-    uint8_t debug;
     uint8_t used;
     char name[SECNAME_CACHE_MAX];
 } SecNameEntry;
 
 static _Thread_local SecNameEntry secname_cache[SECNAME_CACHE_SIZE];
 
-static int outsec_for_name_raw(const char *name, int *debug) {
-    *debug = strncmp(name, ".debug", 6) == 0 || strncmp(name, ".zdebug", 7) == 0;
+static int outsec_for_name_raw(const char *name) {
     if (name[0] == '.') {
         switch (name[1]) {
         case 't':
@@ -105,35 +103,60 @@ static uint32_t secname_hash(const char *s) {
     return h;
 }
 
-/* Section names repeat across every object in a link, so classify each
-   distinct name once and reuse the result from the shstrtab view. */
-static int classify_secname(const char *name, int *debug) {
-    size_t len = strnlen(name, SECNAME_CACHE_MAX);
-    if (len >= SECNAME_CACHE_MAX) {
-        return outsec_for_name_raw(name, debug);
+/* The common output-section prefixes (`.text*`, `.rodata*`, `.data*`,
+   `.bss*`, `.eh_frame*`) classify directly on the name from the shstrtab
+   view. Names that miss those always-frequent cases repeat across the
+   objects in a link, so memoize their classification per thread. */
+static int classify_secname(const char *name) {
+    if (name[0] == '.') {
+        switch (name[1]) {
+        case 't':
+            if (strncmp(name, ".text", 5) == 0 && (name[5] == 0 || name[5] == '.'))
+                return OS_TEXT;
+            break;
+        case 'r':
+            if (strncmp(name, ".rodata", 7) == 0 && (name[7] == 0 || name[7] == '.'))
+                return OS_RODATA;
+            break;
+        case 'd':
+            if (strncmp(name, ".data.rel.ro", 12) == 0) return OS_DATA_REL_RO;
+            if (strncmp(name, ".data", 5) == 0 && (name[5] == 0 || name[5] == '.'))
+                return OS_DATA;
+            break;
+        case 'b':
+            if (strncmp(name, ".bss", 4) == 0 && (name[4] == 0 || name[4] == '.'))
+                return OS_BSS;
+            break;
+        case 'e':
+            if (strncmp(name, ".eh_frame", 9) == 0) {
+                if (strcmp(name, ".eh_frame_hdr") == 0) return -1;
+                if (strcmp(name, ".eh_frame") == 0) return OS_EH_FRAME;
+                return -1;
+            }
+            break;
+        default:
+            break;
+        }
     }
-    uint32_t h = secname_hash(name);
+    size_t len = strnlen(name, SECNAME_CACHE_MAX);
+    if (len >= SECNAME_CACHE_MAX) return outsec_for_name_raw(name);
+    uint32_t hash = secname_hash(name);
     unsigned mask = SECNAME_CACHE_SIZE - 1;
-    unsigned idx = h & mask;
+    unsigned idx = hash & mask;
     for (unsigned probe = 0; probe < 8; probe++, idx = (idx + 1) & mask) {
         SecNameEntry *e = &secname_cache[idx];
         if (!e->used) {
-            int d;
-            int r = outsec_for_name_raw(name, &d);
-            e->hash = h;
+            int r = outsec_for_name_raw(name);
+            e->hash = hash;
             e->outsec = (int16_t)r;
-            e->debug = (uint8_t)d;
             memcpy(e->name, name, len + 1);
             e->used = 1;
-            *debug = d;
             return r;
         }
-        if (e->hash == h && memcmp(e->name, name, len + 1) == 0) {
-            *debug = e->debug;
+        if (e->hash == hash && memcmp(e->name, name, len + 1) == 0)
             return e->outsec;
-        }
     }
-    return outsec_for_name_raw(name, debug);
+    return outsec_for_name_raw(name);
 }
 
 int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
@@ -149,8 +172,7 @@ int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
     if (type == SHT_FINI_ARRAY) return OS_FINI_ARRAY;
     if (type == SHT_PREINIT_ARRAY) return OS_PREINIT_ARRAY;
 
-    int debug;
-    int r = classify_secname(name, &debug);
+    int r = classify_secname(name);
     if (r != -2) return r;
 
     if (flags & SHF_EXECINSTR) return OS_TEXT;
@@ -159,9 +181,7 @@ int outsec_for_input(const char *name, uint64_t flags, uint32_t type) {
 }
 
 static int input_is_debug_section(const char *name) {
-    int debug;
-    classify_secname(name, &debug);
-    return debug;
+    return strncmp(name, ".debug", 6) == 0 || strncmp(name, ".zdebug", 7) == 0;
 }
 
 static void be_swap(uint8_t *p, size_t n) {
