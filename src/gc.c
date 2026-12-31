@@ -66,6 +66,8 @@ static void gc_mark_isec(GcRelMap *m, InputSection *is, GcQueue *q) {
         if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
         const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
         size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+        if (!f->gc_seen && f->nsyms)
+            f->gc_seen = xcalloc((f->nsyms + 63) / 64, sizeof(uint64_t));
         for (size_t ri = 0; ri < n; ri++) {
             if (ri + 16 < n) {
                 uint32_t ps = ELF64_R_SYM(rels[ri + 16].r_info);
@@ -75,7 +77,14 @@ static void gc_mark_isec(GcRelMap *m, InputSection *is, GcQueue *q) {
                 }
             }
             uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
-            if (symidx) gc_mark_sym(f, symidx, q);
+            if (!symidx || symidx >= f->nsyms) continue;
+            if (f->gc_seen) {
+                uint64_t bit = 1ull << (symidx & 63);
+                uint64_t *w = &f->gc_seen[symidx >> 6];
+                if (*w & bit) continue;
+                *w |= bit;
+            }
+            gc_mark_sym(f, symidx, q);
         }
     }
 }
@@ -211,5 +220,9 @@ void gc_sections(Link *l) {
     }
     l->ndynsyms = j;
 
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (f->is_obj) { free(f->gc_seen); f->gc_seen = NULL; }
+    }
     free(q.items);
 }
