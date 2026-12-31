@@ -489,7 +489,7 @@ static uint64_t be64_at(const uint8_t *p) {
     return v;
 }
 
-Archive *archive_load_data(const char *path, uint8_t *data, size_t size) {
+Archive *archive_load_data(const char *path, uint8_t *data, size_t size, int whole) {
     if (!archive_magic(data, size))
         die("%s: not an archive", path);
     int thin = memcmp(data, "!<thin>\n", 8) == 0;
@@ -498,6 +498,7 @@ Archive *archive_load_data(const char *path, uint8_t *data, size_t size) {
     ar->data = data;
     ar->size = size;
     ar->thin = thin;
+    ar->whole = whole;
     size_t off = 8;
     const char *longnames = NULL;
     size_t longnames_size = 0;
@@ -516,29 +517,31 @@ Archive *archive_load_data(const char *path, uint8_t *data, size_t size) {
         off += 60;
         if (strcmp(raw, "/") == 0 || strcmp(raw, "/SYM64/") == 0) {
             if (off + msz > size) die("%s: truncated archive member", path);
-            int sym64 = strcmp(raw, "/SYM64/") == 0;
-            const uint8_t *st = data + off;
-            size_t ent = sym64 ? 8 : 4;
-            if (msz >= ent) {
-                uint64_t count = sym64 ? be64_at(st) : be32_at(st);
-                size_t hdr_sz = ent;
-                if (count > (msz - hdr_sz) / ent) count = (msz - hdr_sz) / ent;
-                size_t names_off = hdr_sz + (size_t)count * ent;
-                const char *names = (const char *)(st + names_off);
-                size_t names_left = msz - names_off;
-                ar->nsyms = (size_t)count;
-                ar->sym_offs = xmalloc((size_t)count * sizeof(uint64_t));
-                ar->sym_names = xmalloc((size_t)count * sizeof(char *));
-                size_t name_p = 0;
-                for (size_t j = 0; j < (size_t)count; j++) {
-                    const uint8_t *ep = st + hdr_sz + j * ent;
-                    ar->sym_offs[j] = sym64 ? be64_at(ep) : be32_at(ep);
-                    if (name_p < names_left) {
-                        ar->sym_names[j] = names + name_p;
-                        size_t nl = strlen(names + name_p);
-                        name_p += nl + 1;
-                    } else {
-                        ar->sym_names[j] = "";
+            if (!whole) {
+                int sym64 = strcmp(raw, "/SYM64/") == 0;
+                const uint8_t *st = data + off;
+                size_t ent = sym64 ? 8 : 4;
+                if (msz >= ent) {
+                    uint64_t count = sym64 ? be64_at(st) : be32_at(st);
+                    size_t hdr_sz = ent;
+                    if (count > (msz - hdr_sz) / ent) count = (msz - hdr_sz) / ent;
+                    size_t names_off = hdr_sz + (size_t)count * ent;
+                    const char *names = (const char *)(st + names_off);
+                    size_t names_left = msz - names_off;
+                    ar->nsyms = (size_t)count;
+                    ar->sym_offs = xmalloc((size_t)count * sizeof(uint64_t));
+                    ar->sym_names = xmalloc((size_t)count * sizeof(char *));
+                    size_t name_p = 0;
+                    for (size_t j = 0; j < (size_t)count; j++) {
+                        const uint8_t *ep = st + hdr_sz + j * ent;
+                        ar->sym_offs[j] = sym64 ? be64_at(ep) : be32_at(ep);
+                        if (name_p < names_left) {
+                            ar->sym_names[j] = names + name_p;
+                            size_t nl = strlen(names + name_p);
+                            name_p += nl + 1;
+                        } else {
+                            ar->sym_names[j] = "";
+                        }
                     }
                 }
             }
@@ -587,7 +590,7 @@ Archive *archive_load(const char *path) {
     size_t size;
     if (read_file(path, &data, &size) < 0)
         die("cannot open %s: %s", path, strerror(errno));
-    return archive_load_data(path, data, size);
+    return archive_load_data(path, data, size, 0);
 }
 
 static const char **comdat_names;
