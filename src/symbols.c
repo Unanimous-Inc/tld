@@ -369,7 +369,7 @@ void sym_register_object(InputFile *f) {
     while (need * 10 >= want_cap * 7) want_cap <<= 1;
     if (!table_ready) sym_table_alloc(want_cap);
     else if (want_cap > sym_cap) sym_rehash_to(want_cap);
-    typedef struct { uint32_t idx, len, hash; } PreSym;
+    typedef struct { uint32_t idx, len, hash; const char *name; } PreSym;
     PreSym pre[128];
     size_t i = 1, n = f->nsyms;
     while (i < n) {
@@ -392,20 +392,12 @@ void sym_register_object(InputFile *f) {
             pre[np].idx = (uint32_t)j;
             pre[np].len = (uint32_t)nlen;
             pre[np].hash = h;
+            pre[np].name = name;
             np++;
             __builtin_prefetch(&sym_slots[h & (sym_cap - 1)], 1, 2);
         }
-        for (size_t k = 0; k < np; k++) {
-            const char *name = f->strtab + f->syms[pre[k].idx].st_name;
-            const char *es_name = name;
-            if (L->nwrap_syms) {
-                const char *mapped = sym_wrap_name(es_name, input_sym_shndx(f, &f->syms[pre[k].idx]) == SHN_UNDEF);
-                if (mapped != es_name) name = mapped;
-            }
-            size_t nlen = strlen(name);
-            uint32_t h = hash_bytes(name, nlen);
-            sym_register_one(f, pre[k].idx, name, nlen, h);
-        }
+        for (size_t k = 0; k < np; k++)
+            sym_register_one(f, pre[k].idx, pre[k].name, pre[k].len, pre[k].hash);
         i = end;
     }
     tls_flush_new_syms();

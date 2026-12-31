@@ -294,6 +294,10 @@ typedef struct {
     int is_lto;
 } MapItem;
 
+static dev_t map_output_dev;
+static ino_t map_output_ino;
+static int map_output_stat_ok;
+
 static void map_item_task(void *arg, size_t idx) {
     MapItem *it = &((MapItem *)arg)[idx];
     if (!it->path) { it->ok = 1; return; }
@@ -302,6 +306,25 @@ static void map_item_task(void *arg, size_t idx) {
     struct stat st;
     if (fstat(fd, &st) < 0) { it->err = errno; close(fd); it->ok = 0; return; }
     size_t sz = (size_t)st.st_size;
+    int same_as_output = map_output_stat_ok && st.st_dev == map_output_dev &&
+                         st.st_ino == map_output_ino;
+    if (sz && !same_as_output) {
+        void *m = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (m != MAP_FAILED) {
+            const uint8_t *b = m;
+            int be_elf = sz >= EI_NIDENT && memcmp(b, ELFMAG, SELFMAG) == 0 &&
+                         b[EI_DATA] == ELFDATA2MSB;
+            if (!be_elf) {
+                close(fd);
+                it->data = m;
+                it->size = sz;
+                it->is_lto = lto_is_lto_data(m, sz);
+                it->ok = 1;
+                return;
+            }
+            munmap(m, sz);
+        }
+    }
     uint8_t *buf = thread_alloc(sz ? sz : 1);
     size_t done = 0;
     while (done < sz) {
@@ -1984,6 +2007,15 @@ int main(int argc, char **argv) {
             mapitems[i].path = resolve_lib(l, specs[i].s, specs[i].bstatic);
         } else {
             mapitems[i].path = NULL;
+        }
+    }
+    map_output_stat_ok = 0;
+    if (l->opt.output) {
+        struct stat ost;
+        if (stat(l->opt.output, &ost) == 0) {
+            map_output_dev = ost.st_dev;
+            map_output_ino = ost.st_ino;
+            map_output_stat_ok = 1;
         }
     }
     pool_parallel(map_item_task, mapitems, nspecs);

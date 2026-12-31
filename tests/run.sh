@@ -537,6 +537,9 @@ check build_id_md5 0 "$(readelf -n "$OUT/bi_md5" | grep -q 'GNU.*0x00000010.*NT_
 check build_id_sha1 0 "$(readelf -n "$OUT/bi_sha1" | grep -q 'GNU.*0x00000014.*NT_GNU_BUILD_ID'; echo $?)"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_sha256" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=sha256
 check build_id_sha256 0 "$(readelf -n "$OUT/bi_sha256" | grep -q 'GNU.*0x00000020.*NT_GNU_BUILD_ID'; echo $?)"
+check build_id_md5_digest 0 "$(python3 tests/check_build_id.py md5 "$OUT/bi_md5"; echo $?)"
+check build_id_sha1_digest 0 "$(python3 tests/check_build_id.py sha1 "$OUT/bi_sha1"; echo $?)"
+check build_id_sha256_digest 0 "$(python3 tests/check_build_id.py sha256 "$OUT/bi_sha256"; echo $?)"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_fast" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=fast
 check build_id_fast 0 "$(readelf -n "$OUT/bi_fast" | grep -q 'GNU.*0x00000020.*NT_GNU_BUILD_ID'; echo $?)"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_hex" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=0xdeadbeefdeadbeef

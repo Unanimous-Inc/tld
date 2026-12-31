@@ -55,66 +55,220 @@ static void wr64be(uint8_t *p, uint64_t v) {
     for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (56 - 8 * i));
 }
 
-static void md5_hash(const uint8_t *data, size_t len, uint8_t out[16]) {
-    uint32_t a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
-    size_t total = ((len + 8) / 64 + 1) * 64;
-    uint8_t *buf = xcalloc(total, 1);
-    memcpy(buf, data, len);
-    buf[len] = 0x80;
-    uint64_t bits = (uint64_t)len * 8;
-    for (int i = 0; i < 8; i++) buf[total - 8 + i] = (uint8_t)(bits >> (8 * i));
-    for (size_t off = 0; off < total; off += 64) {
-        uint32_t M[16];
-        for (int i = 0; i < 16; i++) M[i] = rd32le(buf + off + 4 * i);
-        uint32_t A = a0, B = b0, C = c0, D = d0;
-        for (int i = 0; i < 64; i++) {
-            uint32_t f;
-            int g;
-            if (i < 16) { f = (B & C) | (~B & D); g = i; }
-            else if (i < 32) { f = (D & B) | (~D & C); g = (5 * i + 1) & 15; }
-            else if (i < 48) { f = B ^ C ^ D; g = (3 * i + 5) & 15; }
-            else { f = C ^ (B | ~D); g = (7 * i) & 15; }
-            uint32_t tmp = D;
-            D = C;
-            C = B;
-            uint32_t sum = A + f + md5_k[i] + M[g];
-            B = B + ((sum << md5_s[i]) | (sum >> (32 - md5_s[i])));
-            A = tmp;
-        }
-        a0 += A; b0 += B; c0 += C; d0 += D;
+static void md5_block(uint32_t *st, const uint8_t *p) {
+    uint32_t a0 = st[0], b0 = st[1], c0 = st[2], d0 = st[3];
+    uint32_t M[16];
+    for (int i = 0; i < 16; i++) M[i] = rd32le(p + 4 * i);
+    uint32_t A = a0, B = b0, C = c0, D = d0;
+    for (int i = 0; i < 64; i++) {
+        uint32_t f;
+        int g;
+        if (i < 16) { f = (B & C) | (~B & D); g = i; }
+        else if (i < 32) { f = (D & B) | (~D & C); g = (5 * i + 1) & 15; }
+        else if (i < 48) { f = B ^ C ^ D; g = (3 * i + 5) & 15; }
+        else { f = C ^ (B | ~D); g = (7 * i) & 15; }
+        uint32_t tmp = D;
+        D = C;
+        C = B;
+        uint32_t sum = A + f + md5_k[i] + M[g];
+        B = B + ((sum << md5_s[i]) | (sum >> (32 - md5_s[i])));
+        A = tmp;
     }
-    free(buf);
-    wr32le(out, a0); wr32le(out + 4, b0);
-    wr32le(out + 8, c0); wr32le(out + 12, d0);
+    st[0] += A; st[1] += B; st[2] += C; st[3] += D;
+}
+
+static void md5_hash(const uint8_t *data, size_t len, uint8_t out[16]) {
+    uint32_t st[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
+    size_t off = 0;
+    for (; off + 64 <= len; off += 64) md5_block(st, data + off);
+    uint8_t tail[128];
+    memset(tail, 0, sizeof(tail));
+    size_t rem = len - off;
+    memcpy(tail, data + off, rem);
+    tail[rem] = 0x80;
+    size_t total = rem + 1 + 8 <= 64 ? 64 : 128;
+    uint64_t bits = (uint64_t)len * 8;
+    for (int i = 0; i < 8; i++) tail[total - 8 + i] = (uint8_t)(bits >> (8 * i));
+    md5_block(st, tail);
+    if (total == 128) md5_block(st, tail + 64);
+    wr32le(out, st[0]); wr32le(out + 4, st[1]);
+    wr32le(out + 8, st[2]); wr32le(out + 12, st[3]);
+}
+
+#define SHA1_ROTL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
+#define SHA1_F0(b, c, d) (((b) & ((c) ^ (d))) ^ (d))
+#define SHA1_F1(b, c, d) ((b) ^ (c) ^ (d))
+#define SHA1_F2(b, c, d) (((b) & (c)) | ((d) & ((b) | (c))))
+#define SHA1_STEP(f, a, b, c, d, e, k, wv) do { \
+    (e) += SHA1_F##f((b), (c), (d)) + SHA1_ROTL((a), 5) + (wv) + (k); \
+    (b) = SHA1_ROTL((b), 30); \
+} while (0)
+#define SHA1_WUPD(i) (W[(i) & 15] = SHA1_ROTL(W[((i) - 3) & 15] ^ \
+    W[((i) - 8) & 15] ^ W[((i) - 14) & 15] ^ W[((i) - 16) & 15], 1))
+static void sha1_block(uint32_t *h, const uint8_t *p) {
+    uint32_t W[16];
+    for (int i = 0; i < 16; i++) W[i] = rd32be(p + 4 * i);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        SHA1_STEP(0, a, b, c, d, e, 0x5a827999u, W[0]);
+        SHA1_STEP(0, e, a, b, c, d, 0x5a827999u, W[1]);
+        SHA1_STEP(0, d, e, a, b, c, 0x5a827999u, W[2]);
+        SHA1_STEP(0, c, d, e, a, b, 0x5a827999u, W[3]);
+        SHA1_STEP(0, b, c, d, e, a, 0x5a827999u, W[4]);
+        SHA1_STEP(0, a, b, c, d, e, 0x5a827999u, W[5]);
+        SHA1_STEP(0, e, a, b, c, d, 0x5a827999u, W[6]);
+        SHA1_STEP(0, d, e, a, b, c, 0x5a827999u, W[7]);
+        SHA1_STEP(0, c, d, e, a, b, 0x5a827999u, W[8]);
+        SHA1_STEP(0, b, c, d, e, a, 0x5a827999u, W[9]);
+        SHA1_STEP(0, a, b, c, d, e, 0x5a827999u, W[10]);
+        SHA1_STEP(0, e, a, b, c, d, 0x5a827999u, W[11]);
+        SHA1_STEP(0, d, e, a, b, c, 0x5a827999u, W[12]);
+        SHA1_STEP(0, c, d, e, a, b, 0x5a827999u, W[13]);
+        SHA1_STEP(0, b, c, d, e, a, 0x5a827999u, W[14]);
+        SHA1_STEP(0, a, b, c, d, e, 0x5a827999u, W[15]);
+        SHA1_WUPD(16);
+        SHA1_STEP(0, e, a, b, c, d, 0x5a827999u, W[0]);
+        SHA1_WUPD(17);
+        SHA1_STEP(0, d, e, a, b, c, 0x5a827999u, W[1]);
+        SHA1_WUPD(18);
+        SHA1_STEP(0, c, d, e, a, b, 0x5a827999u, W[2]);
+        SHA1_WUPD(19);
+        SHA1_STEP(0, b, c, d, e, a, 0x5a827999u, W[3]);
+        SHA1_WUPD(20);
+        SHA1_STEP(1, a, b, c, d, e, 0x6ed9eba1u, W[4]);
+        SHA1_WUPD(21);
+        SHA1_STEP(1, e, a, b, c, d, 0x6ed9eba1u, W[5]);
+        SHA1_WUPD(22);
+        SHA1_STEP(1, d, e, a, b, c, 0x6ed9eba1u, W[6]);
+        SHA1_WUPD(23);
+        SHA1_STEP(1, c, d, e, a, b, 0x6ed9eba1u, W[7]);
+        SHA1_WUPD(24);
+        SHA1_STEP(1, b, c, d, e, a, 0x6ed9eba1u, W[8]);
+        SHA1_WUPD(25);
+        SHA1_STEP(1, a, b, c, d, e, 0x6ed9eba1u, W[9]);
+        SHA1_WUPD(26);
+        SHA1_STEP(1, e, a, b, c, d, 0x6ed9eba1u, W[10]);
+        SHA1_WUPD(27);
+        SHA1_STEP(1, d, e, a, b, c, 0x6ed9eba1u, W[11]);
+        SHA1_WUPD(28);
+        SHA1_STEP(1, c, d, e, a, b, 0x6ed9eba1u, W[12]);
+        SHA1_WUPD(29);
+        SHA1_STEP(1, b, c, d, e, a, 0x6ed9eba1u, W[13]);
+        SHA1_WUPD(30);
+        SHA1_STEP(1, a, b, c, d, e, 0x6ed9eba1u, W[14]);
+        SHA1_WUPD(31);
+        SHA1_STEP(1, e, a, b, c, d, 0x6ed9eba1u, W[15]);
+        SHA1_WUPD(32);
+        SHA1_STEP(1, d, e, a, b, c, 0x6ed9eba1u, W[0]);
+        SHA1_WUPD(33);
+        SHA1_STEP(1, c, d, e, a, b, 0x6ed9eba1u, W[1]);
+        SHA1_WUPD(34);
+        SHA1_STEP(1, b, c, d, e, a, 0x6ed9eba1u, W[2]);
+        SHA1_WUPD(35);
+        SHA1_STEP(1, a, b, c, d, e, 0x6ed9eba1u, W[3]);
+        SHA1_WUPD(36);
+        SHA1_STEP(1, e, a, b, c, d, 0x6ed9eba1u, W[4]);
+        SHA1_WUPD(37);
+        SHA1_STEP(1, d, e, a, b, c, 0x6ed9eba1u, W[5]);
+        SHA1_WUPD(38);
+        SHA1_STEP(1, c, d, e, a, b, 0x6ed9eba1u, W[6]);
+        SHA1_WUPD(39);
+        SHA1_STEP(1, b, c, d, e, a, 0x6ed9eba1u, W[7]);
+        SHA1_WUPD(40);
+        SHA1_STEP(2, a, b, c, d, e, 0x8f1bbcdcu, W[8]);
+        SHA1_WUPD(41);
+        SHA1_STEP(2, e, a, b, c, d, 0x8f1bbcdcu, W[9]);
+        SHA1_WUPD(42);
+        SHA1_STEP(2, d, e, a, b, c, 0x8f1bbcdcu, W[10]);
+        SHA1_WUPD(43);
+        SHA1_STEP(2, c, d, e, a, b, 0x8f1bbcdcu, W[11]);
+        SHA1_WUPD(44);
+        SHA1_STEP(2, b, c, d, e, a, 0x8f1bbcdcu, W[12]);
+        SHA1_WUPD(45);
+        SHA1_STEP(2, a, b, c, d, e, 0x8f1bbcdcu, W[13]);
+        SHA1_WUPD(46);
+        SHA1_STEP(2, e, a, b, c, d, 0x8f1bbcdcu, W[14]);
+        SHA1_WUPD(47);
+        SHA1_STEP(2, d, e, a, b, c, 0x8f1bbcdcu, W[15]);
+        SHA1_WUPD(48);
+        SHA1_STEP(2, c, d, e, a, b, 0x8f1bbcdcu, W[0]);
+        SHA1_WUPD(49);
+        SHA1_STEP(2, b, c, d, e, a, 0x8f1bbcdcu, W[1]);
+        SHA1_WUPD(50);
+        SHA1_STEP(2, a, b, c, d, e, 0x8f1bbcdcu, W[2]);
+        SHA1_WUPD(51);
+        SHA1_STEP(2, e, a, b, c, d, 0x8f1bbcdcu, W[3]);
+        SHA1_WUPD(52);
+        SHA1_STEP(2, d, e, a, b, c, 0x8f1bbcdcu, W[4]);
+        SHA1_WUPD(53);
+        SHA1_STEP(2, c, d, e, a, b, 0x8f1bbcdcu, W[5]);
+        SHA1_WUPD(54);
+        SHA1_STEP(2, b, c, d, e, a, 0x8f1bbcdcu, W[6]);
+        SHA1_WUPD(55);
+        SHA1_STEP(2, a, b, c, d, e, 0x8f1bbcdcu, W[7]);
+        SHA1_WUPD(56);
+        SHA1_STEP(2, e, a, b, c, d, 0x8f1bbcdcu, W[8]);
+        SHA1_WUPD(57);
+        SHA1_STEP(2, d, e, a, b, c, 0x8f1bbcdcu, W[9]);
+        SHA1_WUPD(58);
+        SHA1_STEP(2, c, d, e, a, b, 0x8f1bbcdcu, W[10]);
+        SHA1_WUPD(59);
+        SHA1_STEP(2, b, c, d, e, a, 0x8f1bbcdcu, W[11]);
+        SHA1_WUPD(60);
+        SHA1_STEP(1, a, b, c, d, e, 0xca62c1d6u, W[12]);
+        SHA1_WUPD(61);
+        SHA1_STEP(1, e, a, b, c, d, 0xca62c1d6u, W[13]);
+        SHA1_WUPD(62);
+        SHA1_STEP(1, d, e, a, b, c, 0xca62c1d6u, W[14]);
+        SHA1_WUPD(63);
+        SHA1_STEP(1, c, d, e, a, b, 0xca62c1d6u, W[15]);
+        SHA1_WUPD(64);
+        SHA1_STEP(1, b, c, d, e, a, 0xca62c1d6u, W[0]);
+        SHA1_WUPD(65);
+        SHA1_STEP(1, a, b, c, d, e, 0xca62c1d6u, W[1]);
+        SHA1_WUPD(66);
+        SHA1_STEP(1, e, a, b, c, d, 0xca62c1d6u, W[2]);
+        SHA1_WUPD(67);
+        SHA1_STEP(1, d, e, a, b, c, 0xca62c1d6u, W[3]);
+        SHA1_WUPD(68);
+        SHA1_STEP(1, c, d, e, a, b, 0xca62c1d6u, W[4]);
+        SHA1_WUPD(69);
+        SHA1_STEP(1, b, c, d, e, a, 0xca62c1d6u, W[5]);
+        SHA1_WUPD(70);
+        SHA1_STEP(1, a, b, c, d, e, 0xca62c1d6u, W[6]);
+        SHA1_WUPD(71);
+        SHA1_STEP(1, e, a, b, c, d, 0xca62c1d6u, W[7]);
+        SHA1_WUPD(72);
+        SHA1_STEP(1, d, e, a, b, c, 0xca62c1d6u, W[8]);
+        SHA1_WUPD(73);
+        SHA1_STEP(1, c, d, e, a, b, 0xca62c1d6u, W[9]);
+        SHA1_WUPD(74);
+        SHA1_STEP(1, b, c, d, e, a, 0xca62c1d6u, W[10]);
+        SHA1_WUPD(75);
+        SHA1_STEP(1, a, b, c, d, e, 0xca62c1d6u, W[11]);
+        SHA1_WUPD(76);
+        SHA1_STEP(1, e, a, b, c, d, 0xca62c1d6u, W[12]);
+        SHA1_WUPD(77);
+        SHA1_STEP(1, d, e, a, b, c, 0xca62c1d6u, W[13]);
+        SHA1_WUPD(78);
+        SHA1_STEP(1, c, d, e, a, b, 0xca62c1d6u, W[14]);
+        SHA1_WUPD(79);
+        SHA1_STEP(1, b, c, d, e, a, 0xca62c1d6u, W[15]);
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
 }
 
 static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
     uint32_t h[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
-    size_t total = ((len + 8) / 64 + 1) * 64;
-    uint8_t *buf = xcalloc(total, 1);
-    memcpy(buf, data, len);
-    buf[len] = 0x80;
-    uint64_t bits = (uint64_t)len * 8;
-    wr64be(buf + total - 8, bits);
-    for (size_t off = 0; off < total; off += 64) {
-        uint32_t w[80];
-        for (int i = 0; i < 16; i++) w[i] = rd32be(buf + off + 4 * i);
-        for (int i = 16; i < 80; i++)
-            w[i] = ((w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]) << 1) |
-                   ((w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]) >> 31);
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
-        for (int i = 0; i < 80; i++) {
-            uint32_t f, k;
-            if (i < 20) { f = (b & c) | (~b & d); k = 0x5a827999; }
-            else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
-            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
-            else { f = b ^ c ^ d; k = 0xca62c1d6; }
-            uint32_t t = ((a << 5) | (a >> 27)) + f + e + k + w[i];
-            e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
-    }
-    free(buf);
+    size_t off = 0;
+    for (; off + 64 <= len; off += 64) sha1_block(h, data + off);
+    uint8_t tail[128];
+    memset(tail, 0, sizeof(tail));
+    size_t rem = len - off;
+    memcpy(tail, data + off, rem);
+    tail[rem] = 0x80;
+    size_t total = rem + 1 + 8 <= 64 ? 64 : 128;
+    wr64be(tail + total - 8, (uint64_t)len * 8);
+    sha1_block(h, tail);
+    if (total == 128) sha1_block(h, tail + 64);
     for (int i = 0; i < 5; i++) wr32be(out + 4 * i, h[i]);
 }
 
@@ -131,41 +285,46 @@ static uint32_t sha256_k[64] = {
 
 static uint32_t rotr32(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
 
+static void sha256_block(uint32_t *h, const uint8_t *p) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) w[i] = rd32be(p + 4 * i);
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+    uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = hh + S1 + ch + sha256_k[i] + w[i];
+        uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + maj;
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
 static void sha256_hash(const uint8_t *data, size_t len, uint8_t out[32]) {
     uint32_t h[8] = {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
     };
-    size_t total = ((len + 8) / 64 + 1) * 64;
-    uint8_t *buf = xcalloc(total, 1);
-    memcpy(buf, data, len);
-    buf[len] = 0x80;
-    uint64_t bits = (uint64_t)len * 8;
-    wr64be(buf + total - 8, bits);
-    for (size_t off = 0; off < total; off += 64) {
-        uint32_t w[64];
-        for (int i = 0; i < 16; i++) w[i] = rd32be(buf + off + 4 * i);
-        for (int i = 16; i < 64; i++) {
-            uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
-        uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; i++) {
-            uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-            uint32_t ch = (e & f) ^ (~e & g);
-            uint32_t t1 = hh + S1 + ch + sha256_k[i] + w[i];
-            uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            uint32_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1;
-            d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-    free(buf);
+    size_t off = 0;
+    for (; off + 64 <= len; off += 64) sha256_block(h, data + off);
+    uint8_t tail[128];
+    memset(tail, 0, sizeof(tail));
+    size_t rem = len - off;
+    memcpy(tail, data + off, rem);
+    tail[rem] = 0x80;
+    size_t total = rem + 1 + 8 <= 64 ? 64 : 128;
+    wr64be(tail + total - 8, (uint64_t)len * 8);
+    sha256_block(h, tail);
+    if (total == 128) sha256_block(h, tail + 64);
     for (int i = 0; i < 8; i++) wr32be(out + 4 * i, h[i]);
 }
 
