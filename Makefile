@@ -3,6 +3,9 @@ CFLAGS ?= -O3 -g -march=native -pthread -Wall -Wextra -Wshadow -Wno-unused-param
 LDFLAGS ?= -pthread -ldl
 LIBS ?= -lz -lzstd
 PREFIX ?= /usr/local
+PGO ?= 1
+PGO_DIR := build/pgo
+PGO_BIN := $(PGO_DIR)/tld
 
 SRCS := $(wildcard src/*.c)
 OBJS := $(SRCS:.c=.o)
@@ -10,6 +13,32 @@ BIN  := tld
 
 .PHONY: all clean test bench install
 
+.DELETE_ON_ERROR:
+
+ifeq ($(PGO),1)
+CC_IS_CLANG := $(shell $(CC) -E -dM -x c /dev/null 2>/dev/null | grep -q __clang__ && echo 1)
+ifeq ($(CC_IS_CLANG),1)
+PGO_PROFILE := $(PGO_DIR)/profile/default.profdata
+PGO_MERGE = llvm-profdata merge -sparse $(PGO_DIR)/profile/*.profraw -o $(PGO_PROFILE)
+else
+PGO_PROFILE := $(PGO_DIR)/profile
+PGO_MERGE = :
+endif
+
+all: $(BIN)
+
+$(BIN): $(SRCS) include/tld.h src/script.h tests/run.sh Makefile
+	@rm -rf $(PGO_DIR) && mkdir -p $(PGO_DIR)/profile
+	$(CC) $(CFLAGS) -Iinclude -fprofile-generate=$(CURDIR)/$(PGO_DIR)/profile \
+		$(LDFLAGS) -fprofile-generate=$(CURDIR)/$(PGO_DIR)/profile \
+		-o $(PGO_BIN) $(SRCS) $(LIBS)
+	@cp $(PGO_BIN) $(BIN)
+	@bash tests/run.sh >/dev/null
+	@$(PGO_MERGE)
+	$(CC) $(CFLAGS) -Iinclude -fprofile-use=$(CURDIR)/$(PGO_PROFILE) \
+		$(LDFLAGS) -o $(PGO_BIN) $(SRCS) $(LIBS)
+	@cp $(PGO_BIN) $(BIN)
+else
 all: $(BIN)
 
 $(BIN): $(OBJS)
@@ -17,9 +46,10 @@ $(BIN): $(OBJS)
 
 src/%.o: src/%.c include/tld.h src/script.h
 	$(CC) $(CFLAGS) -Iinclude -c -o $@ $<
+endif
 
 clean:
-	rm -f $(OBJS) $(BIN)
+	rm -rf $(OBJS) $(BIN) $(PGO_DIR)
 
 test: $(BIN)
 	bash tests/run.sh
