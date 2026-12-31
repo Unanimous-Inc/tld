@@ -36,13 +36,25 @@ typedef struct {
     size_t nslots;
 } MergeGroup;
 
-static uint64_t fnv1a64(const void *p, size_t n) {
+static uint64_t merge_hash(const void *p, size_t n) {
     const uint8_t *q = p;
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) {
-        h ^= q[i];
-        h *= 1099511628211ULL;
+    uint64_t h = 0x9E3779B97F4A7C15ULL ^ ((uint64_t)n << 32);
+    while (n >= 8) {
+        uint64_t k;
+        memcpy(&k, q, 8);
+        h = (h ^ k) * 0x9DDFEA08EB382D69ULL;
+        h ^= h >> 32;
+        q += 8;
+        n -= 8;
     }
+    if (n) {
+        uint64_t k = 0;
+        memcpy(&k, q, n);
+        h = (h ^ k) * 0x9DDFEA08EB382D69ULL;
+    }
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDULL;
+    h ^= h >> 33;
     return h ? h : 1;
 }
 
@@ -59,7 +71,7 @@ static uint32_t group_intern(MergeGroup *g, const void *key, uint32_t len) {
         g->slots = slots;
         g->nslots = ns;
     }
-    uint64_t h = fnv1a64(key, len);
+    uint64_t h = merge_hash(key, len);
     size_t j = (size_t)h & (g->nslots - 1);
     while (g->slots[j]) {
         MergeEnt *e = &g->ents[g->slots[j] - 1];
