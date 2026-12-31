@@ -795,9 +795,7 @@ static int archive_member_aliases_output(Archive *ar, ArchiveMember *m) {
 /* Resolve a member to its parsed ELF object once and cache it on the member.
    Non-thin member bytes stay in the mapped archive (no copy); big-endian
    inputs and members whose backing file is the output are copied. */
-static InputFile *archive_member_file(Archive *ar, ArchiveMember *m) {
-    if (m->parsed) return m->file;
-    m->parsed = 1;
+static InputFile *archive_member_build(Archive *ar, ArchiveMember *m) {
     archive_member_ready(ar, m);
     if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) return NULL;
     int be = m->size >= EI_NIDENT && m->data[EI_DATA] == ELFDATA2MSB;
@@ -815,8 +813,76 @@ static InputFile *archive_member_file(Archive *ar, ArchiveMember *m) {
     f->archive_path = ar->path;
     parse_elf_file(f);
     if (!f->is_obj) return NULL;
-    m->file = f;
     return f;
+}
+
+static InputFile *archive_member_file(Archive *ar, ArchiveMember *m) {
+    if (m->parsed) return m->file;
+    m->parsed = 1;
+    m->file = archive_member_build(ar, m);
+    return m->file;
+}
+
+/* Whole-archive members are all linked, so their ELF parse does not depend on
+   symbol resolution and runs in the parallel parse phase instead of serially
+   at the archive's position in the link order. */
+typedef struct {
+    Archive *ar;
+    ArchiveMember *m;
+} WholeMember;
+
+static void preparse_member_task(void *arg, size_t idx) {
+    WholeMember *wm = &((WholeMember *)arg)[idx];
+    ArchiveMember *m = wm->m;
+    if (m->parsed) return;
+    m->parsed = 1;
+    m->file = archive_member_build(wm->ar, m);
+}
+
+static void gather_whole_members(PendingGroup *g, WholeMember **arr, size_t *n,
+                                 size_t *cap) {
+    for (size_t i = 0; i < g->n; i++) {
+        Pending *p = &g->items[i];
+        if (p->grp) {
+            gather_whole_members(p->grp, arr, n, cap);
+            continue;
+        }
+        if (p->kind != 1 || !p->ar || !p->ar->whole) continue;
+        Archive *ar = p->ar;
+        if (!ar->thin)
+            archive_member_aliases_output(ar, ar->nmembers > 0 ? &ar->members[0] : NULL);
+        for (int j = 0; j < ar->nmembers; j++) {
+            if (*n == *cap) {
+                *cap = *cap ? *cap * 2 : 64;
+                *arr = xrealloc(*arr, *cap * sizeof(WholeMember));
+            }
+            (*arr)[(*n)++] = (WholeMember){ .ar = ar, .m = &ar->members[j] };
+        }
+    }
+}
+
+static void preparse_whole_archives(PendingList *pl) {
+    WholeMember *arr = NULL;
+    size_t n = 0, cap = 0;
+    for (size_t i = 0; i < pl->n; i++) {
+        Pending *p = &pl->items[i];
+        if (p->grp) {
+            gather_whole_members(p->grp, &arr, &n, &cap);
+        } else if (p->kind == 1 && p->ar && p->ar->whole) {
+            Archive *ar = p->ar;
+            if (!ar->thin)
+                archive_member_aliases_output(ar, ar->nmembers > 0 ? &ar->members[0] : NULL);
+            for (int j = 0; j < ar->nmembers; j++) {
+                if (n == cap) {
+                    cap = cap ? cap * 2 : 64;
+                    arr = xrealloc(arr, cap * sizeof(WholeMember));
+                }
+                arr[n++] = (WholeMember){ .ar = ar, .m = &ar->members[j] };
+            }
+        }
+    }
+    if (n) pool_parallel(preparse_member_task, arr, n);
+    free(arr);
 }
 
 static void archive_index_members(Archive *ar) {
@@ -2484,6 +2550,7 @@ int main(int argc, char **argv) {
     pool_parallel(parse_pending_task, &pl, pl.n);
     for (size_t i = 0; i < pl.n; i++)
         if (pl.items[i].grp) parse_group_files(pl.items[i].grp);
+    preparse_whole_archives(&pl);
     {
         int machine = l->machine;
         for (size_t i = 0; i < pl.n; i++) {
