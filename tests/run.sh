@@ -1007,6 +1007,15 @@ rc=0; "$OUT/grp_ok" || rc=$?; check group_runs 0 "$rc"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/grp_ok2" "${CRT_PIE[@]}" "$OUT/grp_main.o" -\( "$OUT/libgrpa.a" "$OUT/libgrpb.a" -\) -lc "${CRT_PIE_END[@]}"
 rc=0; "$OUT/grp_ok2" || rc=$?; check group_paren_runs 0 "$rc"
 
+# explicit object files inside --start-group are always linked
+cat > "$OUT/grp_obj.c" <<'CEOF'
+int grp_obj_unused_global = 7;
+CEOF
+"$GCC" -c -fPIE "$OUT/grp_obj.c" -o "$OUT/grp_obj.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/grp_obj_out" "${CRT_PIE[@]}" "$OUT/hello.o" --start-group "$OUT/grp_obj.o" --end-group -lc "${CRT_PIE_END[@]}"
+readelf -sW "$OUT/grp_obj_out" > "$OUT/check.out"
+if grep -q ' grp_obj_unused_global$' "$OUT/check.out"; then check group_object_included 0 0; else check group_object_included 0 1; fi
+
 # -C DIR
 mkdir -p "$OUT/cdir"
 cat > "$OUT/cdir/hello_c.c" <<'CEOF'

@@ -693,7 +693,7 @@ static int process_group(Link *l, PendingGroup *g, int lib_mode) {
             if (p->kind == 0) {
                 InputFile *mf = p->f;
                 if (mf->loaded) continue;
-                if (!sym_archive_member_needed(mf)) continue;
+                if (lib_mode && !sym_archive_member_needed(mf)) continue;
                 if (l->opt.trace) fprintf(stderr, "%s\n", p->path);
                 process_object(l, mf);
                 changed = 1;
@@ -709,7 +709,6 @@ static int process_group(Link *l, PendingGroup *g, int lib_mode) {
                 any = 1;
             }
         }
-        (void)lib_mode;
     }
     return any;
 }
