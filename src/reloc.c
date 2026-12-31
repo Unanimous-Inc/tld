@@ -977,25 +977,40 @@ void reloc_apply(Link *l) {
 }
 
 
-void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, size_t bufsize) {
-    if (!f->shdrs) return;
-    for (int si = 0; si < f->nisec; si++) {
-        Elf64_Shdr *rsh = &f->shdrs[si];
-        if (rsh->sh_type != SHT_RELA || rsh->sh_entsize != sizeof(Elf64_Rela)) continue;
-        if (rsh->sh_info != (uint32_t)is->index) continue;
-        if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
-        const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
-        size_t n = rsh->sh_size / sizeof(Elf64_Rela);
-        for (size_t ri = 0; ri < n; ri++) {
-            const Elf64_Rela *r = &rels[ri];
-            uint32_t type = ELF64_R_TYPE(r->r_info);
-            uint32_t symidx = ELF64_R_SYM(r->r_info);
-            if (type == R_X86_64_NONE) continue;
+static int debug_reloc_fast_s(Link *l, InputFile *f, uint32_t symidx, uint64_t *S) {
+    if (symidx == 0) { *S = 0; return 1; }
+    if (symidx >= f->nsyms) return 0;
+    const Elf64_Sym *es = &f->syms[symidx];
+    if (ELF64_ST_BIND(es->st_info) != STB_LOCAL || ELF64_ST_TYPE(es->st_info) != STT_SECTION ||
+        es->st_shndx == SHN_UNDEF || es->st_shndx >= SHN_LORESERVE ||
+        es->st_shndx >= (uint32_t)f->nisec)
+        return 0;
+    InputSection *tsec = &f->isecs[es->st_shndx];
+    if (tsec->discarded) { *S = 0; return 1; }
+    if (!tsec->merge_map) {
+        *S = l->os[tsec->outsec].vaddr + tsec->out_off + es->st_value;
+    } else {
+        *S = isec_addr(l, tsec, es->st_value);
+    }
+    return 1;
+}
+
+static void debug_apply_rela(Link *l, InputFile *f, InputSection *is, Elf64_Shdr *rsh,
+                             uint8_t *buf, size_t bufsize) {
+    if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) return;
+    const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
+    size_t n = rsh->sh_size / sizeof(Elf64_Rela);
+    for (size_t ri = 0; ri < n; ri++) {
+        const Elf64_Rela *r = &rels[ri];
+        uint32_t type = ELF64_R_TYPE(r->r_info);
+        uint32_t symidx = ELF64_R_SYM(r->r_info);
+        if (type == R_X86_64_NONE) continue;
+        uint64_t P = is->out_off + r->r_offset;
+        int64_t A = r->r_addend;
+        uint64_t S = 0;
+        if (!debug_reloc_fast_s(l, f, symidx, &S)) {
             SymRef sr;
             get_symref(f, symidx, &sr);
-            uint64_t P = is->out_off + r->r_offset;
-            int64_t A = r->r_addend;
-            uint64_t S = 0;
             if (sr.is_local) {
                 if (sr.is_abs) S = sr.value;
                 else if (sr.isec) S = local_addr(sr.isec, sr.value);
@@ -1004,32 +1019,43 @@ void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, si
             } else if (sr.gs) {
                 S = sr.gs->final_addr;
             }
-            size_t wsize = 0;
-            uint64_t val = 0;
-            int64_t sval = 0;
-            switch (type) {
-            case R_X86_64_64: wsize = 8; val = S + (uint64_t)A; break;
-            case R_X86_64_PC64: wsize = 8; val = S + (uint64_t)A - P; break;
-            case R_X86_64_32: wsize = 4; val = S + (uint64_t)A; break;
-            case R_X86_64_32S: wsize = 4; sval = (int64_t)(S + (uint64_t)A); val = (uint64_t)(int32_t)sval; break;
-            case R_X86_64_PC32:
-            case R_X86_64_PLT32: wsize = 4; sval = (int64_t)(S + (uint64_t)A - P); val = (uint64_t)(int32_t)sval; break;
-            case R_X86_64_16: wsize = 2; val = S + (uint64_t)A; break;
-            case R_X86_64_PC16: wsize = 2; val = S + (uint64_t)A - P; break;
-            case R_X86_64_8: wsize = 1; val = S + (uint64_t)A; break;
-            case R_X86_64_PC8: wsize = 1; val = S + (uint64_t)A - P; break;
-            case R_AARCH64_ABS64: wsize = 8; val = S + (uint64_t)A; break;
-            case R_AARCH64_PREL64: wsize = 8; val = S + (uint64_t)A - P; break;
-            case R_AARCH64_ABS32: wsize = 4; val = S + (uint64_t)A; break;
-            case R_AARCH64_PREL32: wsize = 4; val = S + (uint64_t)A - P; break;
-            case R_AARCH64_PREL16: wsize = 2; val = S + (uint64_t)A - P; break;
-            default:
-                continue;
-            }
-            if (P + wsize > bufsize) continue;
-            memcpy(buf + P, &val, wsize);
         }
+        size_t wsize = 0;
+        uint64_t val = 0;
+        int64_t sval = 0;
+        switch (type) {
+        case R_X86_64_64: wsize = 8; val = S + (uint64_t)A; break;
+        case R_X86_64_PC64: wsize = 8; val = S + (uint64_t)A - P; break;
+        case R_X86_64_32: wsize = 4; val = S + (uint64_t)A; break;
+        case R_X86_64_32S: wsize = 4; sval = (int64_t)(S + (uint64_t)A); val = (uint64_t)(int32_t)sval; break;
+        case R_X86_64_PC32:
+        case R_X86_64_PLT32: wsize = 4; sval = (int64_t)(S + (uint64_t)A - P); val = (uint64_t)(int32_t)sval; break;
+        case R_X86_64_16: wsize = 2; val = S + (uint64_t)A; break;
+        case R_X86_64_PC16: wsize = 2; val = S + (uint64_t)A - P; break;
+        case R_X86_64_8: wsize = 1; val = S + (uint64_t)A; break;
+        case R_X86_64_PC8: wsize = 1; val = S + (uint64_t)A - P; break;
+        case R_AARCH64_ABS64: wsize = 8; val = S + (uint64_t)A; break;
+        case R_AARCH64_PREL64: wsize = 8; val = S + (uint64_t)A - P; break;
+        case R_AARCH64_ABS32: wsize = 4; val = S + (uint64_t)A; break;
+        case R_AARCH64_PREL32: wsize = 4; val = S + (uint64_t)A - P; break;
+        case R_AARCH64_PREL16: wsize = 2; val = S + (uint64_t)A - P; break;
+        default:
+            continue;
+        }
+        if (P + wsize > bufsize) continue;
+        memcpy(buf + P, &val, wsize);
     }
+}
+
+void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, size_t bufsize) {
+    if (!f->shdrs) return;
+    if (is->reloc_sec) {
+        for (int k = 0; k < is->reloc_count; k++)
+            debug_apply_rela(l, f, is, &f->shdrs[is->reloc_sec[k]], buf, bufsize);
+        return;
+    }
+    if (is->relsec < 0) return;
+    debug_apply_rela(l, f, is, &f->shdrs[is->relsec], buf, bufsize);
 }
 
 /* ---------- --emit-relocs ---------- */

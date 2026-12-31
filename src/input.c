@@ -405,6 +405,7 @@ int parse_elf_file(InputFile *f) {
             Elf64_Shdr *sh = &f->shdrs[i];
             is->file = f;
             is->index = i;
+            is->relsec = -1;
             is->name = sh->sh_name && shstr ? shstr + sh->sh_name : "";
             is->flags = sh->sh_flags;
             is->type = sh->sh_type;
@@ -467,6 +468,24 @@ int parse_elf_file(InputFile *f) {
                            (sh->sh_flags & SHF_COMPRESSED)) {
                     is->outsec = -2;
                 }
+            }
+        }
+        for (int i = 0; i < f->nisec; i++) {
+            Elf64_Shdr *sh = &f->shdrs[i];
+            if (sh->sh_type != SHT_RELA || sh->sh_entsize != sizeof(Elf64_Rela)) continue;
+            if (sh->sh_info >= (uint32_t)f->nisec) continue;
+            InputSection *t = &f->isecs[sh->sh_info];
+            if (t->relsec < 0) {
+                t->relsec = i;
+            } else if (!t->reloc_sec) {
+                t->reloc_sec = xmalloc(2 * sizeof(uint32_t));
+                t->reloc_sec[0] = (uint32_t)t->relsec;
+                t->reloc_sec[1] = (uint32_t)i;
+                t->reloc_count = 2;
+            } else {
+                t->reloc_sec = xrealloc(t->reloc_sec,
+                                        (size_t)(t->reloc_count + 1) * sizeof(uint32_t));
+                t->reloc_sec[t->reloc_count++] = (uint32_t)i;
             }
         }
         if (!f->syms && f->nisec > 0) {

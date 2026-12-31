@@ -199,6 +199,13 @@ void debug_finalize(Link *l) {
             continue;
         }
         any = 1;
+        if (!l->opt.compact_debug && !l->opt.gdb_index && !l->opt.compress_debug &&
+            !l->opt.separate_debug_file) {
+            int has_reloc = 0;
+            for (size_t i = 0; i < o->nins; i++)
+                if (o->ins[i]->relsec >= 0) { has_reloc = 1; break; }
+            if (!has_reloc) continue;
+        }
         Buf b = {0};
         buf_zero(&b, (size_t)o->size);
         for (size_t i = 0; i < o->nins; i++) {
