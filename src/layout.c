@@ -624,6 +624,14 @@ int outsec_add(Link *l, const char *name, uint32_t type, uint64_t flags,
     return id;
 }
 
+static int drop_debug_sections(const Link *l) {
+    return l->opt.strip_debug || !l->opt.sectionheader;
+}
+
+static int is_debug_section(const char *name) {
+    return strncmp(name, ".debug", 6) == 0 || strncmp(name, ".zdebug", 7) == 0;
+}
+
 void extra_sections_prepare(Link *l) {
     if (l->script) return;
     for (size_t oi = 0; oi < l->nordered; oi++) {
@@ -632,6 +640,11 @@ void extra_sections_prepare(Link *l) {
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             if (is->outsec != -2) continue;
+            if (drop_debug_sections(l) &&
+                (!l->opt.sectionheader || is_debug_section(is->name))) {
+                is->outsec = -1;
+                continue;
+            }
             int found = -1;
             for (int id = OS_COUNT; id < l->nos; id++) {
                 if (strcmp(l->os[id].name, is->name) == 0) { found = id; break; }

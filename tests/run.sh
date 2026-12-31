@@ -2333,6 +2333,40 @@ if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_z_flag_c
 "$TLD" -pie --compress-debug-sections=zlib --compress-debug-sections=none --dynamic-linker "$DL" -o "$OUT/dbg_none" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
 readelf -SW "$OUT/dbg_none" > "$OUT/check.out"
 if grep '\.debug_info' "$OUT/check.out" | grep -q ' C '; then check dbg_none_uncompressed 0 1; else check dbg_none_uncompressed 0 0; fi
+"$TLD" -pie -S --dynamic-linker "$DL" -o "$OUT/dbg_S" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_S_run "$("$OUT/dbg_S")" "dbg 5"
+readelf -SW "$OUT/dbg_S" > "$OUT/check.out"
+if grep -qE ' \.(debug|zdebug)' "$OUT/check.out"; then check dbg_S_no_debug 0 1; else check dbg_S_no_debug 0 0; fi
+grep -q '\.symtab' "$OUT/check.out"; check dbg_S_symtab 0 $?
+"$TLD" -pie --strip-all --dynamic-linker "$DL" -o "$OUT/dbg_s" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_s_run "$("$OUT/dbg_s")" "dbg 5"
+readelf -SW "$OUT/dbg_s" > "$OUT/check.out"
+if grep -qE ' \.(debug|zdebug|symtab)' "$OUT/check.out"; then check dbg_s_stripped 0 1; else check dbg_s_stripped 0 0; fi
+"$TLD" -pie --strip-sections --dynamic-linker "$DL" -o "$OUT/dbg_nosec" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+check dbg_nosec_run "$("$OUT/dbg_nosec")" "dbg 5"
+python3 - "$OUT/dbg_nosec" <<'PYEOF'
+import struct, sys
+d = open(sys.argv[1], 'rb').read(64)
+shoff = struct.unpack_from('<Q', d, 0x28)[0]
+shentsize, shnum, shstrndx = struct.unpack_from('<HHH', d, 0x3a)
+assert shoff == 0 and shnum == 0 and shstrndx == 0, (shoff, shnum, shstrndx)
+PYEOF
+check dbg_nosec_header 0 $?
+python3 - "$OUT/dbg_nosec" <<'PYEOF'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+phoff = struct.unpack_from('<Q', d, 0x20)[0]
+phentsize, phnum = struct.unpack_from('<HH', d, 0x36)
+end = 0
+for i in range(phnum):
+    off = phoff + i * phentsize
+    p_type = struct.unpack_from('<I', d, off)[0]
+    p_offset, _, _, p_filesz, _ = struct.unpack_from('<QQQQQ', d, off + 8)
+    if p_type == 1:
+        end = max(end, p_offset + p_filesz)
+assert len(d) <= (end + 7) & ~7, (len(d), end)
+PYEOF
+check dbg_nosec_no_debug_payload 0 $?
 
 # 38. --emit-relocs keeps input relocations in .rela.<section>, retargeted
 "$GCC" -c -fPIE -O1 tests/progs/hello.c -o "$OUT/er_hello.o"
