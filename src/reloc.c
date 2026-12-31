@@ -70,7 +70,7 @@ static inline void get_symref(InputFile *f, uint32_t idx, SymRef *sr) {
                 return;
             }
         } else if (type != STT_GNU_IFUNC) {
-            uint32_t shndx = input_sym_shndx(f, es);
+            uint32_t shndx = es->st_shndx == SHN_XINDEX ? input_sym_shndx(f, es) : es->st_shndx;
             if (shndx != SHN_ABS && shndx != SHN_UNDEF && shndx < (uint32_t)f->nisec) {
                 sr->gs = NULL;
                 sr->isec = &f->isecs[shndx];
@@ -760,7 +760,17 @@ static void reloc_apply_task(void *arg, size_t idx) {
     size_t n = t->n;
     uint64_t got_base = l->os[OS_GOT].vaddr;
     for (size_t ri = 0; ri < n; ri++) {
-        if (ri + 1 < n) __builtin_prefetch(&rels[ri + 1], 0, 1);
+        if (ri + 1 < n) {
+            const Elf64_Rela *nr = &rels[ri + 1];
+            __builtin_prefetch(nr, 0, 1);
+            uint32_t ni = ELF64_R_SYM(nr->r_info);
+            if (ni && ni < f->nsyms) {
+                const Elf64_Sym *nes = &f->syms[ni];
+                __builtin_prefetch(nes, 0, 1);
+                if (ELF64_ST_BIND(nes->st_info) != STB_LOCAL)
+                    __builtin_prefetch(f->symmap[ni], 0, 1);
+            }
+        }
         const Elf64_Rela *r = &rels[ri];
         uint32_t type = ELF64_R_TYPE(r->r_info);
         uint32_t symidx = ELF64_R_SYM(r->r_info);
