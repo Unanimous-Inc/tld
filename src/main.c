@@ -349,8 +349,7 @@ static void pending_add_any(PendingList *pl, PendingGroup *grp, Pending p) {
 static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, const char *path,
                                uint8_t *data, size_t size, int whole, int as_needed) {
     if (archive_magic(data, size)) {
-        Archive *ar = archive_load_data(path, data, size);
-        ar->whole = whole;
+        Archive *ar = archive_load_data(path, data, size, whole);
         Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path), .as_needed = as_needed };
         pending_add_any(pl, grp, p);
     } else if (size >= 4 && memcmp(data, ELFMAG, 4) == 0) {
@@ -387,7 +386,7 @@ static void add_path_pending(Link *l, PendingList *pl, const char *path, int as_
         die("cannot open %s: %s", path, strerror(errno));
     }
     if (archive_magic(data, size)) {
-        Archive *ar = archive_load_data(path, data, size);
+        Archive *ar = archive_load_data(path, data, size, 0);
         Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path) };
         pl_add(pl, p);
     } else if (size >= 4 && memcmp(data, ELFMAG, 4) == 0) {
