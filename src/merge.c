@@ -147,7 +147,7 @@ void merge_sections(Link *l) {
                     size_t sl = z ? (size_t)(z - s) : maxlen;
                     size_t keylen = (sl < maxlen) ? sl + 1 : sl;
                     uint32_t off = group_intern(g, s, (uint32_t)keylen);
-                    for (size_t k = 0; k <= sl && p + k < is->size; k++)
+                    for (size_t k = 0; k < keylen; k++)
                         map[p + k] = off + (uint32_t)k;
                     if (keylen == 0) break;
                     p += keylen;
