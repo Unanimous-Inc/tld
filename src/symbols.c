@@ -1110,17 +1110,144 @@ static int is_c_identifier_name(const char *s) {
     return 1;
 }
 
-static int input_has_section(Link *l, const char *name) {
+/* __start_X and __stop_X name an input section. Looking X up with a walk of
+   every input section costs O(symbols * sections) on a link with a million
+   sections, so every candidate name is resolved in one pass over the
+   inputs instead. */
+typedef struct {
+    const char *name;
+    uint32_t len;
+    uint64_t hash;
+    int present;
+    int outsec;
+    uint32_t outsec_gen;
+    uint64_t lo, hi;
+    int found;
+} StartStopRange;
+
+static StartStopRange *ss_ranges;
+static size_t ss_nranges;
+static size_t *ss_slots;
+static size_t ss_slotcap;
+static int ss_ready;
+
+static uint64_t ss_name_hash(const char *name, size_t len) {
+    return hash_bytes(name, len);
+}
+
+static StartStopRange *start_stop_find(const char *name) {
+    if (!ss_slotcap) return NULL;
+    size_t len = strlen(name);
+    uint64_t h = ss_name_hash(name, len);
+    size_t idx = (size_t)h & (ss_slotcap - 1);
+    while (ss_slots[idx]) {
+        StartStopRange *r = &ss_ranges[ss_slots[idx] - 1];
+        if (r->hash == h && r->len == (uint32_t)len && r->name[0] == name[0] &&
+            memcmp(r->name, name, len + 1) == 0)
+            return r;
+        idx = (idx + 1) & (ss_slotcap - 1);
+    }
+    return NULL;
+}
+
+static void start_stop_slot_insert(size_t idx) {
+    StartStopRange *r = &ss_ranges[idx];
+    size_t slot = (size_t)r->hash & (ss_slotcap - 1);
+    while (ss_slots[slot]) slot = (slot + 1) & (ss_slotcap - 1);
+    ss_slots[slot] = idx + 1;
+}
+
+static void start_stop_grow(void) {
+    size_t cap = ss_slotcap ? ss_slotcap * 2 : 16;
+    while (cap < ss_nranges * 2 + 2) cap <<= 1;
+    free(ss_slots);
+    ss_slots = xcalloc(cap, sizeof(size_t));
+    ss_slotcap = cap;
+    for (size_t i = 0; i < ss_nranges; i++) start_stop_slot_insert(i);
+}
+
+static void start_stop_collect(Link *l) {
+    free(ss_ranges);
+    ss_ranges = NULL;
+    ss_nranges = 0;
+    free(ss_slots);
+    ss_slots = NULL;
+    ss_slotcap = 0;
+    ss_ready = 1;
+    size_t cap = 0;
+    for (size_t ai = 0; ai < l->nsym_all; ai++) {
+        Symbol *s = l->sym_all[ai];
+        if (s->state != 0 && !s->start_stop) continue;
+        const char *suf;
+        if (strncmp(s->name, "__start_", 8) == 0) suf = s->name + 8;
+        else if (strncmp(s->name, "__stop_", 7) == 0) suf = s->name + 7;
+        else continue;
+        if (!is_c_identifier_name(suf)) continue;
+        if (start_stop_find(suf)) continue;
+        if (ss_nranges == cap) {
+            cap = cap ? cap * 2 : 8;
+            ss_ranges = xrealloc(ss_ranges, cap * sizeof(StartStopRange));
+        }
+        size_t len = strlen(suf);
+        ss_ranges[ss_nranges] = (StartStopRange){
+            .name = suf, .len = (uint32_t)len, .hash = ss_name_hash(suf, len),
+            .outsec = -1,
+        };
+        ss_nranges++;
+        if (ss_nranges * 2 + 2 > ss_slotcap) start_stop_grow();
+        else start_stop_slot_insert(ss_nranges - 1);
+    }
+    if (!ss_nranges) return;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             if (is->discarded || is->folded || is->outsec < 0) continue;
-            if (strcmp(is->name, name) == 0) return 1;
+            StartStopRange *r = start_stop_find(is->name);
+            if (r) r->present = 1;
         }
     }
-    return 0;
+}
+
+static void start_stop_ranges(Link *l) {
+    if (!ss_nranges) return;
+    for (size_t i = 0; i < ss_nranges; i++) {
+        ss_ranges[i].found = 0;
+        ss_ranges[i].lo = UINT64_MAX;
+        ss_ranges[i].hi = 0;
+        ss_ranges[i].outsec = -1;
+        ss_ranges[i].outsec_gen = 0;
+    }
+    uint32_t gen = 0;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs) continue;
+        gen++;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (is->discarded || is->outsec < 0) continue;
+            StartStopRange *r = start_stop_find(is->name);
+            if (!r) continue;
+            OutSection *o = &l->os[is->outsec];
+            uint64_t a = o->vaddr + is->out_off;
+            if (a < r->lo) { r->lo = a; }
+            if (a + is->size > r->hi) { r->hi = a + is->size; }
+            /* The section index keeps the old rule: the first matching
+               section of the last input file that has one. */
+            if (r->outsec_gen != gen) {
+                r->outsec = is->outsec;
+                r->outsec_gen = gen;
+            }
+            r->found = 1;
+        }
+    }
+}
+
+static int input_has_section(Link *l, const char *name) {
+    (void)l;
+    StartStopRange *r = start_stop_find(name);
+    return r ? r->present : 0;
 }
 
 static int bsymbolic_protected(Link *l, Symbol *s) {
@@ -1324,6 +1451,7 @@ void sym_finalize(Link *l) {
     Symbol **all = l->sym_all;
     size_t nall = l->nsym_all;
     nundef_deferred = 0;
+    start_stop_collect(l);
     size_t ncand = 0;
     Symbol **cand = xmalloc((nall + 1) * sizeof(Symbol *));
     {
@@ -1514,6 +1642,8 @@ void sym_finalize(Link *l) {
 }
 
 void sym_finalize_addrs(Link *l) {
+    if (!ss_ready) start_stop_collect(l);
+    start_stop_ranges(l);
     for (size_t ai = 0; ai < l->nsym_all; ai++) {
         Symbol *s = l->sym_all[ai];
         {
@@ -1588,35 +1718,13 @@ void sym_finalize_addrs(Link *l) {
             case 5: {
                 if (s->start_stop) {
                     const char *ss_name = s->name + (s->start_stop == 1 ? 8 : 7);
-                    uint64_t lo = UINT64_MAX, hi = 0;
-                    int found = 0;
-                    for (size_t oi = 0; oi < l->nordered; oi++) {
-                        InputFile *f = l->ordered[oi];
-                        if (!f->is_obj || !f->isecs) continue;
-                        for (int i = 0; i < f->nisec; i++) {
-                            InputSection *is = &f->isecs[i];
-                            if (is->discarded || is->outsec < 0) continue;
-                            if (strcmp(is->name, ss_name) != 0) continue;
-                            OutSection *o = &l->os[is->outsec];
-                            uint64_t a = o->vaddr + is->out_off;
-                            if (a < lo) lo = a;
-                            if (a + is->size > hi) hi = a + is->size;
-                            found = 1;
-                        }
-                    }
-                    s->final_addr = found ? (s->start_stop == 1 ? lo : hi) : 0;
-                    s->final_sec = -1;
-                    for (size_t oi = 0; oi < l->nordered && found; oi++) {
-                        InputFile *f = l->ordered[oi];
-                        if (!f->is_obj || !f->isecs) continue;
-                        for (int i = 0; i < f->nisec; i++) {
-                            InputSection *is = &f->isecs[i];
-                            if (is->discarded || is->outsec < 0) continue;
-                            if (strcmp(is->name, ss_name) == 0) {
-                                s->final_sec = is->outsec;
-                                break;
-                            }
-                        }
+                    StartStopRange *r = start_stop_find(ss_name);
+                    if (r && r->found) {
+                        s->final_addr = s->start_stop == 1 ? r->lo : r->hi;
+                        s->final_sec = r->outsec;
+                    } else {
+                        s->final_addr = 0;
+                        s->final_sec = -1;
                     }
                     break;
                 }
