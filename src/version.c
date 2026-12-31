@@ -342,11 +342,29 @@ static int has_wildcard(const char *pat) {
     return strpbrk(pat, "*?[") != NULL;
 }
 
+enum { WP_GLOB, WP_PREFIX, WP_ANY };
 typedef struct {
     const char *pat;
     VersionNode *node;
     uint32_t order;
+    uint32_t len;
+    unsigned char kind;
 } WildPat;
+
+static WildPat wild_pat(const char *pat, VersionNode *node, uint32_t order) {
+    const char *p = pat;
+    while (*p && *p != '*' && *p != '?' && *p != '[' && *p != '\\') p++;
+    WildPat w = { pat, node, order, 0, WP_GLOB };
+    if (*p == '*' && p[1] == '\0') {
+        if (p == pat) {
+            w.kind = WP_ANY;
+        } else {
+            w.kind = WP_PREFIX;
+            w.len = (uint32_t)(p - pat);
+        }
+    }
+    return w;
+}
 
 typedef struct {
     const char *pat;
@@ -409,10 +427,18 @@ static ExactEnt *exact_map_find(ExactMap *m, const char *name, uint32_t len) {
     return NULL;
 }
 
+static int wild_pat_matches(const WildPat *w, const char *name) {
+    switch (w->kind) {
+    case WP_ANY: return 1;
+    case WP_PREFIX: return strncmp(w->pat, name, w->len) == 0;
+    default: return pat_matches(w->pat, name);
+    }
+}
+
 static VersionNode *wild_match_node(const WildPat *w, size_t n, const char *name,
                                     uint32_t limit) {
     for (size_t i = 0; i < n && w[i].order < limit; i++)
-        if (pat_matches(w[i].pat, name)) return w[i].node;
+        if (wild_pat_matches(&w[i], name)) return w[i].node;
     return NULL;
 }
 
@@ -432,13 +458,13 @@ static void ver_matcher_build(VerMatcher *vm, Link *l) {
         for (size_t i = 0; i < v->nglobal; i++) {
             const char *pat = v->global_pats[i];
             if (pat_is_exact(pat)) exact_map_add(&vm->global, pat, v, gorder);
-            else vm->gwild[vm->ngwild++] = (WildPat){ pat, v, gorder };
+            else vm->gwild[vm->ngwild++] = wild_pat(pat, v, gorder);
             gorder++;
         }
         for (size_t i = 0; i < v->nlocal; i++) {
             const char *pat = v->local_pats[i];
             if (pat_is_exact(pat)) exact_map_add(&vm->local, pat, v, lorder);
-            else vm->lwild[vm->nlwild++] = (WildPat){ pat, v, lorder };
+            else vm->lwild[vm->nlwild++] = wild_pat(pat, v, lorder);
             lorder++;
         }
     }
