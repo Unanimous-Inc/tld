@@ -347,6 +347,8 @@ typedef struct Archive {
     int *sym_member;        /* index entry -> member index, built once */
     uint32_t *sym_hashes;   /* cached name hash per index entry */
     uint32_t *sym_lens;     /* cached name length per index entry */
+    uint64_t last_scan_epoch;
+    int scanned;
     struct Archive *next;
 } Archive;
 
@@ -493,6 +495,7 @@ typedef struct Link {
     Symbol **sym_buckets;
     size_t sym_buckets_size;
     size_t nglobal_syms;
+    size_t sym_epoch;
     Symbol **sym_all;
     size_t nsym_all;
     Symbol **xifuncs;

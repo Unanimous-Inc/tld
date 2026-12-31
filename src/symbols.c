@@ -230,6 +230,7 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint32_t h, int create
                 s->name = name;
                 __atomic_store_n(&sl->ptr, s, __ATOMIC_RELEASE);
                 tls_new_syms++;
+                if (L) __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
                 return s;
             }
             continue;
@@ -386,9 +387,11 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
     if (shndx == SHN_UNDEF) {
         __atomic_fetch_add(&s->undefined_refs, 1, __ATOMIC_RELAXED);
         if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
-            if (bind == STB_GLOBAL)
-                __atomic_store_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
-            else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
+            if (bind == STB_GLOBAL) {
+                uint8_t ob = __atomic_exchange_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
+                if (ob != STB_GLOBAL && L)
+                    __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
+            } else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
                 __atomic_store_n(&s->binding, STB_WEAK, __ATOMIC_RELAXED);
         }
         if (type != STT_NOTYPE &&
@@ -422,6 +425,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->common_align = align;
             s->binding = bind;
         }
+        if (L) __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
     } else if (shndx == SHN_ABS) {
         int replace_abs = 0;
         if (s->state == 1 && s->abs_sec == SHN_ABS) {
