@@ -11,6 +11,7 @@ bash tests/run.sh || rc=$?
 status=$rc
 for f in "$logdir"/asan.*; do
     [ -e "$f" ] || continue
+    grep -q -e 'ERROR: AddressSanitizer' -e 'ERROR: LeakSanitizer' "$f" || continue
     echo "asan-test: sanitizer report in $f:" >&2
     cat "$f" >&2
     status=1

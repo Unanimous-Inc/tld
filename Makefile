@@ -59,7 +59,7 @@ test: $(BIN)
 
 asan:
 	$(MAKE) clean
-	$(MAKE) CFLAGS="$(ASAN_CFLAGS)" LDFLAGS="$(ASAN_LDFLAGS)"
+	$(MAKE) PGO=0 CFLAGS="$(ASAN_CFLAGS)" LDFLAGS="$(ASAN_LDFLAGS)"
 
 asan-test: asan
 	bash tests/asan.sh
