@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression guard: fail when tld's firefox-release link median exceeds 2x mold's."""
 import argparse
+import math
 import os
 import shutil
 import statistics
@@ -12,17 +13,25 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_WORKLOAD = os.path.expanduser("~/.capy/work/mold-bench/suite/bench/firefox-release")
 
 
+def executable(path):
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
 def find_mold():
-    cands = [
-        os.environ.get("MOLD_BIN"),
-        os.environ.get("MOLD"),
+    for name in ("MOLD_BIN", "MOLD"):
+        override = os.environ.get(name)
+        if override:
+            override = os.path.abspath(os.path.expanduser(override))
+            if not executable(override):
+                raise SystemExit(f"{name} is not an executable file: {override}")
+            return override
+    for cand in (
         shutil.which("ld.mold"),
         shutil.which("mold"),
         os.path.expanduser("~/.capy/work/tools/mold-3.1.0-x86_64-linux/bin/ld.mold"),
-    ]
-    for cand in cands:
-        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
+    ):
+        if cand and executable(cand):
+            return os.path.abspath(cand)
     return None
 
 
@@ -41,7 +50,7 @@ def clear_out(cwd):
 def timed(linker, cwd):
     outdir = clear_out(cwd)
     t0 = time.perf_counter()
-    p = subprocess.run([linker, "@rsp"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    p = subprocess.run([linker, "@rsp"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
     dt = time.perf_counter() - t0
     if p.returncode != 0:
         sys.stderr.write(p.stderr.decode(errors="replace"))
@@ -60,15 +69,24 @@ def main():
     ap.add_argument("--limit", type=float, default=2.0)
     args = ap.parse_args()
 
+    args.workload = os.path.abspath(os.path.expanduser(args.workload))
+    args.tld = os.path.abspath(os.path.expanduser(args.tld))
     if not os.path.isfile(os.path.join(args.workload, "rsp")):
         raise SystemExit(f"firefox-release workload (rsp) not found at {args.workload}; set FIREFOX_BENCH or pass --workload")
-    if not os.access(args.tld, os.X_OK):
-        raise SystemExit(f"tld binary not found at {args.tld}; run make first")
-    mold = args.mold or find_mold()
+    if not executable(args.tld):
+        raise SystemExit(f"tld binary not found or not executable at {args.tld}; run make first")
+    if args.mold:
+        mold = os.path.abspath(os.path.expanduser(args.mold))
+        if not executable(mold):
+            raise SystemExit(f"--mold is not an executable file: {mold}")
+    else:
+        mold = find_mold()
     if not mold:
         raise SystemExit("mold not found; set MOLD_BIN or pass --mold")
     if args.reps < 1:
         raise SystemExit("--reps must be at least 1")
+    if not math.isfinite(args.limit) or args.limit <= 0:
+        raise SystemExit("--limit must be a positive finite number")
 
     tld_times = []
     mold_times = []
