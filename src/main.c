@@ -676,7 +676,23 @@ static int object_needed_shadow(InputFile *mf, ShadowTable *sh) {
     return 0;
 }
 
-static void object_shadow_add(InputFile *mf, ShadowTable *sh) {
+static const char *shadow_undef_name(Link *l, const char *name) {
+    if (!l || !l->nwrap_syms) return name;
+    for (size_t i = 0; i < l->nwrap_syms; i++) {
+        if (strcmp(name, l->wrap_syms[i]) == 0)
+            return l->wrap_names[i];
+    }
+    if (strncmp(name, "__real_", 7) == 0) {
+        const char *base = name + 7;
+        for (size_t i = 0; i < l->nwrap_syms; i++) {
+            if (strcmp(base, l->wrap_syms[i]) == 0)
+                return base;
+        }
+    }
+    return name;
+}
+
+static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
     if (!mf->syms) return;
     for (size_t i = 1; i < mf->nsyms; i++) {
         Elf64_Sym *es = &mf->syms[i];
@@ -686,24 +702,43 @@ static void object_shadow_add(InputFile *mf, ShadowTable *sh) {
         const char *name = mf->strtab + es->st_name;
         if (!name[0]) continue;
         uint32_t shndx = input_sym_shndx(mf, es);
-        size_t len = strlen(name);
-        uint32_t h = hash_bytes(name, len);
         if (shndx == SHN_UNDEF) {
+            name = shadow_undef_name(l, name);
+            size_t len = strlen(name);
+            uint32_t h = hash_bytes(name, len);
             ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
             if (e) {
                 if (e->state == 0 && bind == STB_GLOBAL) e->strong = 1;
                 continue;
             }
-            if (!sym_find(name)) {
-                e = shadow_put(sh, name, (uint32_t)len, h);
-                e->state = 0;
-                e->strong = (bind == STB_GLOBAL);
-            }
+            Symbol *s = sym_find(name);
+            if (s && s->state != 0) continue;
+            e = shadow_put(sh, name, (uint32_t)len, h);
+            e->state = 0;
+            e->strong = (bind == STB_GLOBAL) ||
+                        (s && s->binding != STB_WEAK);
             continue;
         }
-        ShadowEnt *e = shadow_put(sh, name, (uint32_t)len, h);
-        if (!e) continue;
-        e->state = (shndx == SHN_COMMON) ? 3 : 1;
+        if (shndx < (uint32_t)mf->nisec) {
+            InputSection *is = &mf->isecs[shndx];
+            if (is->discarded || is->outsec < 0) continue;
+        }
+        size_t len = strlen(name);
+        uint32_t h = hash_bytes(name, len);
+        int common = (shndx == SHN_COMMON);
+        ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
+        if (e) {
+            if (e->state == 1) continue;
+            e->state = common ? 3 : 1;
+            continue;
+        }
+        Symbol *s = sym_find(name);
+        int gstate = s ? s->state : 0;
+        if (gstate == 1) continue;
+        e = shadow_put(sh, name, (uint32_t)len, h);
+        e->state = (common || gstate == 3) ? 3 : 1;
+        if (common) e->state = 3;
+        if (gstate == 3 && !common) e->state = 1;
     }
 }
 
@@ -787,14 +822,22 @@ static void archive_index_members(Archive *ar) {
     }
 }
 
+static void select_registered(Link *l, InputFile *f) {
+    if (l->opt.relocatable) relocout_mark_sections(f);
+    ordered_add(l, f);
+    comdat_dedup(l);
+}
+
 static void flush_registered(Link *l, InputFile **batch, size_t n) {
     if (!n) return;
-    for (size_t i = 0; i < n; i++) {
-        if (l->opt.relocatable) relocout_mark_sections(batch[i]);
-        ordered_add(l, batch[i]);
-        comdat_dedup(l);
-    }
     pool_parallel(register_sym_task, batch, n);
+}
+
+static int archive_shadow_common(ShadowTable *sh, const char *name, uint32_t len, uint32_t h) {
+    ShadowEnt *e = shadow_lookup(sh, name, len, h);
+    if (e) return e->state == 3;
+    Symbol *s = sym_find_hashed(name, len, h);
+    return s && s->state == 3;
 }
 
 static int archive_shadow_need(ShadowTable *sh, const char *name, uint32_t len, uint32_t h) {
@@ -834,6 +877,7 @@ static int process_archive_once(Link *l, Archive *ar) {
             if (!mf) continue;
             m->pulled = 1;
             if (l->opt.trace) fprintf(stderr, "%s(%s)\n", ar->path, m->name);
+            select_registered(l, mf);
             batch_add(&batch, &nbatch, &capbatch, mf);
             pulled = 1;
         }
@@ -853,11 +897,12 @@ static int process_archive_once(Link *l, Archive *ar) {
             if (!archive_shadow_need(&sh, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
             InputFile *mf = archive_member_file(ar, m);
             if (!mf) continue;
-            Symbol *s = sym_find_hashed(nm, ar->sym_lens[j], ar->sym_hashes[j]);
-            if (s && s->state == 3 && !sym_archive_member_needed(mf)) continue;
+            if (archive_shadow_common(&sh, nm, ar->sym_lens[j], ar->sym_hashes[j]) &&
+                !object_needed_shadow(mf, &sh)) continue;
             if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
             m->pulled = 1;
-            object_shadow_add(mf, &sh);
+            select_registered(l, mf);
+            object_shadow_add(l, mf, &sh);
             batch_add(&batch, &nbatch, &capbatch, mf);
             pulled = 1;
         }
@@ -874,7 +919,8 @@ static int process_archive_once(Link *l, Archive *ar) {
         if (object_needed_shadow(mf, &sh)) {
             if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
             m->pulled = 1;
-            object_shadow_add(mf, &sh);
+            select_registered(l, mf);
+            object_shadow_add(l, mf, &sh);
             batch_add(&batch, &nbatch, &capbatch, mf);
             pulled = 1;
         }
@@ -904,7 +950,8 @@ static int process_group(Link *l, PendingGroup *g, int lib_mode) {
                 if (mf->loaded) continue;
                 if (lib_mode && !object_needed_shadow(mf, &sh)) continue;
                 if (l->opt.trace) fprintf(stderr, "%s\n", p->path);
-                object_shadow_add(mf, &sh);
+                select_registered(l, mf);
+                object_shadow_add(l, mf, &sh);
                 batch_add(&batch, &nbatch, &capbatch, mf);
                 changed = 1;
                 any = 1;
@@ -912,6 +959,7 @@ static int process_group(Link *l, PendingGroup *g, int lib_mode) {
                 if (nbatch) {
                     flush_registered(l, batch, nbatch);
                     nbatch = 0;
+                    shadow_reset(&sh);
                 }
                 if (process_archive_once(l, p->ar)) { changed = 1; any = 1; }
             } else if (p->kind == 2) {

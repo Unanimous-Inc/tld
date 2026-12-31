@@ -395,8 +395,11 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
                 uint8_t ob = __atomic_exchange_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
                 if (ob != STB_GLOBAL && L)
                     __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
-            } else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
-                __atomic_store_n(&s->binding, STB_WEAK, __ATOMIC_RELAXED);
+            } else {
+                uint8_t expected = 0;
+                __atomic_compare_exchange_n(&s->binding, &expected, STB_WEAK, 1,
+                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+            }
         }
         if (type != STT_NOTYPE &&
             __atomic_load_n(&s->type, __ATOMIC_RELAXED) != type) {
