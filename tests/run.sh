@@ -694,6 +694,32 @@ else
     check version_no_undefined_version 1 1
 fi
 
+cat > "$OUT/vglob.c" <<'CEOF'
+int a_mid_b(void) { return 1; }
+int amidx(void) { return 1; }
+int f1x(void) { return 2; }
+int f12x(void) { return 2; }
+int axbyc(void) { return 3; }
+CEOF
+cat > "$OUT/vglob.map" <<'CEOF'
+VG_1 {
+  global:
+    *mid*b;
+    f?x;
+    a*y*c;
+  local:
+    *;
+};
+CEOF
+"$GCC" -fPIC -c "$OUT/vglob.c" -o "$OUT/vglob.o"
+"$TLD" -shared -soname libvglob.so --version-script="$OUT/vglob.map" \
+    -o "$OUT/libvglob.so" "$OUT/vglob.o"
+readelf --dyn-syms -W "$OUT/libvglob.so" > "$OUT/check.out"
+grep -q 'a_mid_b@@VG_1' "$OUT/check.out" && grep -q 'f1x@@VG_1' "$OUT/check.out" \
+    && grep -q 'axbyc@@VG_1' "$OUT/check.out" && ! grep -q 'amidx' "$OUT/check.out" \
+    && ! grep -q 'f12x' "$OUT/check.out"
+check version_glob_match 0 $?
+
 symval() {
     readelf -sW "$1" | awk -v s="$2" '$8 == s { print $2; exit }'
 }
