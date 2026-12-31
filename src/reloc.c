@@ -1655,6 +1655,27 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     ctx.dyn_next = dyn_next;
     ctx.dw = dw;
 
+    apply_tls_call_sym = sym_find("__tls_get_addr");
+    size_t nprep = 0, capprep = 0;
+    InputFile **prep = NULL;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *pf = l->ordered[oi];
+        if (!pf->is_obj || !pf->syms) continue;
+        if (nprep == capprep) {
+            capprep = capprep ? capprep * 2 : 64;
+            prep = xrealloc(prep, capprep * sizeof(InputFile *));
+        }
+        prep[nprep++] = pf;
+    }
+    if (nprep) pool_parallel(apply_prep_task, prep, nprep);
+    #define FUSE_FREE_PREP() do { \
+        for (size_t pi = 0; pi < nprep; pi++) { \
+            free(prep[pi]->apply_syms); \
+            prep[pi]->apply_syms = NULL; \
+        } \
+        free(prep); \
+    } while (0)
+
     int hash_mode = 0;
     if (!l->opt.rewrite_endbr && l->file_size >= 8) {
         if (build_id_tree_hash_applies(l)) hash_mode = 1;
@@ -1736,6 +1757,7 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
             first_addr = addr;
         }
     }
+    FUSE_FREE_PREP();
     if (first_err) die("%s", first_err);
     for (size_t i = 0; i < nwork; i++) free(errs[i]);
     free(errs);
