@@ -124,6 +124,7 @@ static Symbol *sym_alloc(void) {
     Symbol *s = tls_sym_ptr++;
     tls_sym_left--;
     s->is_abs = 0;
+    s->list_mark = 0;
     s->dynsym_idx = -1;
     s->got_idx = -1;
     s->plt_idx = -1;
@@ -142,17 +143,6 @@ static inline void sym_lock(Symbol *s) {
 static inline void sym_unlock(Symbol *s) {
     __atomic_store_n(&s->sym_lock, 0, __ATOMIC_RELEASE);
 }
-
-#define SYM_CACHE_BITS 11
-#define SYM_CACHE_SIZE (1u << SYM_CACHE_BITS)
-typedef struct {
-    uint64_t key;
-    uint32_t len;
-    uint32_t gen;
-    Symbol *s;
-} SymCache;
-static __thread SymCache sym_cache[SYM_CACHE_SIZE];
-static uint32_t sym_gen = 1;
 
 static void sym_table_alloc(size_t cap) {
     SymSlot *slots = huge_alloc(cap * sizeof(SymSlot));
@@ -207,7 +197,6 @@ void sym_init(Link *l) {
         sym_stats_on = getenv("TLD_SYM_STATS") != NULL;
         if (sym_stats_on) { atexit(sym_stats_finish); }
     }
-    sym_gen++;
 }
 
 static void sym_rehash_to(size_t cap) {
@@ -242,7 +231,6 @@ void sym_reset(void) {
     nsyms_total = 0;
     sym_list_built = 0;
     table_ready = sym_slots != NULL;
-    sym_gen++;
     dso_ver_reset_state();
 }
 
@@ -260,7 +248,8 @@ void sym_reserve(Link *l, size_t total, size_t global_entries) {
         if (sym_block < 8) sym_block = 8;
     }
     size_t want = 2048;
-    size_t target = global_entries + global_entries / 2 + 1024;
+    size_t extra = l->nundefined_syms + l->nrequire_defined;
+    size_t target = global_entries + global_entries / 8 + extra + 1024;
     if (target < total * 2 + 1024 && global_entries == 0) target = total * 2 + 1024;
     while (want < target) want <<= 1;
     if (!table_ready || sym_cap < want) sym_table_alloc(want);
@@ -269,18 +258,24 @@ void sym_reserve(Link *l, size_t total, size_t global_entries) {
 void sym_assign_batch(InputFile **batch, size_t n) {
     size_t reserve = 0;
     for (size_t i = 0; i < n; i++) reserve += batch[i]->nglobal_entries;
-    size_t need = (size_t)nsyms_total + reserve * 2 + 1024;
+    size_t need = nsyms_total + reserve + 1024;
     size_t want_cap = table_ready ? sym_cap : 2048;
     while (need * 10 >= want_cap * 7) want_cap <<= 1;
     if (!table_ready) sym_table_alloc(want_cap);
     else if (want_cap > sym_cap) sym_rehash_to(want_cap);
 }
 
+static int sym_serial_mode;
+
+void sym_serial_begin(void) { sym_serial_mode = 1; }
+
 static Symbol *sym_find_raw(const char *name, size_t len, uint64_t h, int create) {
     if (!table_ready) {
         if (!create) return NULL;
         sym_table_alloc(2048);
     }
+    if (create && sym_serial_mode && (nsyms_total + tls_new_syms + 1) * 10 >= sym_cap * 7)
+        sym_rehash_to(sym_cap * 2);
     if (h == 0) h = 1;
     size_t i = h & (sym_cap - 1);
     size_t probes = 0;
@@ -305,7 +300,6 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint64_t h, int create
                 s->name = name;
                 __atomic_store_n(&sl->ptr, s, __ATOMIC_RELEASE);
                 tls_new_syms++;
-                if (L) __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
                 if (sym_stats_on) __atomic_fetch_add(&st_creates, 1, __ATOMIC_RELAXED);
                 return s;
             }
@@ -405,57 +399,15 @@ static const char *sym_wrap_name(const char *name, int is_undef) {
     return name;
 }
 
-static void sym_note_rank(Symbol *s, uint64_t key) {
-    uint64_t cur = __atomic_load_n(&s->canon_min, __ATOMIC_RELAXED);
-    while (key < cur &&
-           !__atomic_compare_exchange_n(&s->canon_min, &cur, key, 1,
-                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
-}
-
-/* Reference-name intern cache: the same name is looked up once per object
-   that references it.  A per-thread direct-mapped table keeps the Symbol
-   for recently seen names so a repeated reference skips hashing the name
-   and probing the global table. */
-static inline uint64_t sym_cache_key(const char *name, size_t len) {
-    uint64_t a = 0, b = 0;
-    if (len >= 8) {
-        memcpy(&a, name, 8);
-        memcpy(&b, name + len - 8, 8);
-    } else {
-        memcpy(&a, name, len);
-    }
-    return a ^ (b * 0x9e3779b97f4a7c15ULL);
-}
-
-static inline uint32_t sym_cache_index(uint64_t key, size_t len) {
-    uint64_t x = (key ^ ((uint64_t)len << 32)) * 0x9e3779b97f4a7c15ULL;
-    return (uint32_t)(x >> (64 - SYM_CACHE_BITS));
-}
-
-static inline Symbol *sym_cache_get(const char *name, size_t len, uint64_t key, uint32_t ci) {
-    SymCache *c = &sym_cache[ci];
-    if (c->gen != sym_gen || c->len != (uint32_t)len || c->key != key) return NULL;
-    Symbol *s = c->s;
-    if (s->name_len == len && memcmp(s->name, name, len) == 0) return s;
-    return NULL;
-}
-
-static inline void sym_cache_put(uint32_t ci, size_t len, uint64_t key, Symbol *s) {
-    SymCache *c = &sym_cache[ci];
-    c->key = key;
-    c->len = (uint32_t)len;
-    c->gen = sym_gen;
-    c->s = s;
-}
-
 static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nlen, Symbol *s) {
     Elf64_Sym *es = &f->syms[i];
     uint8_t bind = ELF64_ST_BIND(es->st_info);
     uint8_t type = ELF64_ST_TYPE(es->st_info);
     f->symmap[i] = s;
-    sym_note_rank(s, ((uint64_t)f->sym_rank << 32) | (uint32_t)i);
 
-    uint32_t shndx = input_sym_shndx(f, es);
+    uint32_t shndx = es->st_shndx;
+    if (__builtin_expect(shndx == SHN_XINDEX, 0) && f->sym_xshndx)
+        shndx = input_sym_shndx(f, es);
     if (shndx != SHN_UNDEF && nlen > 0) {
         const char *at = memchr(name, '@', nlen);
         if (at) {
@@ -466,9 +418,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
     if (shndx == SHN_UNDEF) {
         if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
             if (bind == STB_GLOBAL) {
-                uint8_t ob = __atomic_exchange_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
-                if (ob != STB_GLOBAL && L)
-                    __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
+                __atomic_exchange_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
             } else {
                 uint8_t expected = 0;
                 __atomic_compare_exchange_n(&s->binding, &expected, STB_WEAK, 1,
@@ -506,7 +456,6 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->common_align = align;
             s->binding = bind;
         }
-        if (L) __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
     } else if (shndx == SHN_ABS) {
         int replace_abs = 0;
         if (s->state == 1 && s->is_abs) {
@@ -552,9 +501,7 @@ void sym_register_object(InputFile *f) {
     else if (want_cap > sym_cap) sym_rehash_to(want_cap);
     typedef struct {
         const char *name;
-        uint64_t key;
-        Symbol *hit;
-        uint32_t idx, len, ci;
+        uint32_t idx, len;
         uint64_t hash;
     } PreSym;
     PreSym pre[128];
@@ -562,9 +509,9 @@ void sym_register_object(InputFile *f) {
     while (i < n) {
         size_t end = MIN(n, i + ARRAY_SIZE(pre));
         size_t np = 0;
-        /* Resolve a batch of names: a cached intern hit skips the hash and
-           table probe entirely, a miss hashes and prefetches its hash slot
-           so the table miss overlaps with hashing the following names. */
+        /* Resolve a batch of names: each name is hashed and its table slot
+           prefetched so the probe miss overlaps with hashing the following
+           names. */
         for (size_t j = i; j < end; j++) {
             Elf64_Sym *es = &f->syms[j];
             if (es->st_name == 0) continue;
@@ -572,37 +519,28 @@ void sym_register_object(InputFile *f) {
             const char *name = f->strtab + es->st_name;
             if (!name[0]) continue;
             if (L->nwrap_syms) {
-                const char *mapped = sym_wrap_name(name, input_sym_shndx(f, es) == SHN_UNDEF);
+                uint32_t bshndx = es->st_shndx;
+                if (bshndx == SHN_XINDEX) bshndx = input_sym_shndx(f, es);
+                const char *mapped = sym_wrap_name(name, bshndx == SHN_UNDEF);
                 if (mapped != name) name = mapped;
             }
             size_t nlen = strlen(name);
-            uint64_t key = sym_cache_key(name, nlen);
-            uint32_t ci = sym_cache_index(key, nlen);
-            Symbol *hit = sym_cache_get(name, nlen, key, ci);
+            uint64_t h = hash_bytes(name, nlen);
             pre[np].name = name;
             pre[np].idx = (uint32_t)j;
             pre[np].len = (uint32_t)nlen;
-            pre[np].key = key;
-            pre[np].ci = ci;
-            pre[np].hit = hit;
-            if (!hit) {
-                uint64_t h = hash_bytes(name, nlen);
-                pre[np].hash = h;
-                __builtin_prefetch(&sym_slots[h & (sym_cap - 1)], 1, 2);
-            }
+            pre[np].hash = h;
+            __builtin_prefetch(&sym_slots[h & (sym_cap - 1)], 1, 2);
             np++;
         }
         for (size_t k = 0; k < np; k++) {
-            Symbol *s = pre[k].hit;
-            if (!s) {
-                s = sym_find_raw(pre[k].name, pre[k].len, pre[k].hash, 1);
-                sym_cache_put(pre[k].ci, pre[k].len, pre[k].key, s);
-            }
+            Symbol *s = sym_find_raw(pre[k].name, pre[k].len, pre[k].hash, 1);
             sym_register_one(f, pre[k].idx, pre[k].name, pre[k].len, s);
         }
         i = end;
     }
     tls_flush_new_syms();
+    if (L) __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
 }
 
 /* archive probing: does this member define a symbol we still need? */
@@ -1357,51 +1295,6 @@ static int sym_name_cmp(const void *pa, const void *pb) {
     return strcmp(a->name, b->name);
 }
 
-static void sym_sort_canon(Symbol **all, size_t n) {
-    if (n <= 1) return;
-    typedef struct { uint64_t key; Symbol *sym; } SymKey;
-    SymKey *a = xmalloc(n * sizeof(SymKey));
-    SymKey *b = xmalloc(n * sizeof(SymKey));
-    for (size_t i = 0; i < n; i++) {
-        a[i].key = all[i]->canon_min;
-        a[i].sym = all[i];
-    }
-    uint64_t mx = 0;
-    for (size_t i = 0; i < n; i++)
-        if (a[i].key > mx) mx = a[i].key;
-    int passes = 0;
-    while (mx) { passes++; mx >>= 16; }
-    if (!passes) passes = 1;
-    size_t *count = xmalloc(65536 * sizeof(size_t));
-    for (int pi = 0; pi < passes; pi++) {
-        int shift = pi * 16;
-        memset(count, 0, 65536 * sizeof(size_t));
-        for (size_t i = 0; i < n; i++)
-            count[(a[i].key >> shift) & 0xffff]++;
-        size_t sum = 0;
-        for (int bkt = 0; bkt < 65536; bkt++) {
-            size_t c = count[bkt];
-            count[bkt] = sum;
-            sum += c;
-        }
-        for (size_t i = 0; i < n; i++)
-            b[count[(a[i].key >> shift) & 0xffff]++] = a[i];
-        SymKey *t = a;
-        a = b;
-        b = t;
-    }
-    free(count);
-    for (size_t i = 0; i < n; i++) all[i] = a[i].sym;
-    free(a);
-    free(b);
-    for (size_t i = 0; i < n;) {
-        size_t j = i + 1;
-        while (j < n && all[j]->canon_min == all[i]->canon_min) j++;
-        if (j - i > 1) qsort(all + i, j - i, sizeof(Symbol *), sym_name_cmp);
-        i = j;
-    }
-}
-
 typedef struct { Symbol **v; size_t n, cap; } SymVec;
 
 typedef struct {
@@ -1432,13 +1325,25 @@ void sym_finalize(Link *l) {
         sym_list_built = 1;
         Symbol **all = xmalloc((nsyms_total + 1) * sizeof(Symbol *));
         size_t n = 0;
+        for (size_t oi = 0; oi < l->nordered; oi++) {
+            InputFile *f = l->ordered[oi];
+            if (!f->is_obj || !f->symmap) continue;
+            for (size_t i = 1; i < f->nsyms; i++) {
+                Symbol *s = f->symmap[i];
+                if (!s || s->list_mark) continue;
+                s->list_mark = 1;
+                all[n++] = s;
+            }
+        }
+        size_t nmarked = n;
         for (size_t i = 0; i < sym_cap; i++) {
             if (!sym_slots[i].meta) continue;
             Symbol *s = sym_slots[i].ptr;
-            if (!s) continue;
+            if (!s || s->list_mark) continue;
             all[n++] = s;
         }
-        sym_sort_canon(all, n);
+        if (n > nmarked)
+            qsort(all + nmarked, n - nmarked, sizeof(Symbol *), sym_name_cmp);
         l->sym_all = all;
         l->nsym_all = n;
     }

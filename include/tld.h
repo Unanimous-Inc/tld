@@ -432,6 +432,7 @@ struct Symbol {
     uint32_t unresolved_live : 1;
     uint32_t is_abs : 1;
     uint32_t dso_ver_hidden : 1; /* non-default version from the providing DSO */
+    uint32_t list_mark : 1;      /* seen while building the canonical symbol list */
     uint32_t ver_idx : 16;     /* version definition index, 0 if none */
     uint16_t dso_ver_idx;      /* output .gnu.version index for the needed version */
     union {
@@ -756,6 +757,7 @@ void sym_stats_disable(void);
 void sym_reset(void);
 void sym_reserve(Link *l, size_t total_syms, size_t global_entries);
 void sym_assign_batch(InputFile **batch, size_t n);
+void sym_serial_begin(void);
 Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);
