@@ -287,8 +287,27 @@ static void map_item_task(void *arg, size_t idx) {
     struct stat st;
     if (fstat(fd, &st) < 0) { it->err = errno; close(fd); it->ok = 0; return; }
     size_t sz = (size_t)st.st_size;
-    uint8_t *buf = thread_alloc(sz ? sz : 1);
+    size_t want = sz < 8 ? sz : 8;
+    uint8_t *buf = thread_alloc(want ? want : 1);
     size_t done = 0;
+    while (done < want) {
+        ssize_t r = read(fd, buf + done, want - done);
+        if (r < 0) { if (errno == EINTR) continue; it->err = errno; close(fd); it->ok = 0; return; }
+        if (r == 0) break;
+        done += (size_t)r;
+    }
+    if (done == 8 && archive_magic(buf, 8)) {
+        close(fd);
+        it->data = buf;
+        it->size = 8;
+        it->ok = 1;
+        return;
+    }
+    if (want < sz) {
+        uint8_t *full = thread_alloc(sz ? sz : 1);
+        memcpy(full, buf, done);
+        buf = full;
+    }
     while (done < sz) {
         ssize_t r = read(fd, buf + done, sz - done);
         if (r < 0) { if (errno == EINTR) continue; it->err = errno; close(fd); it->ok = 0; return; }
