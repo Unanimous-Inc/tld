@@ -722,9 +722,9 @@ void build_outbuf(Link *l) {
         else if (l->opt.mmap_output_mode == 1) writing = 0;
         else if (mode && strcmp(mode, "write") == 0) writing = 1;
         else if (mode && strcmp(mode, "mmap") == 0) writing = 0;
-        else if (fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BTRFS_SUPER_MAGIC) writing = 1;
+        else if (l->file_size < (64u << 20) && fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BTRFS_SUPER_MAGIC) writing = 1;
         if (writing) {
-            /* btrfs with compression pays more when the output is dirtied
+            /* btrfs with compression pays more when a small output is dirtied
                through a shared mapping than for one buffered write. */
             l->out_fd = fd;
             l->outbuf = huge_alloc(mapsize);
