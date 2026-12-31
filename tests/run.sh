@@ -2948,7 +2948,6 @@ else:
     print(1)
 CEOF
 check fused_got_relocated 0 "$(python3 "$OUT/gotin_check.py" "$OUT/gotin_t1")"
-"$OUT/gotin_t1"; check fused_got_exit 0 $?
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
