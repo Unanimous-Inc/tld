@@ -32,7 +32,8 @@ static uint64_t mem_resolve_entry(Link *l, const char *entry) {
 
 /* Emit the ELF header, program headers and section headers into l->outbuf.
  * Section contents are already in place (build_outbuf / reloc_apply). */
-void link_build_image(Link *l) {
+void link_build_headers(Link *l) {
+    l->headers_written = 1;
     OutSection *os = l->os;
 
     if (l->opt.entry) l->entry_addr = mem_resolve_entry(l, l->opt.entry);
@@ -182,7 +183,7 @@ void link_build_image(Link *l) {
     free(ph);
 
     /* section headers */
-    if (l->shnum == 0) { build_id_finalize(l); return; }
+    if (l->shnum == 0) return;
     Elf64_Shdr *sh = (Elf64_Shdr *)(l->outbuf + l->shoff);
     memset(sh, 0, l->shnum * sizeof(Elf64_Shdr));
     for (int id = 0; id < l->nos; id++) {
@@ -233,7 +234,12 @@ void link_build_image(Link *l) {
         s->sh_addralign = 8;
         s->sh_entsize = sizeof(Elf64_Rela);
     }
+}
+
+void link_build_image(Link *l) {
+    if (!l->headers_written) link_build_headers(l);
     build_id_finalize(l);
+    if (l->shnum == 0) return;
     if (l->machine == EM_S390) s390x_bswap_image(l);
     if (l->machine == EM_PPC64) ppc64_endian_fixup(l);
     if (l->machine == EM_SPARCV9) elf64_be_endian_fixup(l);

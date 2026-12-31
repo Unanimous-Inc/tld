@@ -2916,5 +2916,40 @@ ar rcs "$OUT/symbatch/libmany.a" "$OUT/symbatch/m1.o" "$OUT/symbatch/m2.o"
     -o "$OUT/symbatch/prog" "${CRT_PIE[@]}" "$OUT/symbatch/main.o" -lc "${CRT_PIE_END[@]}"
 check sym_batch_over_cap "$("$OUT/symbatch/prog")" "symbatch 1 5000"
 
+# 44. an input section relocated by the fused copy+reloc pass, in an output
+# section that also receives a generated image, is not overwritten by it
+cat > "$OUT/gotin.S" <<'CEOF'
+.globl _start
+.text
+_start: ret
+.section .got,"aw",@progbits
+.quad _start
+.quad _start+1
+CEOF
+"$GCC" -c -o "$OUT/gotin.o" "$OUT/gotin.S"
+"$TLD" --threads 1 -o "$OUT/gotin_t1" "$OUT/gotin.o"
+"$TLD" --threads 4 -o "$OUT/gotin_t4" "$OUT/gotin.o"
+if cmp -s "$OUT/gotin_t1" "$OUT/gotin_t4"; then check fused_got_threads 0 0; else check fused_got_threads 0 1; fi
+cat > "$OUT/gotin_check.py" <<'CEOF'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+shoff, = struct.unpack_from("<Q", d, 40)
+shentsize, shnum, shstrndx = struct.unpack_from("<HHH", d, 58)
+shstr_off, shstr_size = struct.unpack_from("<QQ", d, shoff + shstrndx * shentsize + 24)
+shstr = d[shstr_off:shstr_off + shstr_size]
+for i in range(shnum):
+    o = shoff + i * shentsize
+    no, = struct.unpack_from("<I", d, o)
+    nm = shstr[no:shstr.find(b"\0", no)]
+    if nm == b".got":
+        off, sz = struct.unpack_from("<QQ", d, o + 24)
+        a, b = struct.unpack_from("<QQ", d, off)
+        print(0 if a and b == a + 1 else 1)
+        break
+else:
+    print(1)
+CEOF
+check fused_got_relocated 0 "$(python3 "$OUT/gotin_check.py" "$OUT/gotin_t1")"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
