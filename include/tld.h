@@ -633,10 +633,12 @@ typedef struct Link {
 extern Link *L;
 extern OutSection *OS;
 
-/* pool.c: worker pool contract.  pool_init(0) (--no-threads) runs every
-   task inline on the calling thread; pool_parallel() runs fn(arg, idx) for
-   each idx in [0, n) on the pool and returns after all tasks finished, so
-   results must be written to per-index storage.  pool_parallel_ordered()
+/* pool.c: worker pool contract.  pool_resolve_threads(0) sizes the pool to
+   min(logical CPUs, physical cores), capped at 64 participants (caller plus
+   helpers); pool_init takes the helper count.  pool_init(0) (--no-threads)
+   runs every task inline on the calling thread; pool_parallel() runs
+   fn(arg, idx) for each idx in [0, n) on the pool and returns after all
+   tasks finished, so results must be written to per-index storage.  pool_parallel_ordered()
    runs every fn(arg, idx) for idx in [0, n) first (on the pool when workers
    exist, inline otherwise) and only then commit(arg, idx) for idx = 0..n-1
    in ascending order on the calling thread.  fn must not depend on commit's
@@ -645,6 +647,10 @@ extern OutSection *OS;
    belongs in commit, and commit may read any task's per-index result.  The
    observable order and results are identical for every thread count and
    schedule. */
+int pool_cpu_threads(void);
+int pool_cpu_cores(void);
+int pool_resolve_threads(int requested);
+int pool_resolve_threads_for(int requested, int threads, int cores);
 void pool_init(int nworkers);
 void pool_shutdown(void);
 void pool_parallel(void (*fn)(void *arg, size_t idx), void *arg, size_t n);
