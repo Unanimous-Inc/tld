@@ -152,27 +152,57 @@ typedef struct {
     size_t n;
     uint32_t *out;
     size_t nout, capout;
+    uint32_t *seen;
+    size_t seencap, nseen;
 } GcBatch;
 
-static void gc_push_par(GcState *g, InputSection *is, uint32_t **out,
-                        size_t *nout, size_t *capout) {
-    if (!is || is->discarded || is->outsec < 0) return;
-    uint32_t base;
-    if (!gc_filemap_get(g, is->file, &base)) return;
-    uint32_t id = base + (uint32_t)is->index;
-    if (*nout == *capout) {
-        *capout = *capout ? *capout * 2 : 64;
-        *out = xrealloc(*out, *capout * sizeof(uint32_t));
+static int gc_batch_add(GcBatch *b, uint32_t id) {
+    if (!b->seencap) {
+        b->seencap = 64;
+        b->seen = xcalloc(b->seencap, sizeof(uint32_t));
+    } else if ((b->nseen + 1) * 2 > b->seencap) {
+        size_t cap = b->seencap * 2, mask = cap - 1;
+        uint32_t *seen = xcalloc(cap, sizeof(uint32_t));
+        for (size_t i = 0; i < b->seencap; i++) {
+            uint32_t v = b->seen[i];
+            if (!v) continue;
+            size_t h = ((v - 1) * 2654435761u) & mask;
+            while (seen[h]) h = (h + 1) & mask;
+            seen[h] = v;
+        }
+        free(b->seen);
+        b->seen = seen;
+        b->seencap = cap;
     }
-    (*out)[(*nout)++] = id;
+    size_t mask = b->seencap - 1;
+    size_t h = (id * 2654435761u) & mask;
+    while (b->seen[h]) {
+        if (b->seen[h] == id + 1) return 0;
+        h = (h + 1) & mask;
+    }
+    b->seen[h] = id + 1;
+    b->nseen++;
+    return 1;
 }
 
-static void gc_mark_sym_par(InputFile *f, uint32_t idx, GcState *g,
-                            uint32_t **out, size_t *nout, size_t *capout) {
+static void gc_push_par(GcBatch *b, InputSection *is) {
+    if (!is || is->discarded || is->outsec < 0) return;
+    uint32_t base;
+    if (!gc_filemap_get(b->g, is->file, &base)) return;
+    uint32_t id = base + (uint32_t)is->index;
+    if (!gc_batch_add(b, id)) return;
+    if (b->nout == b->capout) {
+        b->capout = b->capout ? b->capout * 2 : 64;
+        b->out = xrealloc(b->out, b->capout * sizeof(uint32_t));
+    }
+    b->out[b->nout++] = id;
+}
+
+static void gc_mark_sym_par(InputFile *f, uint32_t idx, GcBatch *b) {
     if (idx == 0 || idx >= f->nsyms) return;
     Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
     if (gs) {
-        if (gs->state == 1 && gs->isec) gc_push_par(g, gs->isec, out, nout, capout);
+        if (gs->state == 1 && gs->isec) gc_push_par(b, gs->isec);
         return;
     }
     Elf64_Sym *es = &f->syms[idx];
@@ -182,16 +212,15 @@ static void gc_mark_sym_par(InputFile *f, uint32_t idx, GcState *g,
             shndx = f->sym_xshndx[idx];
         if (shndx == SHN_UNDEF || shndx == SHN_ABS) return;
         if (shndx >= (uint32_t)f->nisec) return;
-        gc_push_par(g, &f->isecs[shndx], out, nout, capout);
+        gc_push_par(b, &f->isecs[shndx]);
         return;
     }
     gs = sym_find(f->strtab + es->st_name);
     if (!gs) return;
-    if (gs->state == 1 && gs->isec) gc_push_par(g, gs->isec, out, nout, capout);
+    if (gs->state == 1 && gs->isec) gc_push_par(b, gs->isec);
 }
 
-static void gc_mark_isec_par(GcRelMap *m, InputSection *is, GcState *g,
-                             uint32_t **out, size_t *nout, size_t *capout) {
+static void gc_mark_isec_par(GcRelMap *m, InputSection *is, GcBatch *b) {
     if (strcmp(is->name, ".eh_frame") == 0) return;
     InputFile *f = is->file;
     if (!m || is->index < 0 || is->index >= f->nisec) return;
@@ -203,7 +232,7 @@ static void gc_mark_isec_par(GcRelMap *m, InputSection *is, GcState *g,
         for (size_t ri = 0; ri < n; ri++) {
             uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
             if (!symidx || symidx >= f->nsyms) continue;
-            gc_mark_sym_par(f, symidx, g, out, nout, capout);
+            gc_mark_sym_par(f, symidx, b);
         }
     }
 }
@@ -213,7 +242,7 @@ static void gc_batch_task(void *arg, size_t idx) {
     for (size_t i = 0; i < b->n; i++) {
         InputSection *is = b->g->all[b->ids[i]];
         gc_mark_isec_par(gc_relmap_find(b->maps, 0, b->tbl, b->tcap, is->file),
-                         is, b->g, &b->out, &b->nout, &b->capout);
+                         is, b);
     }
 }
 
@@ -340,6 +369,7 @@ void gc_sections(Link *l) {
                     g.work[g.nwork++] = id;
                 }
                 free(bb->out);
+                free(bb->seen);
             }
             free(batches);
         } else {
