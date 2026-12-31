@@ -217,6 +217,7 @@ static void be_normalize(InputFile *f) {
     uint8_t *copy = xmalloc(f->size ? f->size : 1);
     memcpy(copy, f->data, f->size);
     f->data = copy;
+    f->data_mmap = 0;
     uint8_t *d = copy;
     uint64_t shoff = be64_dec(d + 40);
     uint16_t shentsize = be16_dec(d + 58);
@@ -444,6 +445,9 @@ static size_t *old_map_sizes;
 static size_t n_old_maps, cap_old_maps;
 
 static void input_defer_unmap(uint8_t *p, size_t n) {
+    long pgsz_l = sysconf(_SC_PAGESIZE);
+    size_t pgsz = pgsz_l > 0 ? (size_t)pgsz_l : 4096;
+    if (!p || n == 0 || ((uintptr_t)p & (pgsz - 1)) != 0) return;
     pthread_mutex_lock(&oldmap_mu);
     for (size_t i = 0; i < n_old_maps; i++) {
         if (old_maps[i] == p) { pthread_mutex_unlock(&oldmap_mu); return; }
@@ -490,10 +494,12 @@ static void crel_expand(InputFile *f) {
         total += (size_t)counts[i];
     }
     size_t rela_bytes = total * sizeof(Elf64_Rela);
-    size_t rela_off = (f->size + 4095) & ~(size_t)4095;
+    long pgsz_l = sysconf(_SC_PAGESIZE);
+    size_t pgsz = pgsz_l > 0 ? (size_t)pgsz_l : 4096;
+    size_t rela_off = (size_t)ALIGN_UP(f->size, pgsz);
     size_t shoff = (rela_off + rela_bytes + 7) & ~(size_t)7;
     size_t shbytes = (size_t)f->nisec * sizeof(Elf64_Shdr);
-    size_t map_len = (shoff + shbytes + 4095) & ~(size_t)4095;
+    size_t map_len = (size_t)ALIGN_UP(shoff + shbytes, pgsz);
     uint8_t *buf = mmap(NULL, map_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (buf == MAP_FAILED) die("mmap: %s", strerror(errno));
     int file_backed = 0;

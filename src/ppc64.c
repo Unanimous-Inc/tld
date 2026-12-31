@@ -824,6 +824,7 @@ void elf64_be_normalize(InputFile *f) {
     uint8_t *copy = xmalloc(f->size ? f->size : 1);
     memcpy(copy, f->data, f->size);
     f->data = copy;
+    f->data_mmap = 0;
     uint8_t *d = copy;
     be_swap_ehdr(d);
     Elf64_Ehdr *eh = (Elf64_Ehdr *)d;
