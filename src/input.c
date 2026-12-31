@@ -279,6 +279,7 @@ int parse_elf_file(InputFile *f) {
         f->shstr = "";
 
     if (f->is_obj) {
+        Elf64_Shdr *shndx_sh = NULL;
         f->isecs = thread_alloc((size_t)f->nisec * sizeof(InputSection));
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
@@ -331,9 +332,16 @@ int parse_elf_file(InputFile *f) {
                     f->strtab_size = f->shdrs[sh->sh_link].sh_size;
                 }
             }
+            if (sh->sh_type == SHT_SYMTAB_SHNDX && !shndx_sh &&
+                sh->sh_link < (uint32_t)f->nisec &&
+                f->shdrs[sh->sh_link].sh_type == SHT_SYMTAB &&
+                f->shdrs[sh->sh_link].sh_offset <= f->size &&
+                sh->sh_offset <= f->size)
+                shndx_sh = sh;
             if (sh->sh_type != SHT_NULL && sh->sh_type != SHT_SYMTAB &&
                 sh->sh_type != SHT_STRTAB && sh->sh_type != SHT_RELA &&
-                sh->sh_type != SHT_REL && sh->sh_type != SHT_GROUP) {
+                sh->sh_type != SHT_REL && sh->sh_type != SHT_GROUP &&
+                sh->sh_type != SHT_SYMTAB_SHNDX) {
                 if (sh->sh_flags & SHF_ALLOC) {
                     is->outsec = outsec_for_input(is->name, is->flags, is->type);
                 } else if (strncmp(is->name, ".debug", 6) == 0 ||
@@ -347,19 +355,9 @@ int parse_elf_file(InputFile *f) {
             /* object with no symbol table is effectively empty */
         }
         if (f->nsyms && !f->strtab) die("%s: symbol table without string table", f->path);
-        if (f->syms) {
-            for (int i = 0; i < f->nisec; i++) {
-                Elf64_Shdr *sh = &f->shdrs[i];
-                if (sh->sh_type != SHT_SYMTAB_SHNDX) continue;
-                if (sh->sh_link >= (uint32_t)f->nisec) continue;
-                Elf64_Shdr *ss = &f->shdrs[sh->sh_link];
-                if (ss->sh_type != SHT_SYMTAB) continue;
-                if (ss->sh_offset <= f->size && sh->sh_offset <= f->size) {
-                    f->sym_xshndx = (const uint32_t *)(f->data + sh->sh_offset);
-                    f->sym_nxshndx = sh->sh_size / 4;
-                    break;
-                }
-            }
+        if (f->syms && shndx_sh) {
+            f->sym_xshndx = (const uint32_t *)(f->data + shndx_sh->sh_offset);
+            f->sym_nxshndx = shndx_sh->sh_size / 4;
         }
         if (f->nsyms) {
             f->symmap = thread_alloc(f->nsyms * sizeof(Symbol *));
