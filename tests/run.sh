@@ -962,11 +962,17 @@ check script_provide_no_override 0 $?
 grep -qE '0000000000401014 .* ABS script_text_end' "$OUT/check.out"
 check script_provide_referenced 0 $?
 
-# 35. both output paths (shared map and buffered write) produce a working binary
-for mode in mmap write; do
+# 35. every output path (shared map, buffered write, and the chunked writev
+# fallback used when the output cannot be mapped) produces a working binary
+for mode in mmap write fallback; do
     TLD_OUTBUF="$mode" "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/hello_$mode" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
     check "output_$mode" "$("$OUT/hello_$mode")" "hello from tld"
 done
+head -c 200000 /dev/zero > "$OUT/hello_fallback_trunc"; chmod +x "$OUT/hello_fallback_trunc"
+TLD_OUTBUF=fallback "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/hello_fallback_trunc" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
+check output_fallback_truncate "$("$OUT/hello_fallback_trunc")" "hello from tld"
+[[ "$(stat -c %s "$OUT/hello_fallback_trunc")" -lt 200000 ]]
+check output_fallback_truncate_size 0 $?
 
 # 36. linking over a larger existing file truncates it
 head -c 200000 /dev/zero > "$OUT/hello_trunc"; chmod +x "$OUT/hello_trunc"
