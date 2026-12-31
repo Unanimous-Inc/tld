@@ -375,9 +375,16 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->binding = bind;
         }
     } else if (shndx == SHN_ABS) {
-        if (s->state == 0 || s->state == 3 || s->state == 2 ||
-            (s->state == 1 && s->abs_sec == SHN_ABS &&
-             file_ord(f) < file_ord(s->file))) {
+        int replace_abs = 0;
+        if (s->state == 1 && s->abs_sec == SHN_ABS) {
+            int old_weak = s->binding == STB_WEAK;
+            int new_weak = bind == STB_WEAK;
+            if (old_weak && !new_weak)
+                replace_abs = 1;
+            else if (old_weak == new_weak && file_ord(f) < file_ord(s->file))
+                replace_abs = 1;
+        }
+        if (s->state == 0 || s->state == 3 || s->state == 2 || replace_abs) {
             s->state = 1;
             s->file = f;
             s->isec = NULL;
