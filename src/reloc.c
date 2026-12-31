@@ -501,7 +501,7 @@ static void alloc_global_got_slot(Link *l, Symbol *gs) {
         d->sym = gs;
         d->got_kind = 1;
         d->got_off = 8 * (uint64_t)got;
-    } else if ((gs->state == 1 || gs->state == 3 ||
+    } else if ((gs->state == 1 || gs->state == 3 || gs->state == 4 ||
                 (gs->state == 5 && gs->start_stop)) &&
                (dynamic || gs->type == STT_GNU_IFUNC)) {
         DynReloc *d = add_dynrel(l, 0);

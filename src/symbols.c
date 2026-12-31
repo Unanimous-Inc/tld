@@ -343,13 +343,13 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             else if (__atomic_load_n(&s->binding, __ATOMIC_RELAXED) == 0)
                 __atomic_store_n(&s->binding, STB_WEAK, __ATOMIC_RELAXED);
         }
-        if (type != STT_NOTYPE) {
-            uint8_t old = __atomic_load_n(&s->type, __ATOMIC_RELAXED);
-            while (old == STT_NOTYPE || type < old) {
-                if (__atomic_compare_exchange_n(&s->type, &old, type, 0,
-                                                __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-                    break;
-            }
+        if (type != STT_NOTYPE &&
+            __atomic_load_n(&s->type, __ATOMIC_RELAXED) != type) {
+            sym_lock(s);
+            if (s->state == 0 &&
+                (s->type == STT_NOTYPE || type < s->type))
+                s->type = type;
+            sym_unlock(s);
         }
         return;
     }
