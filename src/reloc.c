@@ -742,6 +742,7 @@ typedef struct {
     const Elf64_Rela *rels;
     size_t n;
     uint64_t out_addr;
+    uint64_t target_size;
     char *err;   /* set only when the task fails */
 } RelaTask;
 
@@ -780,15 +781,15 @@ static void apply_rela_task(RelaTask *t) {
     Link *l = t->l;
     InputFile *f = t->f;
     InputSection *target = t->target;
-    OutSection *tos = &l->os[target->outsec];
     const Elf64_Rela *rels = t->rels;
     size_t n = t->n;
     uint64_t got_base = l->os[OS_GOT].vaddr;
-    uint64_t out_vaddr = tos->vaddr + target->out_off;
+    uint64_t out_vaddr = t->out_addr;
+    uint64_t target_size = t->target_size;
     if (out_vaddr < l->base_addr)
         die("internal: relocation target outside output");
     uint64_t sec_off = out_vaddr - l->base_addr;
-    if (sec_off > l->outbuf_size || target->size > l->outbuf_size - sec_off)
+    if (sec_off > l->outbuf_size || target_size > l->outbuf_size - sec_off)
         die("internal: relocation target outside output");
     uint8_t *out_base = l->outbuf + sec_off;
     for (size_t ri = 0; ri < n; ri++) {
@@ -821,7 +822,7 @@ static void apply_rela_task(RelaTask *t) {
                             __builtin_prefetch(&f->isecs[shndx], 0, 1);
                     }
                 }
-                uint64_t Pn = tos->vaddr + target->out_off + rn->r_offset;
+                uint64_t Pn = out_vaddr + rn->r_offset;
                 if (Pn >= l->base_addr && Pn - l->base_addr < l->outbuf_size)
                     __builtin_prefetch(l->outbuf + (Pn - l->base_addr), 1, 1);
             }
@@ -888,10 +889,10 @@ static void apply_rela_task(RelaTask *t) {
 
         uint32_t width = relax_kind ? 4 : reloc_write_width(type);
         if (width && (r->r_offset < (relax_kind ? 2u : 0u) ||
-                      width > target->size || r->r_offset > target->size - width))
+                      width > target_size || r->r_offset > target_size - width))
             die("%s: relocation offset %llu outside section %s (size %llu)",
                 f->path, (unsigned long long)r->r_offset, target->name,
-                (unsigned long long)target->size);
+                (unsigned long long)target_size);
 
         uint64_t val64 = 0;
         int64_t sval = 0;
@@ -1043,6 +1044,7 @@ void reloc_apply(Link *l) {
                 .rels = (const Elf64_Rela *)(f->data + rsh->sh_offset),
                 .n = rsh->sh_size / sizeof(Elf64_Rela),
                 .out_addr = l->os[target->outsec].vaddr + target->out_off,
+                .target_size = target->size,
             };
         }
     }
