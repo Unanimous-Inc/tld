@@ -2773,5 +2773,28 @@ check duplicate_archive_run "$("$OUT/arch_dup")" "arch 42"
     "$OUT/libarch.a" "$OUT/libarch.a" -lc "${CRT_PIE_END[@]}"
 check duplicate_archive_plain_run "$("$OUT/arch_dup2")" "arch 42"
 
+# 43. a whole-archive batch larger than the initial symbol table grows up front
+# instead of filling the table while its members register in parallel
+mkdir -p "$OUT/symbatch"
+for i in 1 2; do
+    {
+        for j in $(seq 1 5000); do
+            echo "int symbatch_${i}_${j}(void) { return ${j}; }"
+        done
+    } > "$OUT/symbatch/m$i.c"
+    "$GCC" -c -fPIE -O0 "$OUT/symbatch/m$i.c" -o "$OUT/symbatch/m$i.o"
+done
+cat > "$OUT/symbatch/main.c" <<'CEOF'
+#include <stdio.h>
+int symbatch_1_1(void);
+int symbatch_2_5000(void);
+int main(void) { printf("symbatch %d %d\n", symbatch_1_1(), symbatch_2_5000()); return 0; }
+CEOF
+"$GCC" -c -fPIE -O0 "$OUT/symbatch/main.c" -o "$OUT/symbatch/main.o"
+ar rcs "$OUT/symbatch/libmany.a" "$OUT/symbatch/m1.o" "$OUT/symbatch/m2.o"
+"$TLD" -pie --whole-archive "$OUT/symbatch/libmany.a" --no-whole-archive --dynamic-linker "$DL" \
+    -o "$OUT/symbatch/prog" "${CRT_PIE[@]}" "$OUT/symbatch/main.o" -lc "${CRT_PIE_END[@]}"
+check sym_batch_over_cap "$("$OUT/symbatch/prog")" "symbatch 1 5000"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
