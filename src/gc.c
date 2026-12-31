@@ -76,7 +76,7 @@ static void gc_mark_sym(InputFile *f, uint32_t idx, GcState *g) {
     if (idx == 0 || idx >= f->nsyms) return;
     Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
     if (gs) {
-        if (gs->state == 1 && gs->isec) gc_push(q, gs->isec);
+        if (gs->state == 1 && gs->isec) gc_push(g, gs->isec);
         return;
     }
     Elf64_Sym *es = &f->syms[idx];
