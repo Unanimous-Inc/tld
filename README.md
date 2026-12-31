@@ -9,7 +9,13 @@ against lld, mold, gold and bfd on `beasted`.
 make
 ```
 
-The build needs a C11 compiler and GNU make. The binary is `tld`.
+The build needs a C11 compiler and GNU make. The binary is `tld`. The default
+optimization and debug flags are `-O3 -g -march=native`; on `beasted` these were
+the best of the flags tried on the release links, with `-flto` giving no
+measurable gain (CPU time within noise and slightly higher on `firefox-release`
+and `clang-release`). A `-static` build fails to link on hosts without the
+static `libz.a` and `libzstd.a` archives installed, because `-static` restricts
+the `-lz`/`-lzstd` search to those archives.
 
 The default release build uses `-O3` and profile-guided optimization: it
 builds an instrumented linker, runs `tests/run.sh` with it to collect the
