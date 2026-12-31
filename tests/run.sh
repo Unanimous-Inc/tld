@@ -2649,5 +2649,11 @@ TLD_PROFILE=1 "$TLD" -r -o "$OUT/prof_r.o" "$OUT/reloc_a.o" "$OUT/reloc_b.o" 2> 
 prof_r_phases=$(awk '/^tld-phase /{printf "%s ", $2}' "$OUT/prof_r.err")
 check profile_relocatable_phases "$prof_r_phases" "map parse resolve gc merge reloc write close committed "
 
+# mold benchmark guard (opt-in: needs the external mold bench suite and mold;
+# TLD_BENCH_WORKLOAD selects the workload, default firefox-release)
+if [[ "${TLD_BENCH_GUARD:-0}" = "1" ]]; then
+    if python3 tests/bench_guard.py "$TLD"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
