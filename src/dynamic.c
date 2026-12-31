@@ -128,59 +128,43 @@ void dyn_prepare(Link *l) {
             for (size_t i = 0; i < n; i++) l->dynsyms[i]->dynsym_idx = (int)(i + 1);
         }
     }
-    Buf str = {0};
-    buf_append_u8(&str, 0);
+    StrIntern str;
+    str_intern_init(&str);
     if (l->opt.soname) {
-        l->soname_off = (uint32_t)str.len;
-        buf_append_str(&str, l->opt.soname);
-        buf_append_u8(&str, 0);
+        l->soname_off = str_intern_add(&str, l->opt.soname, strlen(l->opt.soname));
     }
     for (size_t i = 0; i < l->nneeded; i++) {
-        l->needed_off[i] = str.len;
-        buf_append_str(&str, l->needed[i]);
-        buf_append_u8(&str, 0);
+        l->needed_off[i] = str_intern_add(&str, l->needed[i], strlen(l->needed[i]));
     }
     if (l->opt.rpath && *l->opt.rpath) {
-        l->rpath_off = (uint32_t)str.len;
-        buf_append_str(&str, l->opt.rpath);
-        buf_append_u8(&str, 0);
+        l->rpath_off = str_intern_add(&str, l->opt.rpath, strlen(l->opt.rpath));
     }
     if (l->opt.nfilters) {
         l->filter_offs = thread_alloc(l->opt.nfilters * sizeof(uint32_t));
-        for (size_t i = 0; i < l->opt.nfilters; i++) {
-            l->filter_offs[i] = (uint32_t)str.len;
-            buf_append_str(&str, l->opt.filters[i]);
-            buf_append_u8(&str, 0);
-        }
+        for (size_t i = 0; i < l->opt.nfilters; i++)
+            l->filter_offs[i] = str_intern_add(&str, l->opt.filters[i], strlen(l->opt.filters[i]));
     }
     if (l->opt.nauxiliaries) {
         l->aux_offs = thread_alloc(l->opt.nauxiliaries * sizeof(uint32_t));
-        for (size_t i = 0; i < l->opt.nauxiliaries; i++) {
-            l->aux_offs[i] = (uint32_t)str.len;
-            buf_append_str(&str, l->opt.auxiliaries[i]);
-            buf_append_u8(&str, 0);
-        }
+        for (size_t i = 0; i < l->opt.nauxiliaries; i++)
+            l->aux_offs[i] = str_intern_add(&str, l->opt.auxiliaries[i], strlen(l->opt.auxiliaries[i]));
     }
     if (l->opt.audit && *l->opt.audit) {
-        l->audit_off = (uint32_t)str.len;
-        buf_append_str(&str, l->opt.audit);
-        buf_append_u8(&str, 0);
+        l->audit_off = str_intern_add(&str, l->opt.audit, strlen(l->opt.audit));
     }
     if (l->opt.depaudit && *l->opt.depaudit) {
-        l->depaudit_off = (uint32_t)str.len;
-        buf_append_str(&str, l->opt.depaudit);
-        buf_append_u8(&str, 0);
+        l->depaudit_off = str_intern_add(&str, l->opt.depaudit, strlen(l->opt.depaudit));
     }
     for (size_t i = 0; i < l->ndynsyms; i++) {
         Symbol *s = l->dynsyms[i];
+        const char *nm = sym_dyn_name(s);
         s->dynsym_idx = (int)(i + 1);
-        s->dynstr_off = (uint32_t)str.len;
-        buf_append_str(&str, sym_dyn_name(s));
-        buf_append_u8(&str, 0);
+        s->dynstr_off = str_intern_add(&str, nm, nm == s->name ? s->name_len : strlen(nm));
     }
-    version_prepare(l, &str);
-    os[OS_DYNSTR].gen = str;
-    os[OS_DYNSTR].size = str.len;
+    version_prepare(l, &str.buf);
+    os[OS_DYNSTR].gen = str.buf;
+    os[OS_DYNSTR].size = str.buf.len;
+    free(str.ents);
 
     /* SysV .hash */
     if (l->opt.hash_sysv) {

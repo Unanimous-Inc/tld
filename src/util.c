@@ -473,3 +473,46 @@ uint64_t hash_u64(uint64_t x) {
     x ^= x >> 33;
     return x;
 }
+
+void str_intern_init(StrIntern *si) {
+    memset(si, 0, sizeof(*si));
+    buf_append_u8(&si->buf, 0);
+}
+
+static void str_intern_grow(StrIntern *si) {
+    size_t ncap = si->cap ? si->cap * 2 : 1024;
+    StrInternEnt *ne = xcalloc(ncap, sizeof(*ne));
+    size_t mask = ncap - 1;
+    for (size_t i = 0; i < si->cap; i++) {
+        StrInternEnt *e = &si->ents[i];
+        if (!e->len) continue;
+        size_t j = e->hash & mask;
+        while (ne[j].len) j = (j + 1) & mask;
+        ne[j] = *e;
+    }
+    free(si->ents);
+    si->ents = ne;
+    si->cap = ncap;
+}
+
+uint32_t str_intern_add(StrIntern *si, const char *s, size_t len) {
+    if (!len) return 0;
+    uint32_t h = hash_bytes(s, len);
+    if (!si->cap || (si->n + 1) * 10 > si->cap * 7) str_intern_grow(si);
+    size_t mask = si->cap - 1;
+    size_t i = h & mask;
+    while (si->ents[i].len) {
+        StrInternEnt *e = &si->ents[i];
+        if (e->hash == h && e->len == len && memcmp(si->buf.p + e->off, s, len) == 0)
+            return e->off;
+        i = (i + 1) & mask;
+    }
+    uint32_t off = (uint32_t)si->buf.len;
+    buf_append(&si->buf, s, len);
+    buf_append_u8(&si->buf, 0);
+    si->ents[i].hash = h;
+    si->ents[i].off = off;
+    si->ents[i].len = (uint32_t)len;
+    si->n++;
+    return off;
+}
