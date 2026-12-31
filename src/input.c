@@ -340,8 +340,7 @@ int parse_elf_file(InputFile *f) {
                 shndx_sh = sh;
             if (sh->sh_type != SHT_NULL && sh->sh_type != SHT_SYMTAB &&
                 sh->sh_type != SHT_STRTAB && sh->sh_type != SHT_RELA &&
-                sh->sh_type != SHT_REL && sh->sh_type != SHT_GROUP &&
-                sh->sh_type != SHT_SYMTAB_SHNDX) {
+                sh->sh_type != SHT_REL && sh->sh_type != SHT_GROUP) {
                 if (sh->sh_flags & SHF_ALLOC) {
                     is->outsec = outsec_for_input(is->name, is->flags, is->type);
                 } else if (strncmp(is->name, ".debug", 6) == 0 ||
