@@ -704,6 +704,37 @@ static inline void write_u32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static inline void write_u16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
 static inline void write_u8(uint8_t *p, uint8_t v) { *p = v; }
 
+static uint32_t reloc_write_width(uint32_t type) {
+    switch (type) {
+    case R_X86_64_64:
+    case R_X86_64_PC64:
+    case R_X86_64_GOT64:
+    case R_X86_64_GOTPC64:
+    case R_X86_64_GOTOFF64:
+    case R_X86_64_SIZE64:
+        return 8;
+    case R_X86_64_PC32:
+    case R_X86_64_PLT32:
+    case R_X86_64_32:
+    case R_X86_64_32S:
+    case R_X86_64_GOTPCREL:
+    case R_X86_64_GOTPCRELX:
+    case R_X86_64_REX_GOTPCRELX:
+    case R_X86_64_GOT32:
+    case R_X86_64_GOTPC32:
+    case R_X86_64_SIZE32:
+        return 4;
+    case R_X86_64_16:
+    case R_X86_64_PC16:
+        return 2;
+    case R_X86_64_8:
+    case R_X86_64_PC8:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 typedef struct {
     Link *l;
     InputFile *f;
@@ -754,10 +785,12 @@ static void reloc_apply_task(void *arg, size_t idx) {
     size_t n = t->n;
     uint64_t got_base = l->os[OS_GOT].vaddr;
     uint64_t out_vaddr = tos->vaddr + target->out_off;
-    if (out_vaddr < l->base_addr ||
-        out_vaddr - l->base_addr + target->size > l->outbuf_size)
+    if (out_vaddr < l->base_addr)
         die("internal: relocation target outside output");
-    uint8_t *out_base = l->outbuf + (out_vaddr - l->base_addr);
+    uint64_t sec_off = out_vaddr - l->base_addr;
+    if (sec_off > l->outbuf_size || target->size > l->outbuf_size - sec_off)
+        die("internal: relocation target outside output");
+    uint8_t *out_base = l->outbuf + sec_off;
     for (size_t ri = 0; ri < n; ri++) {
         if (ri + 1 < n) __builtin_prefetch(&rels[ri + 1], 0, 1);
         const Elf64_Rela *r = &rels[ri];
@@ -819,6 +852,13 @@ static void reloc_apply_task(void *arg, size_t idx) {
                 G = got_base;
             }
         }
+
+        uint32_t width = relax_kind ? 4 : reloc_write_width(type);
+        if (width && (r->r_offset < (relax_kind ? 2u : 0u) ||
+                      width > target->size || r->r_offset > target->size - width))
+            die("%s: relocation offset %llu outside section %s (size %llu)",
+                f->path, (unsigned long long)r->r_offset, target->name,
+                (unsigned long long)target->size);
 
         uint64_t val64 = 0;
         int64_t sval = 0;
