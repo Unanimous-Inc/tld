@@ -135,12 +135,28 @@ TLD_REPRO=1 "$TLD" -o "$OUT/repro_env" "$OUT/start.o"
 check repro_env_tar 1 "$(test -f "$OUT/repro_env.tar" && echo 1 || echo 0)"
 
 # 12. in-process link API (tld_link_memory): two in-memory objects, run output
+build_src_test() { # outfile source flags...
+    local out="$1" src="$2"; shift 2
+    local objs=() s o ready=1
+    for s in src/*.c; do
+        case "$s" in */main.c) continue ;; esac
+        o="${s%.c}.o"
+        if [ ! -f "$o" ]; then ready=0; break; fi
+        objs+=("$o")
+    done
+    if [ "$ready" -eq 1 ]; then
+        "$GCC" -pthread -Iinclude "$@" -c "$src" -o "$OUT/$out.o"
+        "$GCC" -pthread -o "$OUT/$out" "$OUT/$out.o" "${objs[@]}" -lz -lzstd -ldl
+    else
+        "$GCC" -pthread -Iinclude "$@" "$src" $(ls src/*.c | grep -v '/main.c$') -o "$OUT/$out" -lz -lzstd
+    fi
+}
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_a.c -o "$OUT/mem_a.o"
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_b.c -o "$OUT/mem_b.o"
-"$GCC" -O0 -pthread -Iinclude tests/mem_link_test.c $(ls src/*.c | grep -v '/main.c$') -o "$OUT/mem_link_test" -lz -lzstd
+build_src_test mem_link_test tests/mem_link_test.c -O0
 check mem_link "$("$OUT/mem_link_test" "$OUT/mem_a.o" "$OUT/mem_b.o")" "mem link ok"
 # worker pool contract: ordered commit, --no-threads equivalence, re-init
-"$GCC" -O1 -pthread -Iinclude tests/pool_ordered_test.c $(ls src/*.c | grep -v '/main.c$') -o "$OUT/pool_ordered_test" -lz -lzstd
+build_src_test pool_ordered_test tests/pool_ordered_test.c -O1
 check pool_ordered_contract "$("$OUT/pool_ordered_test")" "pool ok"
 # 13. relocatable output: merge sections and symbols, keep relocations
 "$GCC" -c -fPIE -O1 tests/progs/reloc_a.c -o "$OUT/reloc_a.o"
