@@ -82,6 +82,46 @@ static uint64_t merge_hash(const void *p, size_t len) {
     return mix64(h);
 }
 
+/* Find the NUL in s[0..maxlen) while hashing the string, including the
+ * terminator when one is present.  Full eight-byte chunks are mixed as a
+ * word; the final partial chunk and the terminator use the same steps in
+ * every path, so the hash depends only on the string's bytes and not on
+ * what follows it. */
+static size_t scan_hash_string(const uint8_t *s, size_t maxlen, uint64_t *out) {
+    uint64_t h = 0x9E3779B97F4A7C15ULL;
+    size_t i = 0;
+    size_t sl;
+    uint64_t partial = 0;
+    size_t k;
+    while (i + 8 <= maxlen) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        uint64_t z = (w - 0x0101010101010101ULL) & ~w & 0x8080808080808080ULL;
+        if (z) {
+            k = (size_t)(__builtin_ctzll(z) >> 3);
+            sl = i + k;
+            partial = k ? (w & ((1ULL << (8 * k)) - 1)) : 0;
+            goto done;
+        }
+        h = (h ^ w) * 0x9E3779B97F4A7C15ULL;
+        h ^= h >> 29;
+        i += 8;
+    }
+    sl = i;
+    while (sl < maxlen && s[sl]) sl++;
+    k = sl - i;
+    for (size_t j = 0; j < k; j++) partial |= (uint64_t)s[i + j] << (8 * j);
+done:
+    h = (h ^ partial) * 0x9E3779B97F4A7C15ULL;
+    h ^= h >> 29;
+    if (sl < maxlen) {
+        h = (h ^ (uint64_t)(k + 1)) * 0x9E3779B97F4A7C15ULL;
+        h ^= h >> 29;
+    }
+    *out = mix64(h);
+    return sl;
+}
+
 static uint64_t group_intern(MergeGroup *g, const void *key, uint32_t len, uint64_t h) {
     if (!g->nslots || (g->nents + 1) * 4 >= g->nslots * 3) {
         size_t ns = g->nslots ? g->nslots * 2 : 256;
@@ -203,10 +243,11 @@ void merge_sections(Link *l) {
                 size_t p = 0;
                 while (p < is->size) {
                     const uint8_t *s = is->data + p;
-                    const uint8_t *nul = memchr(s, 0, is->size - p);
-                    size_t sl = nul ? (size_t)(nul - s) : is->size - p;
-                    size_t keylen = nul ? sl + 1 : sl;
-                    uint64_t h = merge_hash(s, keylen);
+                    size_t maxlen = is->size - p;
+                    uint64_t h;
+                    size_t sl = scan_hash_string(s, maxlen, &h);
+                    int has_nul = sl < maxlen;
+                    size_t keylen = has_nul ? sl + 1 : sl;
                     uint64_t off = group_intern(g, s, (uint32_t)keylen, h);
                     if (n == cap) {
                         cap *= 2;
@@ -216,7 +257,7 @@ void merge_sections(Link *l) {
                     orig[n] = p;
                     map[n] = off;
                     n++;
-                    if (!nul) break;
+                    if (!has_nul) break;
                     p += keylen;
                 }
                 is->merge_map = map;
