@@ -1609,6 +1609,9 @@ void bss_alloc_reserved(Link *l, uint64_t size, uint64_t align, uint64_t *off_ou
 
 void sym_check_undefined(Link *l) {
     if (!nundef_deferred) return;
+    /* --gc-sections marks every deferred symbol a live section references
+       while it walks the live relocations, so an unmarked one is dead. */
+    if (!l->opt.gc_sections)
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->shdrs || !f->symmap || !f->syms) continue;
