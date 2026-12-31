@@ -530,17 +530,25 @@ void version_apply(Link *l) {
             continue;
         }
         ExactEnt *ge = exact_map_find(&vm.global, s->name, s->name_len);
+        ExactEnt *le = exact_map_find(&vm.local, s->name, s->name_len);
         VersionNode *matched = NULL;
         if (ge) matched = wild_match_node(vm.gwild, vm.ngwild, s->name, ge->order);
         if (!matched && ge) matched = ge->node;
-        if (!matched) matched = wild_match_node(vm.gwild, vm.ngwild, s->name, UINT32_MAX);
+        if (!matched && !le)
+            matched = wild_match_node(vm.gwild, vm.ngwild, s->name, UINT32_MAX);
         if (matched) {
             s->ver_idx = matched->index;
             s->ver_hidden = 0;
+            if (s->state == 1 && s->abs_sec != SHN_ABS &&
+                s->visibility != STV_HIDDEN &&
+                (s->binding == STB_GLOBAL || s->binding == STB_WEAK) &&
+                !sym_lib_excluded(l, s)) {
+                sym_ensure_dynsym(l, s);
+                s->is_exported = 1;
+            }
             continue;
         }
         int is_local = 0;
-        ExactEnt *le = exact_map_find(&vm.local, s->name, s->name_len);
         if (le || wild_match_node(vm.lwild, vm.nlwild, s->name, le ? le->order : UINT32_MAX))
             is_local = 1;
         if (is_local) s->ver_local = 1;
@@ -569,83 +577,261 @@ const char *sym_dyn_name(const Symbol *s) {
     return s->ver_base ? s->ver_base : s->name;
 }
 
-void version_prepare(Link *l, Buf *str) {
-    if (!l->verdef_count) return;
-    OutSection *os = l->os;
-    VersionNode *base = NULL, *node = NULL;
-    (void)base;
-    l->ver_base_off = (uint32_t)str->len;
-    buf_append_str(str, l->ver_base_name);
-    buf_append_u8(str, 0);
-    for (VersionNode *v = l->ver_nodes; v; v = v->next) {
-        if (!v->name) continue;
-        v->name_off = (uint32_t)str->len;
-        buf_append_str(str, v->name);
-        buf_append_u8(str, 0);
-    }
-
-    Buf vd = {0};
-    int nent = l->verdef_count;
-    int e = 0;
-
-    /* base definition */
-    {
-        Elf64_Verdef def;
-        memset(&def, 0, sizeof(def));
-        def.vd_version = 1;
-        def.vd_flags = VER_FLG_BASE;
-        def.vd_ndx = 1;
-        def.vd_cnt = 1;
-        def.vd_hash = ver_elf_hash(l->ver_base_name);
-        def.vd_aux = sizeof(Elf64_Verdef);
-        def.vd_next = (e + 1 < nent) ? sizeof(Elf64_Verdef) + sizeof(Elf64_Verdaux) : 0;
-        buf_append(&vd, &def, sizeof(def));
-        Elf64_Verdaux aux;
-        aux.vda_name = l->ver_base_off;
-        aux.vda_next = 0;
-        buf_append(&vd, &aux, sizeof(aux));
-        e++;
-    }
-    for (node = l->ver_nodes; node; node = node->next) {
-        if (!node->name) continue;
-        int cnt = node->parent ? 2 : 1;
-        uint32_t sz = (uint32_t)(sizeof(Elf64_Verdef) + (size_t)cnt * sizeof(Elf64_Verdaux));
-        Elf64_Verdef def;
-        memset(&def, 0, sizeof(def));
-        def.vd_version = 1;
-        def.vd_flags = 0;
-        def.vd_ndx = (uint16_t)node->index;
-        def.vd_cnt = (uint16_t)cnt;
-        def.vd_hash = ver_elf_hash(node->name);
-        def.vd_aux = sizeof(Elf64_Verdef);
-        def.vd_next = (e + 1 < nent) ? sz : 0;
-        buf_append(&vd, &def, sizeof(def));
-        Elf64_Verdaux aux;
-        aux.vda_name = node->name_off;
-        aux.vda_next = node->parent ? sizeof(Elf64_Verdaux) : 0;
-        buf_append(&vd, &aux, sizeof(aux));
-        if (node->parent) {
-            Elf64_Verdaux paux;
-            paux.vda_name = node->parent->name_off;
-            paux.vda_next = 0;
-            buf_append(&vd, &paux, sizeof(paux));
+static int dso_has_verdef_name(InputFile *dso, const char *want, uint32_t *hash) {
+    if (!dso->verdef || !dso->dynstr) return 0;
+    const uint8_t *base = dso->verdef;
+    size_t off = 0;
+    while (off + sizeof(Elf64_Verdef) <= dso->verdef_size) {
+        const Elf64_Verdef *vd = (const Elf64_Verdef *)(base + off);
+        if (vd->vd_version != 1) return 0;
+        if ((vd->vd_ndx & 0x7fff) >= 2 && vd->vd_cnt &&
+            vd->vd_aux <= dso->verdef_size - off) {
+            size_t aoff = off + vd->vd_aux;
+            if (aoff + sizeof(Elf64_Verdaux) <= dso->verdef_size) {
+                const Elf64_Verdaux *aux = (const Elf64_Verdaux *)(base + aoff);
+                if (aux->vda_name < dso->dynstr_size &&
+                    memchr(dso->dynstr + aux->vda_name, '\0',
+                           dso->dynstr_size - aux->vda_name) &&
+                    strcmp(dso->dynstr + aux->vda_name, want) == 0) {
+                    if (hash) *hash = vd->vd_hash;
+                    return 1;
+                }
+            }
         }
-        e++;
+        if (!vd->vd_next || vd->vd_next < sizeof(Elf64_Verdef)) break;
+        off += vd->vd_next;
     }
-    os[OS_GNU_VERSION_D].gen = vd;
-    os[OS_GNU_VERSION_D].size = vd.len;
+    return 0;
+}
 
-    Buf vs = {0};
-    buf_zero(&vs, (l->ndynsyms + 1) * 2);
+void version_prepare(Link *l, Buf *str) {
+    OutSection *os = l->os;
+    if (l->verdef_count) {
+        VersionNode *node = NULL;
+        l->ver_base_off = (uint32_t)str->len;
+        buf_append_str(str, l->ver_base_name);
+        buf_append_u8(str, 0);
+        for (VersionNode *v = l->ver_nodes; v; v = v->next) {
+            if (!v->name) continue;
+            v->name_off = (uint32_t)str->len;
+            buf_append_str(str, v->name);
+            buf_append_u8(str, 0);
+        }
+
+        Buf vd = {0};
+        int nent = l->verdef_count;
+        int e = 0;
+
+        /* base definition */
+        {
+            Elf64_Verdef def;
+            memset(&def, 0, sizeof(def));
+            def.vd_version = 1;
+            def.vd_flags = VER_FLG_BASE;
+            def.vd_ndx = 1;
+            def.vd_cnt = 1;
+            def.vd_hash = ver_elf_hash(l->ver_base_name);
+            def.vd_aux = sizeof(Elf64_Verdef);
+            def.vd_next = (e + 1 < nent) ? sizeof(Elf64_Verdef) + sizeof(Elf64_Verdaux) : 0;
+            buf_append(&vd, &def, sizeof(def));
+            Elf64_Verdaux aux;
+            aux.vda_name = l->ver_base_off;
+            aux.vda_next = 0;
+            buf_append(&vd, &aux, sizeof(aux));
+            e++;
+        }
+        for (node = l->ver_nodes; node; node = node->next) {
+            if (!node->name) continue;
+            int cnt = node->parent ? 2 : 1;
+            uint32_t sz = (uint32_t)(sizeof(Elf64_Verdef) + (size_t)cnt * sizeof(Elf64_Verdaux));
+            Elf64_Verdef def;
+            memset(&def, 0, sizeof(def));
+            def.vd_version = 1;
+            def.vd_flags = 0;
+            def.vd_ndx = (uint16_t)node->index;
+            def.vd_cnt = (uint16_t)cnt;
+            def.vd_hash = ver_elf_hash(node->name);
+            def.vd_aux = sizeof(Elf64_Verdef);
+            def.vd_next = (e + 1 < nent) ? sz : 0;
+            buf_append(&vd, &def, sizeof(def));
+            Elf64_Verdaux aux;
+            aux.vda_name = node->name_off;
+            aux.vda_next = node->parent ? sizeof(Elf64_Verdaux) : 0;
+            buf_append(&vd, &aux, sizeof(aux));
+            if (node->parent) {
+                Elf64_Verdaux paux;
+                paux.vda_name = node->parent->name_off;
+                paux.vda_next = 0;
+                buf_append(&vd, &paux, sizeof(paux));
+            }
+            e++;
+        }
+        os[OS_GNU_VERSION_D].gen = vd;
+        os[OS_GNU_VERSION_D].size = vd.len;
+    }
+
+    /* version requirements for imports resolved from versioned DSOs */
+    size_t ndsos = 0, cdsos = 0, nvers = 0, cvers = 0;
+    struct NeedDso {
+        InputFile *dso;
+        uint32_t fname_off;
+        size_t n;
+    } *dsos = NULL;
+    struct NeedVer {
+        InputFile *dso;
+        const char *name;
+        uint32_t hash;
+        uint32_t name_off;
+        uint16_t index;
+    } *vers = NULL;
+    int next_idx = l->verdef_count ? l->verdef_count + 1 : 2;
+    if (next_idx >= 0x8000) die("too many version definitions");
     for (size_t i = 0; i < l->ndynsyms; i++) {
         Symbol *s = l->dynsyms[i];
-        uint16_t val = VER_NDX_GLOBAL;
-        if (s->ver_idx > 0) {
-            val = (uint16_t)s->ver_idx;
-            if (s->ver_hidden) val |= 0x8000;
+        if ((s->state != 2 && s->state != 4) || !s->dso_ver_name) continue;
+        size_t di = 0;
+        for (; di < ndsos; di++)
+            if (dsos[di].dso == s->dso) break;
+        if (di == ndsos) {
+            if (ndsos == cdsos) {
+                cdsos = cdsos ? cdsos * 2 : 8;
+                dsos = xrealloc(dsos, cdsos * sizeof(*dsos));
+            }
+            InputFile *d = s->dso;
+            const char *fn = d->soname && *d->soname ? d->soname : d->path;
+            if (!d->soname || !*d->soname) {
+                const char *sl = strrchr(fn, '/');
+                if (sl) fn = sl + 1;
+            }
+            dsos[ndsos].dso = d;
+            dsos[ndsos].n = 0;
+            dsos[ndsos].fname_off = (uint32_t)str->len;
+            buf_append_str(str, fn);
+            buf_append_u8(str, 0);
+            ndsos++;
         }
-        buf_put(&vs, (i + 1) * 2, &val, 2);
+        size_t vi = 0;
+        for (; vi < nvers; vi++)
+            if (vers[vi].dso == s->dso && strcmp(vers[vi].name, s->dso_ver_name) == 0)
+                break;
+        if (vi == nvers) {
+            if (nvers == cvers) {
+                cvers = cvers ? cvers * 2 : 16;
+                vers = xrealloc(vers, cvers * sizeof(*vers));
+            }
+            vers[nvers].dso = s->dso;
+            vers[nvers].name = s->dso_ver_name;
+            vers[nvers].hash = s->dso_ver_hash;
+            vers[nvers].name_off = (uint32_t)str->len;
+            buf_append_str(str, s->dso_ver_name);
+            buf_append_u8(str, 0);
+            if (next_idx >= 0x8000) die("too many version requirements");
+            vers[nvers].index = (uint16_t)next_idx++;
+            dsos[di].n++;
+            nvers++;
+        }
+        s->dso_ver_idx = vers[vi].index;
     }
-    os[OS_GNU_VERSION].gen = vs;
-    os[OS_GNU_VERSION].size = vs.len;
+    if (l->os[OS_RELR].present && l->opt.pack_dyn_relocs) {
+        static const char relr_ver[] = "GLIBC_ABI_DT_RELR";
+        for (size_t di = 0; di < l->ndsos; di++) {
+            InputFile *d = l->dsos[di];
+            uint32_t vh = 0;
+            if (!dso_has_verdef_name(d, relr_ver, &vh)) continue;
+            size_t ni = 0;
+            for (; ni < ndsos; ni++)
+                if (dsos[ni].dso == d) break;
+            if (ni == ndsos) {
+                if (ndsos == cdsos) {
+                    cdsos = cdsos ? cdsos * 2 : 8;
+                    dsos = xrealloc(dsos, cdsos * sizeof(*dsos));
+                }
+                const char *fn = d->soname && *d->soname ? d->soname : d->path;
+                if (!d->soname || !*d->soname) {
+                    const char *sl = strrchr(fn, '/');
+                    if (sl) fn = sl + 1;
+                }
+                dsos[ndsos].dso = d;
+                dsos[ndsos].n = 0;
+                dsos[ndsos].fname_off = (uint32_t)str->len;
+                buf_append_str(str, fn);
+                buf_append_u8(str, 0);
+                ndsos++;
+            }
+            size_t vi = 0;
+            for (; vi < nvers; vi++)
+                if (vers[vi].dso == d && strcmp(vers[vi].name, relr_ver) == 0) break;
+            if (vi == nvers) {
+                if (nvers == cvers) {
+                    cvers = cvers ? cvers * 2 : 16;
+                    vers = xrealloc(vers, cvers * sizeof(*vers));
+                }
+                vers[nvers].dso = d;
+                vers[nvers].name = relr_ver;
+                vers[nvers].hash = vh;
+                vers[nvers].name_off = (uint32_t)str->len;
+                buf_append_str(str, relr_ver);
+                buf_append_u8(str, 0);
+                if (next_idx >= 0x8000) die("too many version requirements");
+                vers[nvers].index = (uint16_t)next_idx++;
+                dsos[ni < ndsos ? ni : ndsos - 1].n++;
+                nvers++;
+            }
+            break;
+        }
+    }
+    if (nvers) {
+        Buf vn = {0};
+        for (size_t di = 0; di < ndsos; di++) {
+            struct NeedDso *d = &dsos[di];
+            size_t block = sizeof(Elf64_Verneed) + d->n * sizeof(Elf64_Vernaux);
+            Elf64_Verneed v;
+            memset(&v, 0, sizeof(v));
+            v.vn_version = 1;
+            v.vn_cnt = (uint16_t)d->n;
+            v.vn_file = d->fname_off;
+            v.vn_aux = sizeof(Elf64_Verneed);
+            v.vn_next = (di + 1 < ndsos) ? (uint32_t)block : 0;
+            buf_append(&vn, &v, sizeof(v));
+            size_t k = 0;
+            for (size_t vi = 0; vi < nvers; vi++) {
+                if (vers[vi].dso != d->dso) continue;
+                k++;
+                Elf64_Vernaux a;
+                memset(&a, 0, sizeof(a));
+                a.vna_hash = vers[vi].hash;
+                a.vna_flags = 0;
+                a.vna_other = vers[vi].index;
+                a.vna_name = vers[vi].name_off;
+                a.vna_next = (k < d->n) ? sizeof(Elf64_Vernaux) : 0;
+                buf_append(&vn, &a, sizeof(a));
+            }
+        }
+        os[OS_GNU_VERSION_R].gen = vn;
+        os[OS_GNU_VERSION_R].size = vn.len;
+        l->verneed_count = (int)ndsos;
+    }
+    free(dsos);
+    free(vers);
+
+    if (l->verdef_count || l->verneed_count) {
+        Buf vs = {0};
+        buf_zero(&vs, (l->ndynsyms + 1) * 2);
+        for (size_t i = 0; i < l->ndynsyms; i++) {
+            Symbol *s = l->dynsyms[i];
+            uint16_t val = VER_NDX_GLOBAL;
+            if (s->ver_idx > 0) {
+                val = (uint16_t)s->ver_idx;
+                if (s->ver_hidden) val |= 0x8000;
+            } else if (s->dso_ver_idx > 0) {
+                val = (uint16_t)s->dso_ver_idx;
+                if (s->dso_ver_hidden) val |= 0x8000;
+            } else if (s->visibility == STV_HIDDEN || s->ver_local) {
+                val = VER_NDX_LOCAL;
+            }
+            buf_put(&vs, (i + 1) * 2, &val, 2);
+        }
+        os[OS_GNU_VERSION].gen = vs;
+        os[OS_GNU_VERSION].size = vs.len;
+    }
 }

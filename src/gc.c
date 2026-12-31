@@ -282,12 +282,16 @@ void gc_sections(Link *l) {
     for (size_t i = 0; i < l->nrequire_defined; i++)
         gc_mark_named(l, l->require_defined[i], &g);
 
+    for (size_t si = 0; si < l->nsym_all; si++) {
+        Symbol *s = l->sym_all[si];
+        if (s->is_exported && s->state == 1 && s->isec) gc_push(&g, s->isec);
+    }
     if (l->opt.gc_keep_exported) {
         for (size_t si = 0; si < l->nsym_all; si++) {
             Symbol *s = l->sym_all[si];
             if (s->state != 1 || s->abs_sec == SHN_ABS) continue;
             if (s->binding != STB_GLOBAL && s->binding != STB_WEAK) continue;
-            if (s->visibility != STV_DEFAULT) continue;
+            if (s->visibility != STV_DEFAULT && s->visibility != STV_PROTECTED) continue;
             if (s->isec) gc_push(&g, s->isec);
         }
     }

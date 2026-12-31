@@ -240,6 +240,7 @@ typedef enum {
     OS_DYNSTR,
     OS_GNU_VERSION,
     OS_GNU_VERSION_D,
+    OS_GNU_VERSION_R,
     OS_RELA_DYN,
     OS_RELA_PLT,
     OS_RELR,
@@ -339,6 +340,10 @@ struct InputFile {
     size_t sysv_hash_size;
     const char *dynstr;
     size_t dynstr_size;
+    const uint16_t *versym;
+    size_t nversym;
+    const uint8_t *verdef;
+    size_t verdef_size;
     const char *soname;
     int needed;
     int as_needed;
@@ -428,6 +433,10 @@ struct Symbol {
     uint64_t dso_value;
     uint64_t resolver_addr;
     const char *ver_base; /* base name for .symver dynamics */
+    const char *dso_ver_name; /* version required from the providing DSO */
+    uint32_t dso_ver_hash;
+    int dso_ver_idx;      /* output .gnu.version index for the needed version */
+    int dso_ver_hidden;   /* non-default version from the providing DSO */
     const char *ss_name;
     uint64_t canon_min;
 };
@@ -634,6 +643,7 @@ typedef struct Link {
     VersionNode *ver_nodes;
     int nver_nodes;
     int verdef_count;
+    int verneed_count;
     int ver_parsed;
     uint32_t ver_base_off;
     char *ver_base_name;
@@ -718,6 +728,7 @@ Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);
 Symbol *sym_find_hashed(const char *name, size_t len, uint64_t hash);
+int sym_lib_excluded(Link *l, Symbol *s);
 void sym_ensure_dynsym(Link *l, Symbol *s);
 Symbol *sym_insert(InputFile *f, Elf64_Sym *sym);
 void sym_register_object(InputFile *f);

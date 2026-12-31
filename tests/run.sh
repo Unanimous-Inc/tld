@@ -278,6 +278,34 @@ readelf --dyn-syms "$OUT/libfoo_gc.so.1" > "$OUT/check.out"
 grep -q foo_value "$OUT/check.out"
 check gc_keep_exported_shared 0 $?
 
+# 18b. version-script exports are GC roots and keep everything reachable from them
+cat > "$OUT/gc_ver.c" <<'CEOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+static volatile int gc_ver_data = 37;
+__attribute__((noinline)) static int gc_ver_helper(void) { return gc_ver_data; }
+__attribute__((noinline)) int gc_ver_exported(void) { return gc_ver_helper() + 5; }
+int main(void) {
+    int (*fn)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "gc_ver_exported");
+    return (fn && fn() == 42) ? 0 : 1;
+}
+CEOF
+cat > "$OUT/gc_ver.map" <<'CEOF'
+{
+  global:
+    gc_ver_exported;
+  local:
+    *;
+};
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/gc_ver.c" -o "$OUT/gc_ver.o"
+"$TLD" -pie --dynamic-linker "$DL" --version-script="$OUT/gc_ver.map" --gc-sections --icf=all \
+    -o "$OUT/gc_ver" "${CRT_PIE[@]}" "$OUT/gc_ver.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/gc_ver"; check gc_version_script_export_run 0 $?
+readelf --dyn-syms -W "$OUT/gc_ver" > "$OUT/check.out"
+grep -q gc_ver_exported "$OUT/check.out"
+check gc_version_script_export_dynsym 0 $?
+
 # 19. --entry-symbol is a GC root
 "$TLD" -pie --gc-sections --entry-symbol gc_unused_func --dynamic-linker "$DL" -o "$OUT/gc_entry" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
 readelf -sW "$OUT/gc_entry" > "$OUT/check.out"
@@ -2740,6 +2768,44 @@ if (( 0x$b1 < 0x$f1 )); then check sort_common_order 0 0; else check sort_common
 "$OUT/common_unsorted"; check no_sort_common_run 0 $?
 f2=$(symval "$OUT/common_unsorted" common_first); b2=$(symval "$OUT/common_unsorted" common_big)
 if [[ -n "$f2" && -n "$b2" ]]; then check no_sort_common_symbols 0 0; else check no_sort_common_symbols 0 1; fi
+
+# 41b. SHT_CREL compact relocations are decoded for GC, relocation and ICF
+if [[ -n "${CLANG:-}" ]]; then
+    cat > "$OUT/crel_main.c" <<'CEOF'
+#include <stdio.h>
+extern int crel_value(void);
+int main(void) { printf("crel %d\n", crel_value()); return 0; }
+CEOF
+    cat > "$OUT/crel_lib.c" <<'CEOF'
+int crel_value(void) { return 42; }
+CEOF
+    if "$CLANG" -c -fPIE -O1 -ffunction-sections -fdata-sections \
+        -Wa,--allow-experimental-crel,--crel "$OUT/crel_main.c" -o "$OUT/crel_main.o" 2>/dev/null \
+       && "$CLANG" -c -fPIE -O1 -ffunction-sections -fdata-sections \
+        -Wa,--allow-experimental-crel,--crel "$OUT/crel_lib.c" -o "$OUT/crel_lib.o" 2>/dev/null; then
+        "$TLD" -pie --dynamic-linker "$DL" --gc-sections --icf=all \
+            -o "$OUT/crel" "${CRT_PIE[@]}" "$OUT/crel_main.o" "$OUT/crel_lib.o" -lc "${CRT_PIE_END[@]}"
+        check crel_run "$("$OUT/crel")" "crel 42"
+    fi
+fi
+
+# 41c. imports from versioned DSOs get .gnu.version_r requirements
+cat > "$OUT/verneed.c" <<'CEOF'
+#include <pthread.h>
+int main(void) {
+    pthread_condattr_t a;
+    if (pthread_condattr_init(&a)) return 1;
+    if (pthread_condattr_setclock(&a, CLOCK_MONOTONIC)) return 2;
+    pthread_cond_t c;
+    return pthread_cond_init(&c, &a);
+}
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/verneed.c" -o "$OUT/verneed.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/verneed" "${CRT_PIE[@]}" "$OUT/verneed.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/verneed"; check version_need_runtime 0 $?
+readelf -V "$OUT/verneed" > "$OUT/check.out"
+grep -q 'Version needs section' "$OUT/check.out"
+check version_need_table 0 $?
 
 # 42. TLD_PROFILE=1 reports the canonical phase timers
 env -u TLD_PROFILE "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/prof_off" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}" 2> "$OUT/prof_off.err"

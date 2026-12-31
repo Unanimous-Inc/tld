@@ -44,7 +44,9 @@ static size_t count_dynamic_entries(Link *l) {
     if ((l->opt.pie && !l->opt.shared) || l->opt.flags1_extra || l->opt.now ||
         l->opt.z_origin || l->opt.z_nodefaultlib) n += 1; /* FLAGS_1 */
     if (l->opt.now || l->opt.z_origin) n += 1; /* FLAGS */
-    if (l->verdef_count) n += 3; /* VERSYM, VERDEF, VERDEFNUM */
+    if (l->verdef_count || l->verneed_count) n += 1; /* VERSYM */
+    if (l->verdef_count) n += 2; /* VERDEF, VERDEFNUM */
+    if (l->verneed_count) n += 2; /* VERNEED, VERNEEDNUM */
     n += 1; /* NULL */
     n += l->opt.spare_dynamic_tags;
     return n;
@@ -172,6 +174,17 @@ void dyn_prepare(Link *l) {
         s->dynsym_idx = (int)(i + 1);
         s->dynstr_off = str_intern_add(&str, nm, nm == s->name ? s->name_len : strlen(nm));
     }
+    uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
+    size_t nrel = 0;
+    if (l->opt.pack_dyn_relocs) {
+        for (size_t i = 0; i < l->ndynrels; i++)
+            if (l->dynrels[i].type == rel_type) nrel++;
+    }
+    l->n_dynrels_emitted = l->ndynrels - nrel;
+    if (nrel) {
+        os[OS_RELR].present = 1;
+        os[OS_RELR].size = nrel * 8;
+    }
     version_prepare(l, &str.buf);
     os[OS_DYNSTR].gen = str.buf;
     os[OS_DYNSTR].size = str.buf.len;
@@ -198,20 +211,9 @@ void dyn_prepare(Link *l) {
         os[OS_HASH].size = hb.len;
     }
 
-    uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
-    size_t nrel = 0;
-    if (l->opt.pack_dyn_relocs) {
-        for (size_t i = 0; i < l->ndynrels; i++)
-            if (l->dynrels[i].type == rel_type) nrel++;
-    }
-    l->n_dynrels_emitted = l->ndynrels - nrel;
     os[OS_DYNSYM].size = (n + 1) * 24;
     os[OS_RELA_DYN].size = l->n_dynrels_emitted * 24;
     os[OS_RELA_PLT].size = l->npltrels * 24;
-    if (nrel) {
-        os[OS_RELR].present = 1;
-        os[OS_RELR].size = nrel * 8;
-    }
     os[OS_DYNAMIC].size = count_dynamic_entries(l) * 16;
     if (!os[OS_GOT].nins) os[OS_GOT].size = l->ngot * 8;
     os[OS_GOT_PLT].size = l->nplt ? (3 + l->nplt) * 8 : 0;
@@ -425,10 +427,15 @@ void dyn_finalize(Link *l) {
         dyn_emit(&dyn, DT_PREINIT_ARRAY, os[OS_PREINIT_ARRAY].vaddr);
         dyn_emit(&dyn, DT_PREINIT_ARRAYSZ, os[OS_PREINIT_ARRAY].size);
     }
-    if (l->verdef_count) {
+    if (l->verdef_count || l->verneed_count)
         dyn_emit(&dyn, DT_VERSYM, os[OS_GNU_VERSION].vaddr);
+    if (l->verdef_count) {
         dyn_emit(&dyn, DT_VERDEF, os[OS_GNU_VERSION_D].vaddr);
         dyn_emit(&dyn, DT_VERDEFNUM, (uint64_t)l->verdef_count);
+    }
+    if (l->verneed_count) {
+        dyn_emit(&dyn, DT_VERNEED, os[OS_GNU_VERSION_R].vaddr);
+        dyn_emit(&dyn, DT_VERNEEDNUM, (uint64_t)l->verneed_count);
     }
     {
         uint32_t fl = 0;

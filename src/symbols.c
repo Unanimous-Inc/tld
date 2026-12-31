@@ -347,7 +347,8 @@ void sym_ensure_dynsym(Link *l, Symbol *s) {
 static int file_ord(InputFile *f) { return f ? f->ord : INT_MAX; }
 
 static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
-                        uint64_t value, uint8_t type, uint8_t binding, uint64_t sz) {
+                        uint64_t value, uint8_t type, uint8_t binding, uint64_t sz,
+                        uint8_t visibility) {
     if (s->state == 1) {
         int old_weak = s->binding == STB_WEAK;
         int new_weak = binding == STB_WEAK;
@@ -371,6 +372,7 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
     s->sym_size = sz;
     s->type = type;
     s->binding = binding;
+    s->visibility = visibility;
     s->is_import = 0;
 }
 
@@ -512,6 +514,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->type = type;
             s->binding = bind;
             s->sym_size = es->st_size;
+            s->visibility = ELF64_ST_VISIBILITY(es->st_other);
             s->is_import = 0;
         }
     } else if (shndx < (uint32_t)f->nisec) {
@@ -522,7 +525,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->state = 0;
             s->common_size = 0;
         }
-        set_defined(s, f, is, es->st_value, type, bind, es->st_size);
+        set_defined(s, f, is, es->st_value, type, bind, es->st_size, ELF64_ST_VISIBILITY(es->st_other));
         s->abs_sec = -1;
     }
     sym_unlock(s);
@@ -649,9 +652,71 @@ static const char *dso_str(const char *tab, size_t tab_size, uint32_t off) {
     return s;
 }
 
+static const char *dso_verdef_name(InputFile *dso, uint16_t idx, uint32_t *hash) {
+    if (!dso->verdef || !dso->dynstr) return NULL;
+    const uint8_t *base = dso->verdef;
+    size_t off = 0;
+    while (off + sizeof(Elf64_Verdef) <= dso->verdef_size) {
+        const Elf64_Verdef *vd = (const Elf64_Verdef *)(base + off);
+        if (vd->vd_version != 1) return NULL;
+        if ((vd->vd_ndx & 0x7fff) == idx) {
+            if (!vd->vd_cnt || vd->vd_aux > dso->verdef_size - off) return NULL;
+            size_t aoff = off + vd->vd_aux;
+            if (aoff + sizeof(Elf64_Verdaux) > dso->verdef_size) return NULL;
+            const Elf64_Verdaux *aux = (const Elf64_Verdaux *)(base + aoff);
+            if (aux->vda_name >= dso->dynstr_size ||
+                !memchr(dso->dynstr + aux->vda_name, '\0', dso->dynstr_size - aux->vda_name))
+                return NULL;
+            if (hash) *hash = vd->vd_hash;
+            return dso->dynstr + aux->vda_name;
+        }
+        if (!vd->vd_next || vd->vd_next < sizeof(Elf64_Verdef)) break;
+        off += vd->vd_next;
+    }
+    return NULL;
+}
+
+static void dso_sym_version(InputFile *dso, uint32_t idx, const char **name,
+                            uint32_t *hash, int *hidden) {
+    *name = NULL;
+    if (hash) *hash = 0;
+    *hidden = 0;
+    if (!dso->versym || idx >= dso->nversym) return;
+    uint16_t v = dso->versym[idx];
+    uint16_t ndx = v & 0x7fff;
+    *hidden = (v & 0x8000) != 0;
+    if (ndx >= 2) *name = dso_verdef_name(dso, ndx, hash);
+}
+
+static int dso_pick(InputFile *dso, uint32_t idx, const char *want_ver, int want_hidden,
+                    uint32_t *first, int *have_first, uint32_t *out) {
+    const char *vn = NULL;
+    uint32_t vh = 0;
+    int hidden = 0;
+    dso_sym_version(dso, idx, &vn, &vh, &hidden);
+    if (want_ver) {
+        (void)want_hidden;
+        if (vn && strcmp(vn, want_ver) != 0) return 0;
+        *out = idx;
+        return 1;
+    }
+    if (!vn || !hidden) {
+        *out = idx;
+        return 1;
+    }
+    if (!*have_first) {
+        *first = idx;
+        *have_first = 1;
+    }
+    return 0;
+}
+
 static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
-                           uint32_t gh, uint32_t eh, uint32_t *out) {
+                           uint32_t gh, uint32_t eh, const char *want_ver,
+                           int want_hidden, uint32_t *out) {
     if (!dso->dynsyms || !dso->dynstr) return 0;
+    uint32_t first = 0;
+    int have_first = 0;
     if (dso->gnu_hash && dso->gnu_hash_size >= 16) {
         const uint32_t *hdr = (const uint32_t *)dso->gnu_hash;
         uint32_t nbuckets = hdr[0], symoff = hdr[1], bloom_size = hdr[2], bloom_shift = hdr[3];
@@ -672,13 +737,14 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
                                               dso->dynsyms[idx].st_name);
                     if (dn && dso_name_eq(dn, name, len) &&
                         dso->dynsyms[idx].st_shndx != SHN_UNDEF) {
-                        *out = idx;
-                        return 1;
+                        if (dso_pick(dso, idx, want_ver, want_hidden, &first, &have_first, out))
+                            return 1;
                     }
                 }
                 if (cv & 1) break;
             }
         }
+        if (have_first) { *out = first; return 1; }
         return 0;
     }
     if (dso->sysv_hash && dso->sysv_hash_size >= 8) {
@@ -691,10 +757,11 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
             const char *dn = dso_str(dso->dynstr, dso->dynstr_size, ds->st_name);
             if (ds->st_name && ds->st_shndx != SHN_UNDEF && dn &&
                 dso_name_eq(dn, name, len)) {
-                *out = i;
-                return 1;
+                if (dso_pick(dso, i, want_ver, want_hidden, &first, &have_first, out))
+                    return 1;
             }
         }
+        if (have_first) { *out = first; return 1; }
         return 0;
     }
     for (uint32_t i = 1; i < dso->ndynsyms; i++) {
@@ -702,20 +769,22 @@ static int dso_hash_lookup(InputFile *dso, const char *name, size_t len,
         if (ds->st_shndx == SHN_UNDEF || !ds->st_name) continue;
         const char *dn = dso_str(dso->dynstr, dso->dynstr_size, ds->st_name);
         if (dn && dso_name_eq(dn, name, len)) {
-            *out = i;
-            return 1;
+            if (dso_pick(dso, i, want_ver, want_hidden, &first, &have_first, out))
+                return 1;
         }
     }
+    if (have_first) { *out = first; return 1; }
     return 0;
 }
 
-static int dso_lookup(Link *l, const char *name, size_t len, DsoHit *out) {
+static int dso_lookup(Link *l, const char *name, size_t len, const char *want_ver,
+                      int want_hidden, DsoHit *out) {
     uint32_t gh = gnu_hash_bytes(name, len);
     uint32_t eh = elf_hash_bytes(name, len);
     for (size_t di = 0; di < l->ndsos; di++) {
         InputFile *dso = l->dsos[di];
         uint32_t idx;
-        if (dso_hash_lookup(dso, name, len, gh, eh, &idx)) {
+        if (dso_hash_lookup(dso, name, len, gh, eh, want_ver, want_hidden, &idx)) {
             out->dso = dso;
             out->sym_idx = idx;
             return 1;
@@ -919,9 +988,7 @@ static void dso_ver_build(Link *l) {
             }
         }
         uint32_t maxver = 0;
-        /* Big-endian DSO version definitions are not swapped to host order by
-           the input normalizers, so those targets keep base-name matching. */
-        const char **vernames = f->be ? NULL : dso_version_names(f, &maxver);
+        const char **vernames = dso_version_names(f, &maxver);
         for (size_t i = 1; i < f->ndynsyms; i++) {
             Elf64_Sym *ds = &f->dynsyms[i];
             if (ds->st_shndx == SHN_UNDEF || !ds->st_name) continue;
@@ -1060,7 +1127,7 @@ static int sym_auto_exportable(Symbol *s) {
            (s->binding == STB_GLOBAL || s->binding == STB_WEAK);
 }
 
-static int sym_lib_excluded(Link *l, Symbol *s) {
+int sym_lib_excluded(Link *l, Symbol *s) {
     if (!l->nexclude_libs || !s->file) return 0;
     const char *ap = s->file->archive_path;
     if (!ap) return 0;
@@ -1203,11 +1270,18 @@ void sym_finalize(Link *l) {
         }
         DsoHit hit;
         int dso_found = dso_lookup_versioned(l, s->name, strlen(s->name), &hit);
-        if (!dso_found) dso_found = dso_lookup(l, s->name, strlen(s->name), &hit);
-        if (!dso_found) {
-            const char *at = strchr(s->name, '@');
-            if (at) dso_found = dso_lookup(l, s->name, (size_t)(at - s->name), &hit);
+        const char *at_name = strchr(s->name, '@');
+        size_t lookup_len = at_name ? (size_t)(at_name - s->name) : strlen(s->name);
+        const char *want_ver = NULL;
+        int want_hidden = 0;
+        if (at_name) {
+            want_hidden = at_name[1] != '@';
+            want_ver = at_name + (at_name[1] == '@' ? 2 : 1);
         }
+        if (!dso_found)
+            dso_found = dso_lookup(l, s->name, lookup_len, want_ver, want_hidden, &hit);
+        if (!dso_found && at_name)
+            dso_found = dso_lookup(l, s->name, lookup_len, NULL, 0, &hit);
         if (!dso_found) {
             size_t nl = strlen(s->name);
             const char *at = memchr(s->name, '@', nl);
@@ -1237,6 +1311,19 @@ void sym_finalize(Link *l) {
             s->is_import = 1;
             s->value = 0;
             dso->needed_live = 1;
+            {
+                const char *vn = NULL;
+                uint32_t vh = 0;
+                int vh_hidden = 0;
+                dso_sym_version(dso, hit.sym_idx, &vn, &vh, &vh_hidden);
+                if (vn) {
+                    s->dso_ver_name = vn;
+                    s->dso_ver_hash = vh;
+                    s->dso_ver_hidden = vh_hidden;
+                }
+            }
+            if (at_name && !s->ver_base)
+                s->ver_base = xstrndup(s->name, lookup_len);
                 } else if (s->binding != STB_WEAK && !l->opt.undefined_ok) {
             if (l->opt.noinhibit_exec) {
                 if (tld_warnings_enabled()) {
