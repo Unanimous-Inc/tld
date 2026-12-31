@@ -564,7 +564,7 @@ static void flush_registered(Link *l, InputFile **batch, size_t n);
 typedef struct {
     const char *name;
     uint32_t len;
-    uint32_t hash;
+    uint64_t hash;
     int32_t state;
     int32_t strong;
 } ShadowEnt;
@@ -596,7 +596,7 @@ static void shadow_free(ShadowTable *t) {
     t->n = t->nslots = t->cap = 0;
 }
 
-static ShadowEnt *shadow_lookup(ShadowTable *t, const char *name, uint32_t len, uint32_t h) {
+static ShadowEnt *shadow_lookup(ShadowTable *t, const char *name, uint32_t len, uint64_t h) {
     if (!t->nslots) return NULL;
     size_t j = h & (t->nslots - 1);
     while (t->slots[j]) {
@@ -622,7 +622,7 @@ static void shadow_grow(ShadowTable *t) {
     t->nslots = ns;
 }
 
-static ShadowEnt *shadow_put(ShadowTable *t, const char *name, uint32_t len, uint32_t h) {
+static ShadowEnt *shadow_put(ShadowTable *t, const char *name, uint32_t len, uint64_t h) {
     if (!t->nslots) shadow_init(t);
     if ((t->n + 1) * 4 >= t->nslots * 3) shadow_grow(t);
     ShadowEnt *e = shadow_lookup(t, name, len, h);
@@ -652,7 +652,7 @@ static int object_needed_shadow(InputFile *mf, ShadowTable *sh) {
         if (shndx == SHN_UNDEF) continue;
         const char *name = mf->strtab + es->st_name;
         size_t len = strlen(name);
-        uint32_t h = hash_bytes(name, len);
+        uint64_t h = hash_bytes(name, len);
         ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
         if (e) {
             if (e->state == 1) continue;
@@ -705,7 +705,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
         if (shndx == SHN_UNDEF) {
             name = shadow_undef_name(l, name);
             size_t len = strlen(name);
-            uint32_t h = hash_bytes(name, len);
+            uint64_t h = hash_bytes(name, len);
             ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
             if (e) {
                 if (e->state == 0 && bind == STB_GLOBAL) e->strong = 1;
@@ -724,7 +724,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
             if (is->discarded || is->outsec < 0) continue;
         }
         size_t len = strlen(name);
-        uint32_t h = hash_bytes(name, len);
+        uint64_t h = hash_bytes(name, len);
         int common = (shndx == SHN_COMMON);
         ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
         if (e) {
@@ -833,14 +833,14 @@ static void flush_registered(Link *l, InputFile **batch, size_t n) {
     pool_parallel(register_sym_task, batch, n);
 }
 
-static int archive_shadow_common(ShadowTable *sh, const char *name, uint32_t len, uint32_t h) {
+static int archive_shadow_common(ShadowTable *sh, const char *name, uint32_t len, uint64_t h) {
     ShadowEnt *e = shadow_lookup(sh, name, len, h);
     if (e) return e->state == 3;
     Symbol *s = sym_find_hashed(name, len, h);
     return s && s->state == 3;
 }
 
-static int archive_shadow_need(ShadowTable *sh, const char *name, uint32_t len, uint32_t h) {
+static int archive_shadow_need(ShadowTable *sh, const char *name, uint32_t len, uint64_t h) {
     ShadowEnt *e = shadow_lookup(sh, name, len, h);
     if (e) {
         if (e->state == 1) return 0;
