@@ -2684,6 +2684,7 @@ int main(int argc, char **argv) {
         free(gllib);
         if (!changed) break;
     }
+    sym_serial_begin();
     trace_symbols(l);
 
     extra_sections_prepare(l);

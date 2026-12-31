@@ -258,18 +258,24 @@ void sym_reserve(Link *l, size_t total, size_t global_entries) {
 void sym_assign_batch(InputFile **batch, size_t n) {
     size_t reserve = 0;
     for (size_t i = 0; i < n; i++) reserve += batch[i]->nglobal_entries;
-    size_t need = (size_t)nsyms_total + reserve + 1024;
+    size_t need = nsyms_total + reserve + 1024;
     size_t want_cap = table_ready ? sym_cap : 2048;
     while (need * 10 >= want_cap * 7) want_cap <<= 1;
     if (!table_ready) sym_table_alloc(want_cap);
     else if (want_cap > sym_cap) sym_rehash_to(want_cap);
 }
 
+static int sym_serial_mode;
+
+void sym_serial_begin(void) { sym_serial_mode = 1; }
+
 static Symbol *sym_find_raw(const char *name, size_t len, uint64_t h, int create) {
     if (!table_ready) {
         if (!create) return NULL;
         sym_table_alloc(2048);
     }
+    if (create && sym_serial_mode && (nsyms_total + tls_new_syms + 1) * 10 >= sym_cap * 7)
+        sym_rehash_to(sym_cap * 2);
     if (h == 0) h = 1;
     size_t i = h & (sym_cap - 1);
     size_t probes = 0;

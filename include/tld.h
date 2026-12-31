@@ -756,6 +756,7 @@ void sym_stats_disable(void);
 void sym_reset(void);
 void sym_reserve(Link *l, size_t total_syms, size_t global_entries);
 void sym_assign_batch(InputFile **batch, size_t n);
+void sym_serial_begin(void);
 Symbol *sym_get(const char *name);
 Symbol *sym_get_len(const char *name, size_t len);
 Symbol *sym_find(const char *name);
