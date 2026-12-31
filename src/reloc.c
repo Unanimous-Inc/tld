@@ -717,6 +717,7 @@ typedef struct {
     const Elf64_Rela *rels;
     size_t n;
     uint64_t out_addr;
+    char err[512];
 } RelaTask;
 
 /* Order relocation runs by their output address with a counting sort over
@@ -750,8 +751,7 @@ static RelaTask *bucket_rela_tasks(RelaTask *tasks, size_t n) {
     return sorted;
 }
 
-static void reloc_apply_task(void *arg, size_t idx) {
-    RelaTask *t = &((RelaTask *)arg)[idx];
+static void apply_rela_task(RelaTask *t) {
     Link *l = t->l;
     InputFile *f = t->f;
     InputSection *target = t->target;
@@ -957,6 +957,20 @@ static void reloc_apply_task(void *arg, size_t idx) {
     }
 }
 
+static void reloc_apply_task(void *arg, size_t idx) {
+    RelaTask *t = &((RelaTask *)arg)[idx];
+    jmp_buf jb;
+    jmp_buf *prev = tld_die_jmp;
+    tld_die_jmp = &jb;
+    if (setjmp(jb) == 0) {
+        apply_rela_task(t);
+        tld_die_jmp = prev;
+        return;
+    }
+    tld_die_jmp = prev;
+    snprintf(t->err, sizeof(t->err), "%s", tld_die_msg);
+}
+
 void reloc_apply(Link *l) {
     if (l->machine == EM_AARCH64) { aarch64_apply(l); return; }
     if (l->machine == EM_S390) { s390x_apply(l); return; }
@@ -995,6 +1009,13 @@ void reloc_apply(Link *l) {
     if (ntasks) {
         tasks = bucket_rela_tasks(tasks, ntasks);
         pool_parallel(reloc_apply_task, tasks, ntasks);
+        RelaTask *first_err = NULL;
+        for (size_t i = 0; i < ntasks; i++) {
+            if (!tasks[i].err[0]) continue;
+            if (!first_err || tasks[i].out_addr < first_err->out_addr)
+                first_err = &tasks[i];
+        }
+        if (first_err) die("%s", first_err->err);
     }
     free(tasks);
 }
