@@ -857,6 +857,71 @@ static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
     sha1_finish(h, data + off, len - off, len, out);
 }
 
+static void sha1_one_block(uint32_t h[5], const uint8_t *p) {
+#ifdef TLD_SHA1_X86
+    if (sha1_have_ssse3()) { sha1_block_ssse3(h, p); return; }
+#endif
+    sha1_block(h, p);
+}
+
+void sha1_stream_init(Sha1Stream *s) {
+    s->h[0] = 0x67452301; s->h[1] = 0xefcdab89; s->h[2] = 0x98badcfe;
+    s->h[3] = 0x10325476; s->h[4] = 0xc3d2e1f0;
+    s->buflen = 0;
+    s->total = 0;
+}
+
+void sha1_stream_update(Sha1Stream *s, const uint8_t *p, size_t n) {
+    s->total += n;
+    if (s->buflen) {
+        size_t take = 64 - s->buflen;
+        if (take > n) take = n;
+        memcpy(s->buf + s->buflen, p, take);
+        s->buflen += take;
+        p += take;
+        n -= take;
+        if (s->buflen == 64) {
+            sha1_one_block(s->h, s->buf);
+            s->buflen = 0;
+        }
+    }
+    if (n >= 64) {
+        size_t nb = n / 64;
+#ifdef TLD_SHA1_X86
+        if (__builtin_cpu_supports("avx2") && nb >= 8) {
+            size_t ng = nb / 8;
+            sha1_blocks_avx2(s->h, p, ng);
+            p += ng * 8 * 64;
+            nb -= ng * 8;
+        }
+        if (nb && sha1_have_ssse3()) {
+            sha1_blocks_ssse3(s->h, p, nb);
+            p += nb * 64;
+            nb = 0;
+        }
+#endif
+        for (size_t i = 0; i < nb; i++) sha1_block(s->h, p + 64 * i);
+        if (nb) p += nb * 64;
+        n -= (n / 64) * 64;
+    }
+    if (n) {
+        memcpy(s->buf, p, n);
+        s->buflen = n;
+    }
+}
+
+void sha1_stream_finish(Sha1Stream *s, uint8_t out[20]) {
+    uint8_t tail[128];
+    memset(tail, 0, sizeof(tail));
+    memcpy(tail, s->buf, s->buflen);
+    tail[s->buflen] = 0x80;
+    size_t total = s->buflen + 1 + 8 <= 64 ? 64 : 128;
+    wr64be(tail + total - 8, s->total * 8);
+    sha1_one_block(s->h, tail);
+    if (total == 128) sha1_one_block(s->h, tail + 64);
+    for (int i = 0; i < 5; i++) wr32be(out + 4 * i, s->h[i]);
+}
+
 typedef struct {
     const uint8_t *p;
     size_t len;
@@ -1010,6 +1075,21 @@ static void make_uuid(uint8_t *out16) {
     out16[8] = (uint8_t)((out16[8] & 0x3f) | 0x80);
 }
 
+int build_id_tree_hash_applies(const Link *l) {
+    return l->opt.build_id && l->opt.build_id_style == 0 &&
+           l->file_size >= (size_t)4 * 1024 * 1024 && l->outbuf != NULL;
+}
+
+void build_id_tree_part(const uint8_t *p, size_t len, uint8_t out[20]) {
+    sha1_hash(p, len, out);
+}
+
+void build_id_tree_combine(const uint8_t parts[4][20], uint8_t out[20]) {
+    uint8_t joined[80];
+    for (int i = 0; i < 4; i++) memcpy(joined + 20 * i, parts[i], 20);
+    sha1_hash(joined, sizeof(joined), out);
+}
+
 void build_id_finalize(Link *l) {
     if (!l->opt.build_id || !l->outbuf) return;
     OutSection *o = &l->os[OS_NOTE_BUILDID];
@@ -1026,6 +1106,10 @@ void build_id_finalize(Link *l) {
         return;
     }
     memset(dst, 0, descsz);
+    if (l->build_id_precomputed_ok) {
+        memcpy(dst, l->build_id_precomputed, MIN(descsz, (size_t)20));
+        return;
+    }
     uint8_t md5[16], sha1[20], sha256[32];
     uint8_t *digest;
     size_t dlen;

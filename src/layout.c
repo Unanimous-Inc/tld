@@ -824,16 +824,6 @@ void extra_sections_prepare(Link *l) {
 }
 
 typedef struct {
-    int sec_id;
-    size_t start;
-    size_t end;
-    int gen;
-    size_t dst_off;
-    const uint8_t *src;
-    size_t len;
-} CopyTask;
-
-typedef struct {
     Link *l;
     CopyTask *tasks;
     size_t ntasks;
@@ -847,10 +837,7 @@ static void add_copy_task(CopyTask **tasks, size_t *n, size_t *cap, CopyTask t) 
     (*tasks)[(*n)++] = t;
 }
 
-static void copy_task(void *arg, size_t idx) {
-    CopyWork *w = arg;
-    CopyTask *t = &w->tasks[idx];
-    Link *l = w->l;
+void copy_task_exec(Link *l, const CopyTask *t) {
     if (t->src) {
         memcpy(l->outbuf + t->dst_off, t->src, t->len);
         return;
@@ -867,6 +854,11 @@ static void copy_task(void *arg, size_t idx) {
         if (is->type == SHT_NOBITS || !is->data || !is->copy_size) continue;
         memcpy(dst + is->out_off, is->data, is->copy_size);
     }
+}
+
+static void copy_task(void *arg, size_t idx) {
+    CopyWork *w = arg;
+    copy_task_exec(w->l, &w->tasks[idx]);
 }
 
 #ifdef __linux__
@@ -938,7 +930,7 @@ static void prefault_written_ranges(Link *l, size_t mapsize, size_t workers) {
 }
 #endif
 
-void build_outbuf(Link *l) {
+static void outbuf_open(Link *l) {
     size_t mapsize = l->file_size ? l->file_size : 1;
     int mapped_ok = 0;
     if (!l->opt.output) {
@@ -988,16 +980,18 @@ void build_outbuf(Link *l) {
     }
     l->outbuf_size = l->file_size;
 
-    size_t workers = (size_t)pool_workers();
 #ifdef __linux__
     if (mapped_ok && l->file_size >= (1u << 20)) {
-        prefault_written_ranges(l, mapsize, workers);
+        prefault_written_ranges(l, mapsize, (size_t)pool_workers());
     }
 #endif
+}
 
-    /* Claim whole output sections (or contiguous chunks of a big one) per
-       task so each thread writes its slice of the file in one sequential
-       pass instead of interleaving 4 threads across the same pages. */
+/* Claim whole output sections (or contiguous chunks of a big one) per
+   task so each thread writes its slice of the file in one sequential
+   pass instead of interleaving 4 threads across the same pages. */
+static size_t build_outbuf_tasks(Link *l, CopyTask **out_tasks) {
+    size_t workers = (size_t)pool_workers();
     size_t cap = 0, n = 0;
     CopyTask *tasks = NULL;
     for (int id = 0; id < l->nos; id++) {
@@ -1041,9 +1035,13 @@ void build_outbuf(Link *l) {
                               (CopyTask){ .dst_off = e->offset, .src = e->gen.p, .len = e->gen.len });
         }
     }
+    *out_tasks = tasks;
+    return n;
+}
+
+static void run_outbuf_tasks(Link *l, CopyTask *tasks, size_t n, int erels_parallel) {
     CopyWork w = { .l = l, .tasks = tasks, .ntasks = n };
     pool_parallel(copy_task, &w, n);
-    free(tasks);
     if (!erels_parallel) {
         for (size_t i = 0; i < l->nerels; i++) {
             EmitRelSec *e = &l->erels[i];
@@ -1051,6 +1049,31 @@ void build_outbuf(Link *l) {
                 memcpy(l->outbuf + e->offset, e->gen.p, e->gen.len);
         }
     }
+}
+
+void build_outbuf(Link *l) {
+    outbuf_open(l);
+    CopyTask *tasks = NULL;
+    size_t n = build_outbuf_tasks(l, &tasks);
+    run_outbuf_tasks(l, tasks, n, !l->opt.oformat_binary);
+    free(tasks);
+}
+
+/* Copy the input bytes and apply their relocations in one parallel pass:
+   each output region is written and patched by the same task, so the
+   static relocations find their target bytes in cache and the two passes
+   share one dispatch instead of a barrier. */
+void build_outbuf_and_reloc(Link *l) {
+    outbuf_open(l);
+    CopyTask *tasks = NULL;
+    size_t n = build_outbuf_tasks(l, &tasks);
+    if (!l->opt.oformat_binary && reloc_fused_pass(l, tasks, n)) {
+        free(tasks);
+        return;
+    }
+    run_outbuf_tasks(l, tasks, n, !l->opt.oformat_binary);
+    free(tasks);
+    reloc_apply(l);
 }
 
 #define OUT_CHUNK (1u << 20)
