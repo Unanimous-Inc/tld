@@ -124,17 +124,18 @@ void pool_parallel(PoolFn fn, void *arg, size_t n) {
     pthread_mutex_unlock(&pm);
 }
 
-/* Deterministic ordered loop: fn(arg, idx) runs on the pool for every idx in
-   [0, n), then commit(arg, idx) runs for idx = 0..n-1 in ascending order on
-   the calling thread.  Any state whose order must not depend on scheduling
-   belongs in commit; with no workers fn and commit run inline per index. */
+/* Deterministic ordered loop: fn(arg, idx) runs for every idx in [0, n) and
+   finishes before any commit (on the pool when workers exist, inline
+   otherwise), then commit(arg, idx) runs for idx = 0..n-1 in ascending order
+   on the calling thread.  fn must not depend on commit's mutations, since
+   commit always runs after every fn; any state whose order must not depend on
+   scheduling belongs in commit. */
 void pool_parallel_ordered(PoolFn fn, PoolFn commit, void *arg, size_t n) {
     if (n == 0) return;
     if (!pool_started || nworkers == 0) {
-        for (size_t i = 0; i < n; i++) {
-            fn(arg, i);
-            if (commit) commit(arg, i);
-        }
+        for (size_t i = 0; i < n; i++) fn(arg, i);
+        if (commit)
+            for (size_t i = 0; i < n; i++) commit(arg, i);
         return;
     }
     pool_parallel(fn, arg, n);

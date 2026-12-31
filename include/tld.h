@@ -630,10 +630,14 @@ extern OutSection *OS;
    task inline on the calling thread; pool_parallel() runs fn(arg, idx) for
    each idx in [0, n) on the pool and returns after all tasks finished, so
    results must be written to per-index storage.  pool_parallel_ordered()
-   adds a commit stage that runs for idx = 0..n-1 in ascending order on the
-   calling thread; order-sensitive shared state (append lists, slot
-   allocation, first-error reporting) belongs in commit, which keeps the
-   result identical for every thread count and schedule. */
+   runs every fn(arg, idx) for idx in [0, n) first (on the pool when workers
+   exist, inline otherwise) and only then commit(arg, idx) for idx = 0..n-1
+   in ascending order on the calling thread.  fn must not depend on commit's
+   mutations because commit always runs after all tasks; order-sensitive
+   shared state (append lists, slot allocation, first-error reporting)
+   belongs in commit, and commit may read any task's per-index result.  The
+   observable order and results are identical for every thread count and
+   schedule. */
 void pool_init(int nworkers);
 void pool_shutdown(void);
 void pool_parallel(void (*fn)(void *arg, size_t idx), void *arg, size_t n);
