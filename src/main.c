@@ -1180,7 +1180,12 @@ int main(int argc, char **argv) {
     if (riscv32_target_requested(argc, argv)) return riscv32_main(argc, argv);
     if (arm32_target_requested(argc, argv)) return arm32_main(argc, argv);
     Link *l = xcalloc(1, sizeof(Link));
-    int nw = getenv("TLD_WORKERS") ? atoi(getenv("TLD_WORKERS")) : 3;
+    int req_threads = 0;
+    const char *tw = getenv("TLD_WORKERS");
+    if (tw && *tw) {
+        req_threads = atoi(tw);
+        if (req_threads < 1) req_threads = 1;
+    }
     sym_init(l);
     outsec_init(l);
     l->opt.output = "a.out";
@@ -1991,8 +1996,7 @@ int main(int argc, char **argv) {
     }
     tld_fatal_warnings = l->opt.fatal_warnings;
     tld_no_warnings = l->opt.no_warnings;
-    if (l->opt.thread_count > 0) nw = l->opt.thread_count - 1;
-    if (nw < 0) nw = 0;
+    if (l->opt.thread_count > 0) req_threads = l->opt.thread_count;
     if (l->opt.fork) {
         fflush(NULL);
         pid_t pid = fork();
@@ -2012,7 +2016,7 @@ int main(int argc, char **argv) {
             die("chroot %s: %s", l->opt.chroot_dir, strerror(errno));
         if (chdir("/") != 0) die("chdir /: %s", strerror(errno));
     }
-    pool_init(nw);
+    pool_init(pool_resolve_threads(req_threads) - 1);
 
     if (l->opt.version_script)
         version_parse_script(l, l->opt.version_script);
