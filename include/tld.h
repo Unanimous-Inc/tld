@@ -262,35 +262,35 @@ typedef enum {
 #define OS_MAX_OUTSEC 256
 
 typedef struct InputSection {
-    InputFile *file;
     const char *name;
     uint64_t flags;
-    uint32_t type;
     uint64_t size;        /* bytes present in file */
-    uint64_t mem_size;    /* includes zero tail */
-    uint64_t align;
-    uint64_t entsize;
-    uint32_t link;
-    uint32_t info;
     const uint8_t *data;
-    int index;
-    int relsec;          /* matching SHT_RELA section index, -1 if none */
-    int discarded;
-    int gc_live;
-    int address_taken;    /* ICF safe-mode address significance */
-    int folded;           /* removed by ICF, address aliases folded_into */
-    struct InputSection *folded_into;
-    int icf_idx;          /* index in ICF worklist, -1 if not eligible */
-    int outsec;           /* OutSecId or -1 */
+    InputFile *file;
     uint64_t out_off;     /* offset within output section */
+    uint32_t type;
+    int32_t outsec;       /* OutSecId or -1 */
+    uint32_t discarded : 1;
+    uint32_t gc_live : 1;
+    uint32_t address_taken : 1; /* ICF safe-mode address significance */
+    uint32_t folded : 1;  /* removed by ICF, address aliases folded_into */
+    uint32_t : 28;
+    uint64_t align;
     uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
-    int reloc_count;
-    uint32_t *reloc_sec;  /* not used yet */
+    struct InputSection *folded_into;
     uint64_t *merge_map;  /* SHF_MERGE entry -> carrier offset */
     uint64_t *merge_orig; /* SHF_STRINGS: entry start offsets, sorted */
-    uint64_t merge_n;
-    uint32_t merge_entsize;
     struct InputSection *merge_carrier;
+    uint64_t entsize;
+    uint64_t merge_n;
+    uint32_t *reloc_sec;  /* matching SHT_RELA section index, -1 if none */
+    int index;
+    int relsec;           /* matching SHT_RELA section index, -1 if none */
+    uint32_t link;
+    uint32_t info;
+    uint32_t merge_entsize;
+    int icf_idx;          /* index in ICF worklist, -1 if not eligible */
+    int reloc_count;
 } InputSection;
 
 struct InputFile {
@@ -375,18 +375,40 @@ struct Symbol {
     const char *name;
     uint32_t hash;
     uint32_t name_len;
-    uint8_t binding;
-    uint8_t type;
-    uint8_t visibility;
-    uint8_t is_weak_def;
-    int sym_lock;
-    /* definition state: 0 unresolved, 1 local def, 2 DSO import, 3 common, 4 copy */
-    int state;
     InputFile *file;
     InputSection *isec;
     uint64_t value;       /* st_value within section, or abs value, or common size */
+    uint64_t final_addr;
     uint64_t sym_size;
+    /* definition state: 0 unresolved, 1 local def, 2 DSO import, 3 common, 4 copy */
+    int state;
+    uint8_t binding;
+    uint8_t type;
+    uint8_t visibility;
+    uint8_t is_dynamic;
+    int plt_idx;
+    int got_idx;
+    int is_copy;
+    int needs_copy;
+    int dynsym_idx;
+    uint32_t dynstr_off;
+    uint32_t symtab_off;
     int abs_sec;          /* SHN_ABS */
+    int final_sec;        /* output section id */
+    int ver_idx;          /* version definition index, 0 if none */
+    int out_sym_idx;      /* 1-based index in the output .symtab, 0 if none */
+    int undefined_refs;
+    int sym_lock;
+    uint32_t is_import : 1;
+    uint32_t is_exported : 1;
+    uint32_t preemptible : 1;  /* shared-lib export that can be interposed */
+    uint32_t start_stop : 2;   /* 0=none 1=__start_ 2=__stop_ */
+    uint32_t ver_hidden : 1;   /* VERSYM_HIDDEN (non-default .symver) */
+    uint32_t ver_local : 1;    /* excluded by version script local pattern */
+    uint32_t unresolved_deferred : 1;
+    uint32_t unresolved_live : 1;
+    uint32_t : 23;
+    uint8_t needs_plt;
     uint64_t common_size;
     uint64_t common_align;
     uint64_t common_off;  /* offset inside .bss */
@@ -394,31 +416,8 @@ struct Symbol {
     uint64_t dso_size;
     uint64_t dso_value;
     uint64_t resolver_addr;
-    int dynsym_idx;
-    uint32_t dynstr_off;
-    uint32_t symtab_off;
-    int got_idx;
-    int plt_idx;
-    int is_dynamic;
-    int is_import;
-    int is_exported;
-    int needs_plt;
-    int needs_copy;
-    int is_copy;
     const char *ver_base; /* base name for .symver dynamics */
-    int ver_idx;          /* version definition index, 0 if none */
-    int ver_hidden;       /* VERSYM_HIDDEN (non-default .symver) */
-    int ver_local;        /* excluded by version script local pattern */
-    uint64_t final_addr;
-    int final_sec;        /* output section id */
-    int preemptible;      /* shared-lib export that can be interposed */
-    int start_stop;       /* 0=none 1=__start_ 2=__stop_ */
     const char *ss_name;
-    int undefined_refs;
-    int out_sym_idx;      /* 1-based index in the output .symtab, 0 if none */
-    int unresolved_deferred;
-    int unresolved_live;
-    Symbol *next;
     uint64_t canon_min;
 };
 
