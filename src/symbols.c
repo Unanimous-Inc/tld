@@ -502,9 +502,9 @@ void sym_register_object(InputFile *f) {
     while (i < n) {
         size_t end = MIN(n, i + ARRAY_SIZE(pre));
         size_t np = 0;
-        /* Resolve a batch of names: a cached intern hit skips the hash and
-           table probe entirely, a miss hashes and prefetches its hash slot
-           so the table miss overlaps with hashing the following names. */
+        /* Resolve a batch of names: each name is hashed and its table slot
+           prefetched so the probe miss overlaps with hashing the following
+           names. */
         for (size_t j = i; j < end; j++) {
             Elf64_Sym *es = &f->syms[j];
             if (es->st_name == 0) continue;
