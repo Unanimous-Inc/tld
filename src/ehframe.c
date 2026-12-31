@@ -220,8 +220,14 @@ static int eh_find_cie(EhParse *ep, uint64_t off, uint8_t *enc) {
 }
 
 static void eh_reset_cies(EhParse *ep) {
+    if (ep->cie_map_cap > 64) {
+        free(ep->cie_map);
+        ep->cie_map = NULL;
+        ep->cie_map_cap = 0;
+    } else if (ep->cie_map) {
+        memset(ep->cie_map, 0, ep->cie_map_cap * sizeof(size_t));
+    }
     ep->ncies = 0;
-    if (ep->cie_map) memset(ep->cie_map, 0, ep->cie_map_cap * sizeof(size_t));
 }
 
 static void eh_add_ent(EhParse *ep, uint64_t pc, uint64_t fde) {
