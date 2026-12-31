@@ -248,7 +248,8 @@ void sym_reserve(Link *l, size_t total, size_t global_entries) {
         if (sym_block < 8) sym_block = 8;
     }
     size_t want = 2048;
-    size_t target = global_entries + global_entries / 8 + 1024;
+    size_t extra = l->nundefined_syms + l->nrequire_defined;
+    size_t target = global_entries + global_entries / 8 + extra + 1024;
     if (target < total * 2 + 1024 && global_entries == 0) target = total * 2 + 1024;
     while (want < target) want <<= 1;
     if (!table_ready || sym_cap < want) sym_table_alloc(want);
