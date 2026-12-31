@@ -152,30 +152,62 @@ typedef struct {
     size_t n;
     uint32_t *out;
     size_t nout, capout;
+    uint32_t *seen;
+    size_t seencap, nseen;
 } GcBatch;
 
-static void gc_push_par(GcState *g, InputSection *is, uint32_t **out,
-                        size_t *nout, size_t *capout) {
-    if (!is || is->discarded || is->outsec < 0) return;
-    uint32_t base;
-    if (!gc_filemap_get(g, is->file, &base)) return;
-    uint32_t id = base + (uint32_t)is->index;
-    uint64_t mask = 1ULL << (id & 63);
-    uint64_t prev = __atomic_fetch_or(&g->live[id >> 6], mask, __ATOMIC_RELAXED);
-    if (prev & mask) return;
-    if (*nout == *capout) {
-        *capout = *capout ? *capout * 2 : 64;
-        *out = xrealloc(*out, *capout * sizeof(uint32_t));
-    }
-    (*out)[(*nout)++] = id;
+static uint32_t gc_batch_hash(uint32_t id) {
+    uint32_t x = id * 2654435761u;
+    return x ^ (x >> 16);
 }
 
-static void gc_mark_sym_par(InputFile *f, uint32_t idx, GcState *g,
-                            uint32_t **out, size_t *nout, size_t *capout) {
+static int gc_batch_add(GcBatch *b, uint32_t id) {
+    if (!b->seencap) {
+        b->seencap = 64;
+        b->seen = xcalloc(b->seencap, sizeof(uint32_t));
+    } else if ((b->nseen + 1) * 2 > b->seencap) {
+        size_t cap = b->seencap * 2, mask = cap - 1;
+        uint32_t *seen = xcalloc(cap, sizeof(uint32_t));
+        for (size_t i = 0; i < b->seencap; i++) {
+            uint32_t v = b->seen[i];
+            if (!v) continue;
+            size_t slot = gc_batch_hash(v - 1) & mask;
+            while (seen[slot]) slot = (slot + 1) & mask;
+            seen[slot] = v;
+        }
+        free(b->seen);
+        b->seen = seen;
+        b->seencap = cap;
+    }
+    size_t mask = b->seencap - 1;
+    size_t slot = gc_batch_hash(id) & mask;
+    while (b->seen[slot]) {
+        if (b->seen[slot] == id + 1) return 0;
+        slot = (slot + 1) & mask;
+    }
+    b->seen[slot] = id + 1;
+    b->nseen++;
+    return 1;
+}
+
+static void gc_push_par(GcBatch *b, InputSection *is) {
+    if (!is || is->discarded || is->outsec < 0) return;
+    uint32_t base;
+    if (!gc_filemap_get(b->g, is->file, &base)) return;
+    uint32_t id = base + (uint32_t)is->index;
+    if (!gc_batch_add(b, id)) return;
+    if (b->nout == b->capout) {
+        b->capout = b->capout ? b->capout * 2 : 64;
+        b->out = xrealloc(b->out, b->capout * sizeof(uint32_t));
+    }
+    b->out[b->nout++] = id;
+}
+
+static void gc_mark_sym_par(InputFile *f, uint32_t idx, GcBatch *b) {
     if (idx == 0 || idx >= f->nsyms) return;
     Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
     if (gs) {
-        if (gs->state == 1 && gs->isec) gc_push_par(g, gs->isec, out, nout, capout);
+        if (gs->state == 1 && gs->isec) gc_push_par(b, gs->isec);
         return;
     }
     Elf64_Sym *es = &f->syms[idx];
@@ -185,16 +217,15 @@ static void gc_mark_sym_par(InputFile *f, uint32_t idx, GcState *g,
             shndx = f->sym_xshndx[idx];
         if (shndx == SHN_UNDEF || shndx == SHN_ABS) return;
         if (shndx >= (uint32_t)f->nisec) return;
-        gc_push_par(g, &f->isecs[shndx], out, nout, capout);
+        gc_push_par(b, &f->isecs[shndx]);
         return;
     }
     gs = sym_find(f->strtab + es->st_name);
     if (!gs) return;
-    if (gs->state == 1 && gs->isec) gc_push_par(g, gs->isec, out, nout, capout);
+    if (gs->state == 1 && gs->isec) gc_push_par(b, gs->isec);
 }
 
-static void gc_mark_isec_par(GcRelMap *m, InputSection *is, GcState *g,
-                             uint32_t **out, size_t *nout, size_t *capout) {
+static void gc_mark_isec_par(GcRelMap *m, InputSection *is, GcBatch *b) {
     if (strcmp(is->name, ".eh_frame") == 0) return;
     InputFile *f = is->file;
     if (!m || is->index < 0 || is->index >= f->nisec) return;
@@ -206,12 +237,7 @@ static void gc_mark_isec_par(GcRelMap *m, InputSection *is, GcState *g,
         for (size_t ri = 0; ri < n; ri++) {
             uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
             if (!symidx || symidx >= f->nsyms) continue;
-            if (f->gc_seen) {
-                uint64_t bit = 1ull << (symidx & 63);
-                uint64_t *w = &f->gc_seen[symidx >> 6];
-                if (__atomic_fetch_or(w, bit, __ATOMIC_RELAXED) & bit) continue;
-            }
-            gc_mark_sym_par(f, symidx, g, out, nout, capout);
+            gc_mark_sym_par(f, symidx, b);
         }
     }
 }
@@ -221,7 +247,7 @@ static void gc_batch_task(void *arg, size_t idx) {
     for (size_t i = 0; i < b->n; i++) {
         InputSection *is = b->g->all[b->ids[i]];
         gc_mark_isec_par(gc_relmap_find(b->maps, 0, b->tbl, b->tcap, is->file),
-                         is, b->g, &b->out, &b->nout, &b->capout);
+                         is, b);
     }
 }
 
@@ -341,13 +367,18 @@ void gc_sections(Link *l) {
             for (size_t b = 0; b < nb; b++) {
                 GcBatch *bb = &batches[b];
                 for (size_t k = 0; k < bb->nout; k++) {
+                    uint32_t wid = bb->out[k];
+                    uint64_t mask = 1ULL << (wid & 63);
+                    if (g.live[wid >> 6] & mask) continue;
+                    g.live[wid >> 6] |= mask;
                     if (g.nwork == g.workcap) {
                         g.workcap = g.workcap ? g.workcap * 2 : 64;
                         g.work = xrealloc(g.work, g.workcap * sizeof(uint32_t));
                     }
-                    g.work[g.nwork++] = bb->out[k];
+                    g.work[g.nwork++] = wid;
                 }
                 free(bb->out);
+                free(bb->seen);
             }
             free(batches);
         } else {
