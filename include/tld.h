@@ -388,8 +388,6 @@ struct Symbol {
     uint8_t is_dynamic;
     int plt_idx;
     int got_idx;
-    int is_copy;
-    int needs_copy;
     int dynsym_idx;
     uint32_t dynstr_off;
     uint32_t symtab_off;
@@ -398,7 +396,6 @@ struct Symbol {
     int ver_idx;          /* version definition index, 0 if none */
     int out_sym_idx;      /* 1-based index in the output .symtab, 0 if none */
     int undefined_refs;
-    int sym_lock;
     uint32_t is_import : 1;
     uint32_t is_exported : 1;
     uint32_t preemptible : 1;  /* shared-lib export that can be interposed */
@@ -409,6 +406,9 @@ struct Symbol {
     uint32_t unresolved_live : 1;
     uint32_t : 23;
     uint8_t needs_plt;
+    uint8_t is_copy;
+    uint8_t needs_copy;
+    uint8_t sym_lock;
     uint64_t common_size;
     uint64_t common_align;
     uint64_t common_off;  /* offset inside .bss */
