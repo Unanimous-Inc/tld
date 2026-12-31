@@ -565,6 +565,254 @@ static void sha1_blocks4_ssse3(uint32_t h[4][5], const uint8_t *p0,
     _mm_store_si128((__m128i *)v, E); for (int i = 0; i < 4; i++) h[i][4] = v[i];
 }
 
+/* SHA-1 over eight blocks at a time: AVX2 expands the message schedule
+ * for all eight blocks in parallel (one 32-byte vector per W index) and
+ * each block then runs its serial scalar round chain from its own
+ * column of the schedule table. */
+#define TLD_SHA1_AVX2_MASK \
+    _mm256_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12, \
+                     3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)
+#define TLD_SHA1_AVX2_SCHED(x3, x8, x14, x16, slot) do { \
+    __m256i t_ = _mm256_xor_si256(_mm256_xor_si256((x3), (x8)), \
+                                  _mm256_xor_si256((x14), (x16))); \
+    t_ = _mm256_or_si256(_mm256_slli_epi32(t_, 1), _mm256_srli_epi32(t_, 31)); \
+    (x16) = t_; \
+    _mm256_storeu_si256((__m256i *)W[slot], t_); \
+} while (0)
+
+__attribute__((target("avx2")))
+static void sha1_blocks_avx2(uint32_t *h, const uint8_t *p, size_t ngroups) {
+    const __m256i mask = TLD_SHA1_AVX2_MASK;
+    for (size_t g = 0; g < ngroups; g++, p += 512) {
+        uint32_t W[80][8] __attribute__((aligned(32)));
+        __m256i v0 = _mm256_setzero_si256(), v1 = v0, v2 = v0, v3 = v0;
+        __m256i v4 = v0, v5 = v0, v6 = v0, v7 = v0;
+        __m256i v8 = v0, v9 = v0, v10 = v0, v11 = v0;
+        __m256i v12 = v0, v13 = v0, v14 = v0, v15 = v0;
+        {
+            __m256i a0 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 0 + 0)), mask);
+            __m256i a1 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 1 + 0)), mask);
+            __m256i a2 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 2 + 0)), mask);
+            __m256i a3 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 3 + 0)), mask);
+            __m256i a4 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 4 + 0)), mask);
+            __m256i a5 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 5 + 0)), mask);
+            __m256i a6 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 6 + 0)), mask);
+            __m256i a7 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 7 + 0)), mask);
+            __m256i s0 = _mm256_unpacklo_epi32(a0, a1), s1 = _mm256_unpackhi_epi32(a0, a1);
+            __m256i s2 = _mm256_unpacklo_epi32(a2, a3), s3 = _mm256_unpackhi_epi32(a2, a3);
+            __m256i s4 = _mm256_unpacklo_epi32(a4, a5), s5 = _mm256_unpackhi_epi32(a4, a5);
+            __m256i s6 = _mm256_unpacklo_epi32(a6, a7), s7 = _mm256_unpackhi_epi32(a6, a7);
+            __m256i t0 = _mm256_unpacklo_epi64(s0, s2), t1 = _mm256_unpackhi_epi64(s0, s2);
+            __m256i t2 = _mm256_unpacklo_epi64(s1, s3), t3 = _mm256_unpackhi_epi64(s1, s3);
+            __m256i t4 = _mm256_unpacklo_epi64(s4, s6), t5 = _mm256_unpackhi_epi64(s4, s6);
+            __m256i t6 = _mm256_unpacklo_epi64(s5, s7), t7 = _mm256_unpackhi_epi64(s5, s7);
+            v0 = _mm256_permute2x128_si256(t0, t4, 0x20);
+            _mm256_storeu_si256((__m256i *)W[0], v0);
+            v1 = _mm256_permute2x128_si256(t1, t5, 0x20);
+            _mm256_storeu_si256((__m256i *)W[1], v1);
+            v2 = _mm256_permute2x128_si256(t2, t6, 0x20);
+            _mm256_storeu_si256((__m256i *)W[2], v2);
+            v3 = _mm256_permute2x128_si256(t3, t7, 0x20);
+            _mm256_storeu_si256((__m256i *)W[3], v3);
+            v4 = _mm256_permute2x128_si256(t0, t4, 0x31);
+            _mm256_storeu_si256((__m256i *)W[4], v4);
+            v5 = _mm256_permute2x128_si256(t1, t5, 0x31);
+            _mm256_storeu_si256((__m256i *)W[5], v5);
+            v6 = _mm256_permute2x128_si256(t2, t6, 0x31);
+            _mm256_storeu_si256((__m256i *)W[6], v6);
+            v7 = _mm256_permute2x128_si256(t3, t7, 0x31);
+            _mm256_storeu_si256((__m256i *)W[7], v7);
+        }
+        {
+            __m256i a0 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 0 + 32)), mask);
+            __m256i a1 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 1 + 32)), mask);
+            __m256i a2 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 2 + 32)), mask);
+            __m256i a3 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 3 + 32)), mask);
+            __m256i a4 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 4 + 32)), mask);
+            __m256i a5 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 5 + 32)), mask);
+            __m256i a6 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 6 + 32)), mask);
+            __m256i a7 = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i *)(p + 64 * 7 + 32)), mask);
+            __m256i s0 = _mm256_unpacklo_epi32(a0, a1), s1 = _mm256_unpackhi_epi32(a0, a1);
+            __m256i s2 = _mm256_unpacklo_epi32(a2, a3), s3 = _mm256_unpackhi_epi32(a2, a3);
+            __m256i s4 = _mm256_unpacklo_epi32(a4, a5), s5 = _mm256_unpackhi_epi32(a4, a5);
+            __m256i s6 = _mm256_unpacklo_epi32(a6, a7), s7 = _mm256_unpackhi_epi32(a6, a7);
+            __m256i t0 = _mm256_unpacklo_epi64(s0, s2), t1 = _mm256_unpackhi_epi64(s0, s2);
+            __m256i t2 = _mm256_unpacklo_epi64(s1, s3), t3 = _mm256_unpackhi_epi64(s1, s3);
+            __m256i t4 = _mm256_unpacklo_epi64(s4, s6), t5 = _mm256_unpackhi_epi64(s4, s6);
+            __m256i t6 = _mm256_unpacklo_epi64(s5, s7), t7 = _mm256_unpackhi_epi64(s5, s7);
+            v8 = _mm256_permute2x128_si256(t0, t4, 0x20);
+            _mm256_storeu_si256((__m256i *)W[8], v8);
+            v9 = _mm256_permute2x128_si256(t1, t5, 0x20);
+            _mm256_storeu_si256((__m256i *)W[9], v9);
+            v10 = _mm256_permute2x128_si256(t2, t6, 0x20);
+            _mm256_storeu_si256((__m256i *)W[10], v10);
+            v11 = _mm256_permute2x128_si256(t3, t7, 0x20);
+            _mm256_storeu_si256((__m256i *)W[11], v11);
+            v12 = _mm256_permute2x128_si256(t0, t4, 0x31);
+            _mm256_storeu_si256((__m256i *)W[12], v12);
+            v13 = _mm256_permute2x128_si256(t1, t5, 0x31);
+            _mm256_storeu_si256((__m256i *)W[13], v13);
+            v14 = _mm256_permute2x128_si256(t2, t6, 0x31);
+            _mm256_storeu_si256((__m256i *)W[14], v14);
+            v15 = _mm256_permute2x128_si256(t3, t7, 0x31);
+            _mm256_storeu_si256((__m256i *)W[15], v15);
+        }
+        TLD_SHA1_AVX2_SCHED(v13, v8, v2, v0, 16);
+        TLD_SHA1_AVX2_SCHED(v14, v9, v3, v1, 17);
+        TLD_SHA1_AVX2_SCHED(v15, v10, v4, v2, 18);
+        TLD_SHA1_AVX2_SCHED(v0, v11, v5, v3, 19);
+        TLD_SHA1_AVX2_SCHED(v1, v12, v6, v4, 20);
+        TLD_SHA1_AVX2_SCHED(v2, v13, v7, v5, 21);
+        TLD_SHA1_AVX2_SCHED(v3, v14, v8, v6, 22);
+        TLD_SHA1_AVX2_SCHED(v4, v15, v9, v7, 23);
+        TLD_SHA1_AVX2_SCHED(v5, v0, v10, v8, 24);
+        TLD_SHA1_AVX2_SCHED(v6, v1, v11, v9, 25);
+        TLD_SHA1_AVX2_SCHED(v7, v2, v12, v10, 26);
+        TLD_SHA1_AVX2_SCHED(v8, v3, v13, v11, 27);
+        TLD_SHA1_AVX2_SCHED(v9, v4, v14, v12, 28);
+        TLD_SHA1_AVX2_SCHED(v10, v5, v15, v13, 29);
+        TLD_SHA1_AVX2_SCHED(v11, v6, v0, v14, 30);
+        TLD_SHA1_AVX2_SCHED(v12, v7, v1, v15, 31);
+        TLD_SHA1_AVX2_SCHED(v13, v8, v2, v0, 32);
+        TLD_SHA1_AVX2_SCHED(v14, v9, v3, v1, 33);
+        TLD_SHA1_AVX2_SCHED(v15, v10, v4, v2, 34);
+        TLD_SHA1_AVX2_SCHED(v0, v11, v5, v3, 35);
+        TLD_SHA1_AVX2_SCHED(v1, v12, v6, v4, 36);
+        TLD_SHA1_AVX2_SCHED(v2, v13, v7, v5, 37);
+        TLD_SHA1_AVX2_SCHED(v3, v14, v8, v6, 38);
+        TLD_SHA1_AVX2_SCHED(v4, v15, v9, v7, 39);
+        TLD_SHA1_AVX2_SCHED(v5, v0, v10, v8, 40);
+        TLD_SHA1_AVX2_SCHED(v6, v1, v11, v9, 41);
+        TLD_SHA1_AVX2_SCHED(v7, v2, v12, v10, 42);
+        TLD_SHA1_AVX2_SCHED(v8, v3, v13, v11, 43);
+        TLD_SHA1_AVX2_SCHED(v9, v4, v14, v12, 44);
+        TLD_SHA1_AVX2_SCHED(v10, v5, v15, v13, 45);
+        TLD_SHA1_AVX2_SCHED(v11, v6, v0, v14, 46);
+        TLD_SHA1_AVX2_SCHED(v12, v7, v1, v15, 47);
+        TLD_SHA1_AVX2_SCHED(v13, v8, v2, v0, 48);
+        TLD_SHA1_AVX2_SCHED(v14, v9, v3, v1, 49);
+        TLD_SHA1_AVX2_SCHED(v15, v10, v4, v2, 50);
+        TLD_SHA1_AVX2_SCHED(v0, v11, v5, v3, 51);
+        TLD_SHA1_AVX2_SCHED(v1, v12, v6, v4, 52);
+        TLD_SHA1_AVX2_SCHED(v2, v13, v7, v5, 53);
+        TLD_SHA1_AVX2_SCHED(v3, v14, v8, v6, 54);
+        TLD_SHA1_AVX2_SCHED(v4, v15, v9, v7, 55);
+        TLD_SHA1_AVX2_SCHED(v5, v0, v10, v8, 56);
+        TLD_SHA1_AVX2_SCHED(v6, v1, v11, v9, 57);
+        TLD_SHA1_AVX2_SCHED(v7, v2, v12, v10, 58);
+        TLD_SHA1_AVX2_SCHED(v8, v3, v13, v11, 59);
+        TLD_SHA1_AVX2_SCHED(v9, v4, v14, v12, 60);
+        TLD_SHA1_AVX2_SCHED(v10, v5, v15, v13, 61);
+        TLD_SHA1_AVX2_SCHED(v11, v6, v0, v14, 62);
+        TLD_SHA1_AVX2_SCHED(v12, v7, v1, v15, 63);
+        TLD_SHA1_AVX2_SCHED(v13, v8, v2, v0, 64);
+        TLD_SHA1_AVX2_SCHED(v14, v9, v3, v1, 65);
+        TLD_SHA1_AVX2_SCHED(v15, v10, v4, v2, 66);
+        TLD_SHA1_AVX2_SCHED(v0, v11, v5, v3, 67);
+        TLD_SHA1_AVX2_SCHED(v1, v12, v6, v4, 68);
+        TLD_SHA1_AVX2_SCHED(v2, v13, v7, v5, 69);
+        TLD_SHA1_AVX2_SCHED(v3, v14, v8, v6, 70);
+        TLD_SHA1_AVX2_SCHED(v4, v15, v9, v7, 71);
+        TLD_SHA1_AVX2_SCHED(v5, v0, v10, v8, 72);
+        TLD_SHA1_AVX2_SCHED(v6, v1, v11, v9, 73);
+        TLD_SHA1_AVX2_SCHED(v7, v2, v12, v10, 74);
+        TLD_SHA1_AVX2_SCHED(v8, v3, v13, v11, 75);
+        TLD_SHA1_AVX2_SCHED(v9, v4, v14, v12, 76);
+        TLD_SHA1_AVX2_SCHED(v10, v5, v15, v13, 77);
+        TLD_SHA1_AVX2_SCHED(v11, v6, v0, v14, 78);
+        TLD_SHA1_AVX2_SCHED(v12, v7, v1, v15, 79);
+        for (int bi = 0; bi < 8; bi++) {
+            uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+            const uint32_t *wb = &W[0][bi];
+#define TLD_SHA1_AVX2_W(i) wb[(i) * 8]
+            SHA1_STEP(0, a, b, c, d, e, 0x5a827999u, TLD_SHA1_AVX2_W(0));
+            SHA1_STEP(0, e, a, b, c, d, 0x5a827999u, TLD_SHA1_AVX2_W(1));
+            SHA1_STEP(0, d, e, a, b, c, 0x5a827999u, TLD_SHA1_AVX2_W(2));
+            SHA1_STEP(0, c, d, e, a, b, 0x5a827999u, TLD_SHA1_AVX2_W(3));
+            SHA1_STEP(0, b, c, d, e, a, 0x5a827999u, TLD_SHA1_AVX2_W(4));
+            SHA1_STEP(0, a, b, c, d, e, 0x5a827999u, TLD_SHA1_AVX2_W(5));
+            SHA1_STEP(0, e, a, b, c, d, 0x5a827999u, TLD_SHA1_AVX2_W(6));
+            SHA1_STEP(0, d, e, a, b, c, 0x5a827999u, TLD_SHA1_AVX2_W(7));
+            SHA1_STEP(0, c, d, e, a, b, 0x5a827999u, TLD_SHA1_AVX2_W(8));
+            SHA1_STEP(0, b, c, d, e, a, 0x5a827999u, TLD_SHA1_AVX2_W(9));
+            SHA1_STEP(0, a, b, c, d, e, 0x5a827999u, TLD_SHA1_AVX2_W(10));
+            SHA1_STEP(0, e, a, b, c, d, 0x5a827999u, TLD_SHA1_AVX2_W(11));
+            SHA1_STEP(0, d, e, a, b, c, 0x5a827999u, TLD_SHA1_AVX2_W(12));
+            SHA1_STEP(0, c, d, e, a, b, 0x5a827999u, TLD_SHA1_AVX2_W(13));
+            SHA1_STEP(0, b, c, d, e, a, 0x5a827999u, TLD_SHA1_AVX2_W(14));
+            SHA1_STEP(0, a, b, c, d, e, 0x5a827999u, TLD_SHA1_AVX2_W(15));
+            SHA1_STEP(0, e, a, b, c, d, 0x5a827999u, TLD_SHA1_AVX2_W(16));
+            SHA1_STEP(0, d, e, a, b, c, 0x5a827999u, TLD_SHA1_AVX2_W(17));
+            SHA1_STEP(0, c, d, e, a, b, 0x5a827999u, TLD_SHA1_AVX2_W(18));
+            SHA1_STEP(0, b, c, d, e, a, 0x5a827999u, TLD_SHA1_AVX2_W(19));
+            SHA1_STEP(1, a, b, c, d, e, 0x6ed9eba1u, TLD_SHA1_AVX2_W(20));
+            SHA1_STEP(1, e, a, b, c, d, 0x6ed9eba1u, TLD_SHA1_AVX2_W(21));
+            SHA1_STEP(1, d, e, a, b, c, 0x6ed9eba1u, TLD_SHA1_AVX2_W(22));
+            SHA1_STEP(1, c, d, e, a, b, 0x6ed9eba1u, TLD_SHA1_AVX2_W(23));
+            SHA1_STEP(1, b, c, d, e, a, 0x6ed9eba1u, TLD_SHA1_AVX2_W(24));
+            SHA1_STEP(1, a, b, c, d, e, 0x6ed9eba1u, TLD_SHA1_AVX2_W(25));
+            SHA1_STEP(1, e, a, b, c, d, 0x6ed9eba1u, TLD_SHA1_AVX2_W(26));
+            SHA1_STEP(1, d, e, a, b, c, 0x6ed9eba1u, TLD_SHA1_AVX2_W(27));
+            SHA1_STEP(1, c, d, e, a, b, 0x6ed9eba1u, TLD_SHA1_AVX2_W(28));
+            SHA1_STEP(1, b, c, d, e, a, 0x6ed9eba1u, TLD_SHA1_AVX2_W(29));
+            SHA1_STEP(1, a, b, c, d, e, 0x6ed9eba1u, TLD_SHA1_AVX2_W(30));
+            SHA1_STEP(1, e, a, b, c, d, 0x6ed9eba1u, TLD_SHA1_AVX2_W(31));
+            SHA1_STEP(1, d, e, a, b, c, 0x6ed9eba1u, TLD_SHA1_AVX2_W(32));
+            SHA1_STEP(1, c, d, e, a, b, 0x6ed9eba1u, TLD_SHA1_AVX2_W(33));
+            SHA1_STEP(1, b, c, d, e, a, 0x6ed9eba1u, TLD_SHA1_AVX2_W(34));
+            SHA1_STEP(1, a, b, c, d, e, 0x6ed9eba1u, TLD_SHA1_AVX2_W(35));
+            SHA1_STEP(1, e, a, b, c, d, 0x6ed9eba1u, TLD_SHA1_AVX2_W(36));
+            SHA1_STEP(1, d, e, a, b, c, 0x6ed9eba1u, TLD_SHA1_AVX2_W(37));
+            SHA1_STEP(1, c, d, e, a, b, 0x6ed9eba1u, TLD_SHA1_AVX2_W(38));
+            SHA1_STEP(1, b, c, d, e, a, 0x6ed9eba1u, TLD_SHA1_AVX2_W(39));
+            SHA1_STEP(2, a, b, c, d, e, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(40));
+            SHA1_STEP(2, e, a, b, c, d, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(41));
+            SHA1_STEP(2, d, e, a, b, c, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(42));
+            SHA1_STEP(2, c, d, e, a, b, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(43));
+            SHA1_STEP(2, b, c, d, e, a, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(44));
+            SHA1_STEP(2, a, b, c, d, e, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(45));
+            SHA1_STEP(2, e, a, b, c, d, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(46));
+            SHA1_STEP(2, d, e, a, b, c, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(47));
+            SHA1_STEP(2, c, d, e, a, b, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(48));
+            SHA1_STEP(2, b, c, d, e, a, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(49));
+            SHA1_STEP(2, a, b, c, d, e, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(50));
+            SHA1_STEP(2, e, a, b, c, d, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(51));
+            SHA1_STEP(2, d, e, a, b, c, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(52));
+            SHA1_STEP(2, c, d, e, a, b, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(53));
+            SHA1_STEP(2, b, c, d, e, a, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(54));
+            SHA1_STEP(2, a, b, c, d, e, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(55));
+            SHA1_STEP(2, e, a, b, c, d, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(56));
+            SHA1_STEP(2, d, e, a, b, c, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(57));
+            SHA1_STEP(2, c, d, e, a, b, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(58));
+            SHA1_STEP(2, b, c, d, e, a, 0x8f1bbcdcu, TLD_SHA1_AVX2_W(59));
+            SHA1_STEP(1, a, b, c, d, e, 0xca62c1d6u, TLD_SHA1_AVX2_W(60));
+            SHA1_STEP(1, e, a, b, c, d, 0xca62c1d6u, TLD_SHA1_AVX2_W(61));
+            SHA1_STEP(1, d, e, a, b, c, 0xca62c1d6u, TLD_SHA1_AVX2_W(62));
+            SHA1_STEP(1, c, d, e, a, b, 0xca62c1d6u, TLD_SHA1_AVX2_W(63));
+            SHA1_STEP(1, b, c, d, e, a, 0xca62c1d6u, TLD_SHA1_AVX2_W(64));
+            SHA1_STEP(1, a, b, c, d, e, 0xca62c1d6u, TLD_SHA1_AVX2_W(65));
+            SHA1_STEP(1, e, a, b, c, d, 0xca62c1d6u, TLD_SHA1_AVX2_W(66));
+            SHA1_STEP(1, d, e, a, b, c, 0xca62c1d6u, TLD_SHA1_AVX2_W(67));
+            SHA1_STEP(1, c, d, e, a, b, 0xca62c1d6u, TLD_SHA1_AVX2_W(68));
+            SHA1_STEP(1, b, c, d, e, a, 0xca62c1d6u, TLD_SHA1_AVX2_W(69));
+            SHA1_STEP(1, a, b, c, d, e, 0xca62c1d6u, TLD_SHA1_AVX2_W(70));
+            SHA1_STEP(1, e, a, b, c, d, 0xca62c1d6u, TLD_SHA1_AVX2_W(71));
+            SHA1_STEP(1, d, e, a, b, c, 0xca62c1d6u, TLD_SHA1_AVX2_W(72));
+            SHA1_STEP(1, c, d, e, a, b, 0xca62c1d6u, TLD_SHA1_AVX2_W(73));
+            SHA1_STEP(1, b, c, d, e, a, 0xca62c1d6u, TLD_SHA1_AVX2_W(74));
+            SHA1_STEP(1, a, b, c, d, e, 0xca62c1d6u, TLD_SHA1_AVX2_W(75));
+            SHA1_STEP(1, e, a, b, c, d, 0xca62c1d6u, TLD_SHA1_AVX2_W(76));
+            SHA1_STEP(1, d, e, a, b, c, 0xca62c1d6u, TLD_SHA1_AVX2_W(77));
+            SHA1_STEP(1, c, d, e, a, b, 0xca62c1d6u, TLD_SHA1_AVX2_W(78));
+            SHA1_STEP(1, b, c, d, e, a, 0xca62c1d6u, TLD_SHA1_AVX2_W(79));
+#undef TLD_SHA1_AVX2_W
+            h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+        }
+    }
+}
+#undef TLD_SHA1_AVX2_SCHED
+#undef TLD_SHA1_AVX2_MASK
+
 static int sha1_have_ssse3(void) {
     static int use_ssse3 = -1;
     if (use_ssse3 < 0) {
@@ -595,10 +843,15 @@ static void sha1_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
     uint32_t h[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
     size_t off = 0;
 #ifdef TLD_SHA1_X86
-    if (sha1_have_ssse3() && len >= 64) {
-        size_t nb = len / 64;
-        sha1_blocks_ssse3(h, data, nb);
-        off = nb * 64;
+    if (__builtin_cpu_supports("avx2") && len >= 8 * 64) {
+        size_t ng = (len / 64) / 8;
+        sha1_blocks_avx2(h, data, ng);
+        off = ng * 8 * 64;
+    }
+    if (sha1_have_ssse3() && len - off >= 64) {
+        size_t nb = (len - off) / 64;
+        sha1_blocks_ssse3(h, data + off, nb);
+        off += nb * 64;
     }
 #endif
     sha1_finish(h, data + off, len - off, len, out);
