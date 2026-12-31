@@ -6,15 +6,39 @@ typedef struct {
     int punct;
 } VTok;
 
+typedef struct {
+    char *s;
+    size_t len;
+    uint8_t kind;
+} VPat;
+
+enum { VPAT_EXACT, VPAT_PREFIX, VPAT_GLOB };
+
+static void vpat_init(VPat *p, const char *s) {
+    p->s = xstrdup(s);
+    size_t l = strlen(s), i = 0;
+    while (i < l && s[i] != '*' && s[i] != '?' && s[i] != '[' && s[i] != '\\') i++;
+    if (i == l) {
+        p->kind = VPAT_EXACT;
+        p->len = l;
+    } else if (s[i] == '*' && i + 1 == l) {
+        p->kind = VPAT_PREFIX;
+        p->len = i;
+    } else {
+        p->kind = VPAT_GLOB;
+        p->len = l;
+    }
+}
+
 struct VersionNode {
     char *name;
     int index;
     char *parent_name;
     VersionNode *parent;
-    char **global_pats;
+    VPat *global_pats;
     size_t nglobal;
     size_t cglobal;
-    char **local_pats;
+    VPat *local_pats;
     size_t nlocal;
     size_t clocal;
     uint32_t name_off;
@@ -107,14 +131,14 @@ static VersionNode *vnode_new(void) {
 }
 
 static void vnode_add_pat(VersionNode *v, int is_global, const char *pat) {
-    char ***arr = is_global ? &v->global_pats : &v->local_pats;
+    VPat **arr = is_global ? &v->global_pats : &v->local_pats;
     size_t *n = is_global ? &v->nglobal : &v->nlocal;
     size_t *cap = is_global ? &v->cglobal : &v->clocal;
     if (*n == *cap) {
         *cap = *cap ? *cap * 2 : 8;
-        *arr = xrealloc(*arr, *cap * sizeof(char *));
+        *arr = xrealloc(*arr, *cap * sizeof(VPat));
     }
-    (*arr)[(*n)++] = xstrdup(pat);
+    vpat_init(&(*arr)[(*n)++], pat);
 }
 
 static int tok_is(VTok *toks, size_t n, size_t i, const char *s) {
@@ -300,12 +324,10 @@ static VersionNode *find_ver_node(Link *l, const char *name, size_t len) {
     return NULL;
 }
 
-static int pat_matches(const char *pat, const char *name) {
-    size_t i = 0;
-    while (pat[i] && pat[i] != '*' && pat[i] != '?' && pat[i] != '[' && pat[i] != '\\') i++;
-    if (!pat[i]) return strcmp(pat, name) == 0;
-    if (pat[i] == '*' && pat[i + 1] == '\0') return strncmp(pat, name, i) == 0;
-    return fnmatch(pat, name, 0) == 0;
+static inline int pat_matches(const VPat *pat, const char *name) {
+    if (pat->kind == VPAT_EXACT) return strcmp(pat->s, name) == 0;
+    if (pat->kind == VPAT_PREFIX) return strncmp(pat->s, name, pat->len) == 0;
+    return fnmatch(pat->s, name, 0) == 0;
 }
 
 /* Split a .symver name into base and version; returns 1 when name has '@'. */
@@ -374,7 +396,7 @@ void version_apply(Link *l) {
         VersionNode *matched = NULL;
         for (VersionNode *v = l->ver_nodes; v && !matched; v = v->next) {
             for (size_t i = 0; i < v->nglobal; i++) {
-                if (pat_matches(v->global_pats[i], s->name)) {
+                if (pat_matches(&v->global_pats[i], s->name)) {
                     matched = v;
                     break;
                 }
@@ -388,7 +410,7 @@ void version_apply(Link *l) {
         int is_local = 0;
         for (VersionNode *v = l->ver_nodes; v && !is_local; v = v->next) {
             for (size_t i = 0; i < v->nlocal; i++) {
-                if (pat_matches(v->local_pats[i], s->name)) {
+                if (pat_matches(&v->local_pats[i], s->name)) {
                     is_local = 1;
                     break;
                 }
@@ -400,12 +422,12 @@ void version_apply(Link *l) {
         for (VersionNode *v = l->ver_nodes; v; v = v->next) {
             if (!v->name) continue;
             for (int which = 0; which < 2; which++) {
-                char **pats = which ? v->local_pats : v->global_pats;
+                VPat *pats = which ? v->local_pats : v->global_pats;
                 size_t n = which ? v->nlocal : v->nglobal;
                 for (size_t i = 0; i < n; i++) {
-                    if (has_wildcard(pats[i])) continue;
-                    if (!symbol_defined_with_base(l, pats[i]))
-                        die("%s: undefined version: %s", pats[i], v->name);
+                    if (has_wildcard(pats[i].s)) continue;
+                    if (!symbol_defined_with_base(l, pats[i].s))
+                        die("%s: undefined version: %s", pats[i].s, v->name);
                 }
             }
         }
