@@ -329,6 +329,16 @@ static void map_item_task(void *arg, size_t idx) {
     struct stat st;
     if (fstat(fd, &st) < 0) { it->err = errno; close(fd); it->ok = 0; return; }
     size_t sz = (size_t)st.st_size;
+    char hdr[8];
+    if (sz >= 8 && pread(fd, hdr, 8, 0) == 8 && archive_magic((const uint8_t *)hdr, 8)) {
+        uint8_t *small = thread_alloc(8);
+        memcpy(small, hdr, 8);
+        close(fd);
+        it->data = small;
+        it->size = 8;
+        it->ok = 1;
+        return;
+    }
     int same_as_output = map_output_stat_ok && st.st_dev == map_output_dev &&
                          st.st_ino == map_output_ino;
     if (sz && !same_as_output) {
