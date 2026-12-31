@@ -287,7 +287,7 @@ static void map_item_task(void *arg, size_t idx) {
     struct stat st;
     if (fstat(fd, &st) < 0) { it->err = errno; close(fd); it->ok = 0; return; }
     size_t sz = (size_t)st.st_size;
-    uint8_t *buf = mmap(NULL, sz ? sz : 1, PROT_READ, MAP_PRIVATE, fd, 0);
+    uint8_t *buf = mmap(NULL, sz ? sz : 1, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
     close(fd);
     if (buf == MAP_FAILED) { it->err = errno; it->ok = 0; return; }
     it->data = buf;
