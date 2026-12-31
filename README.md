@@ -160,11 +160,12 @@ The speed-3 pass cut the large-corpus internal total from 6.09 ms to 5.88 ms
 on btrfs (3.73 ms min on tmpfs): output sections are claimed as contiguous
 chunks and copied in one pass per claiming thread, the symbol table is sized
 from each object's global-symbol count (and probes a prefetched batch of
-slots), symbols are walked in arena order through a dense list instead of a
-random linked list, and on btrfs the output is written with one buffered
-`write()` instead of a `MAP_SHARED` mapping whose dirty pages cost more at
-exit. `MAP_POPULATE` on the output mapping was tried and dropped: it did not
-help btrfs (the writeback dominates) and measured slightly slower on tmpfs.
+slots), and symbols are walked in arena order through a dense list instead of
+a random linked list. The output file is mapped `MAP_SHARED` once and the
+workers copy their assigned sections straight into the mapping, as mold does;
+`--no-mmap-output-file` (or `TLD_OUTBUF=write`) keeps the buffered single-write
+path. `MAP_POPULATE` on the output mapping was tried and dropped: it measured
+slightly slower on tmpfs.
 `bench/results/last.md` carries the full per-corpus table and phase timings.
 
 A second table, `bench/results/mold-suite.md`, records tld versus mold on mold's own ELF test programs and SQLite, with every failing row recorded as a parity gap.

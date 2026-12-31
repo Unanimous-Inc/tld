@@ -700,6 +700,9 @@ typedef struct {
     size_t start;
     size_t end;
     int gen;
+    size_t dst_off;
+    const uint8_t *src;
+    size_t len;
 } CopyTask;
 
 typedef struct {
@@ -720,6 +723,10 @@ static void copy_task(void *arg, size_t idx) {
     CopyWork *w = arg;
     CopyTask *t = &w->tasks[idx];
     Link *l = w->l;
+    if (t->src) {
+        memcpy(l->outbuf + t->dst_off, t->src, t->len);
+        return;
+    }
     OutSection *o = &l->os[t->sec_id];
     if (t->gen) {
         if (o->gen.len > o->size) die("internal: generated section %s larger than size", o->name);
@@ -748,6 +755,7 @@ void build_outbuf(Link *l) {
         else if (l->opt.mmap_output_mode == 1) writing = 0;
         else if (mode && strcmp(mode, "write") == 0) writing = 1;
         else if (mode && strcmp(mode, "mmap") == 0) writing = 0;
+        if (l->file_size == 0) writing = 1;
         struct stat ost;
         if (!writing && fstat(fd, &ost) == 0 && !S_ISREG(ost.st_mode)) writing = 1;
         if (writing) {
@@ -801,14 +809,15 @@ void build_outbuf(Link *l) {
         if (o->gen.len)
             add_copy_task(&tasks, &n, &cap, (CopyTask){ .sec_id = id, .gen = 1 });
     }
-    CopyWork w = { .l = l, .tasks = tasks, .ntasks = n };
-    pool_parallel(copy_task, &w, n);
-    free(tasks);
     for (size_t i = 0; i < l->nerels; i++) {
         EmitRelSec *e = &l->erels[i];
         if (e->size && e->gen.len)
-            memcpy(l->outbuf + e->offset, e->gen.p, e->gen.len);
+            add_copy_task(&tasks, &n, &cap,
+                          (CopyTask){ .dst_off = e->offset, .src = e->gen.p, .len = e->gen.len });
     }
+    CopyWork w = { .l = l, .tasks = tasks, .ntasks = n };
+    pool_parallel(copy_task, &w, n);
+    free(tasks);
 }
 
 void flush_outbuf(Link *l) {
