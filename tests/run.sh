@@ -155,6 +155,15 @@ build_src_test() { # outfile source flags...
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_b.c -o "$OUT/mem_b.o"
 build_src_test mem_link_test tests/mem_link_test.c -O0
 check mem_link "$("$OUT/mem_link_test" "$OUT/mem_a.o" "$OUT/mem_b.o")" "mem link ok"
+# 12b. in-memory CREL object: the diagnostic name must not substitute a file
+if command -v clang >/dev/null 2>&1 &&
+   clang -c -Wa,--crel,--allow-experimental-crel tests/progs/mem_crel.c \
+       -o "$OUT/mem_crel.o" 2>/dev/null &&
+   readelf -S "$OUT/mem_crel.o" 2>/dev/null | grep -q crel; then
+    build_src_test mem_crel_test tests/mem_crel_test.c -O0
+    check mem_crel_inmemory "$("$OUT/mem_crel_test" "$OUT/mem_crel.o" \
+        "$OUT/mem_crel_decoy.bin")" "mem crel ok"
+fi
 # worker pool contract: ordered commit, --no-threads equivalence, re-init
 build_src_test pool_ordered_test tests/pool_ordered_test.c -O1
 check pool_ordered_contract "$("$OUT/pool_ordered_test")" "pool ok"

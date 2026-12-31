@@ -42,6 +42,7 @@ int tld_warnings_enabled(void);
 char *tld_demangle(const char *name);
 void *xmalloc(size_t n);
 void *huge_alloc(size_t n);
+void input_release_old_maps(void);
 void *thread_alloc(size_t n);
 void *xcalloc(size_t n, size_t sz);
 void *xrealloc(void *p, size_t n);

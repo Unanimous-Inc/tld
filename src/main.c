@@ -2507,6 +2507,7 @@ int main(int argc, char **argv) {
             mapitems[i].data = u->data;
             mapitems[i].size = u->size;
             mapitems[i].is_lto = u->is_lto;
+            mapitems[i].is_mmap = u->is_mmap;
             mapitems[i].ok = u->ok;
             mapitems[i].err = u->err;
         }
@@ -2624,6 +2625,7 @@ int main(int argc, char **argv) {
             die("unsupported ELF machine %d", machine);
         l->machine = machine;
     }
+    input_release_old_maps();
     prof_mark("parse");
     size_t total_syms = 0, total_globals = 0;
     for (size_t i = 0; i < pl.n; i++) {

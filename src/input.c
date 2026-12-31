@@ -1,4 +1,5 @@
 #include "tld.h"
+#include <pthread.h>
 #include <zlib.h>
 #include <zstd.h>
 
@@ -434,6 +435,38 @@ static int64_t crel_read_addend(const uint8_t *p, int width) {
     return (int64_t)v;
 }
 
+/* The private mapping an input was read into is replaced by the expanded
+   layout; the old range is released once every input has been parsed so
+   repeated paths that share one mapping stay valid while they are parsed. */
+static pthread_mutex_t oldmap_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t **old_maps;
+static size_t *old_map_sizes;
+static size_t n_old_maps, cap_old_maps;
+
+static void input_defer_unmap(uint8_t *p, size_t n) {
+    pthread_mutex_lock(&oldmap_mu);
+    for (size_t i = 0; i < n_old_maps; i++) {
+        if (old_maps[i] == p) { pthread_mutex_unlock(&oldmap_mu); return; }
+    }
+    if (n_old_maps == cap_old_maps) {
+        cap_old_maps = cap_old_maps ? cap_old_maps * 2 : 128;
+        old_maps = xrealloc(old_maps, cap_old_maps * sizeof(*old_maps));
+        old_map_sizes = xrealloc(old_map_sizes, cap_old_maps * sizeof(*old_map_sizes));
+    }
+    old_maps[n_old_maps] = p;
+    old_map_sizes[n_old_maps] = n;
+    n_old_maps++;
+    pthread_mutex_unlock(&oldmap_mu);
+}
+
+void input_release_old_maps(void) {
+    pthread_mutex_lock(&oldmap_mu);
+    for (size_t i = 0; i < n_old_maps; i++)
+        if (old_maps[i] && old_map_sizes[i]) munmap(old_maps[i], old_map_sizes[i]);
+    n_old_maps = 0;
+    pthread_mutex_unlock(&oldmap_mu);
+}
+
 static void crel_expand(InputFile *f) {
     int ncrel = 0;
     for (int i = 0; i < f->nisec; i++)
@@ -464,7 +497,7 @@ static void crel_expand(InputFile *f) {
     uint8_t *buf = mmap(NULL, map_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (buf == MAP_FAILED) die("mmap: %s", strerror(errno));
     int file_backed = 0;
-    if (!f->is_archive_member && !f->be && f->path) {
+    if (f->data_mmap && !f->is_archive_member && !f->be) {
         int ffd = open(f->path, O_RDONLY | O_CLOEXEC);
         if (ffd >= 0) {
             struct stat st;
@@ -564,7 +597,7 @@ static void crel_expand(InputFile *f) {
     f->data = buf;
     f->size = shoff + shbytes;
     f->data_mmap = 0;
-    if (old_was_mmap && old_size) munmap((void *)old_data, old_size);
+    if (old_was_mmap && old_size) input_defer_unmap((uint8_t *)old_data, old_size);
     f->shdrs = nsh;
     f->ehdr = (Elf64_Ehdr *)buf;
     if (shstr_in_data) f->shstr = (const char *)(buf + stroff);
