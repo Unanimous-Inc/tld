@@ -62,7 +62,7 @@ asan:
 	$(MAKE) CFLAGS="$(ASAN_CFLAGS)" LDFLAGS="$(ASAN_LDFLAGS)"
 
 asan-test: asan
-	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=0}" bash tests/run.sh
+	bash tests/asan.sh
 
 bench: $(BIN)
 	bash bench/run.sh
