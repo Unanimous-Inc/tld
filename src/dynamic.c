@@ -588,9 +588,31 @@ void dyn_apply_relocs(Link *l) {
     }
 }
 
-static int cmp_u64(const void *a, const void *b) {
-    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-    return x < y ? -1 : (x > y ? 1 : 0);
+static void relr_sort_u64(uint64_t *a, size_t n) {
+    if (n < 2) return;
+    uint64_t mx = 0;
+    for (size_t i = 0; i < n; i++)
+        if (a[i] > mx) mx = a[i];
+    int passes = 0;
+    while (mx) { passes++; mx >>= 8; }
+    if (!passes) passes = 1;
+    uint64_t *tmp = xmalloc(n * sizeof(uint64_t));
+    uint64_t *src = a, *dst = tmp;
+    for (int pass = 0; pass < passes; pass++) {
+        size_t count[256] = {0};
+        int shift = pass * 8;
+        for (size_t i = 0; i < n; i++)
+            count[(src[i] >> shift) & 0xff]++;
+        size_t pos[256], sum = 0;
+        for (int k = 0; k < 256; k++) { pos[k] = sum; sum += count[k]; }
+        for (size_t i = 0; i < n; i++) {
+            uint8_t d = (uint8_t)((src[i] >> shift) & 0xff);
+            dst[pos[d]++] = src[i];
+        }
+        uint64_t *t = src; src = dst; dst = t;
+    }
+    if (src != a) memcpy(a, src, n * sizeof(uint64_t));
+    free(tmp);
 }
 
 void relr_build(Link *l) {
@@ -603,7 +625,7 @@ void relr_build(Link *l) {
         if (d->type != rel_type) continue;
         offs[k++] = dynrel_target(l, d);
     }
-    qsort(offs, k, sizeof(uint64_t), cmp_u64);
+    relr_sort_u64(offs, k);
     size_t m = 0;
     for (size_t i = 0; i < k; i++) {
         if (i && offs[i] == offs[i - 1]) continue;
