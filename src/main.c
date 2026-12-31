@@ -309,20 +309,14 @@ static void map_item_task(void *arg, size_t idx) {
     int same_as_output = map_output_stat_ok && st.st_dev == map_output_dev &&
                          st.st_ino == map_output_ino;
     if (sz && !same_as_output) {
-        void *m = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+        void *m = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
         if (m != MAP_FAILED) {
-            const uint8_t *b = m;
-            int be_elf = sz >= EI_NIDENT && memcmp(b, ELFMAG, SELFMAG) == 0 &&
-                         b[EI_DATA] == ELFDATA2MSB;
-            if (!be_elf) {
-                close(fd);
-                it->data = m;
-                it->size = sz;
-                it->is_lto = lto_is_lto_data(m, sz);
-                it->ok = 1;
-                return;
-            }
-            munmap(m, sz);
+            close(fd);
+            it->data = m;
+            it->size = sz;
+            it->is_lto = lto_is_lto_data(m, sz);
+            it->ok = 1;
+            return;
         }
     }
     uint8_t *buf = thread_alloc(sz ? sz : 1);
