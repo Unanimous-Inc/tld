@@ -1132,6 +1132,7 @@ static void start_stop_collect(Link *l) {
     size_t cap = 0;
     for (size_t ai = 0; ai < l->nsym_all; ai++) {
         Symbol *s = l->sym_all[ai];
+        if (s->state != 0 && !s->start_stop) continue;
         const char *suf;
         if (strncmp(s->name, "__start_", 8) == 0) suf = s->name + 8;
         else if (strncmp(s->name, "__stop_", 7) == 0) suf = s->name + 7;
