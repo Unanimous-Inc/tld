@@ -482,13 +482,18 @@ static VersionNode *wild_match_node(const WildPat *w, size_t n, const char *name
                                     uint32_t limit) {
     if (!n) return NULL;
     uint64_t mask[4] = {0, 0, 0, 0};
-    for (const unsigned char *p = (const unsigned char *)name; *p; p++)
-        mask[*p >> 6] |= 1ULL << (*p & 63);
+    int have_mask = 0;
     for (size_t i = 0; i < n && w[i].order < limit; i++) {
-        if (w[i].filtered &&
-            ((w[i].need[0] & ~mask[0]) | (w[i].need[1] & ~mask[1]) |
-             (w[i].need[2] & ~mask[2]) | (w[i].need[3] & ~mask[3])))
-            continue;
+        if (w[i].filtered) {
+            if (!have_mask) {
+                for (const unsigned char *p = (const unsigned char *)name; *p; p++)
+                    mask[*p >> 6] |= 1ULL << (*p & 63);
+                have_mask = 1;
+            }
+            if ((w[i].need[0] & ~mask[0]) | (w[i].need[1] & ~mask[1]) |
+                (w[i].need[2] & ~mask[2]) | (w[i].need[3] & ~mask[3]))
+                continue;
+        }
         if (wild_pat_matches(&w[i], name)) return w[i].node;
     }
     return NULL;
