@@ -1577,7 +1577,7 @@ check threads_two "$("$OUT/thr_two")" "hello from tld"
 check threads_count "$("$OUT/thr_one")" "hello from tld"
 "$TLD" -pie --dynamic-linker "$DL" --thread-count 3 -o "$OUT/thr_three" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
 check threads_count3 "$("$OUT/thr_three")" "hello from tld"
-# default pool is min(requested threads, physical cores) including the caller
+# default pool is min(requested threads, logical CPUs) including the caller
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/thr_auto" "${CRT_PIE[@]}" "$OUT/multi_a.o" "$OUT/multi_b.o" -lc "${CRT_PIE_END[@]}"
 check threads_auto "$("$OUT/thr_auto")" "multi 45 3 Success"
 "$GCC" -O1 -pthread -Iinclude tests/pool_test.c src/pool.c -o "$OUT/pool_test"

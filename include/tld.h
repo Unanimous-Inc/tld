@@ -687,8 +687,8 @@ extern Link *L;
 extern OutSection *OS;
 
 /* pool.c: worker pool contract.  pool_resolve_threads(0) sizes the pool to
-   min(logical CPUs, physical cores), capped at 64 participants (caller plus
-   helpers); pool_init takes the helper count.  pool_init(0) (--no-threads)
+   the logical CPUs available to the process, capped at 64 participants (caller
+   plus helpers); pool_init takes the helper count.  pool_init(0) (--no-threads)
    runs every task inline on the calling thread; pool_parallel() runs
    fn(arg, idx) for each idx in [0, n) on the pool and returns after all
    tasks finished, so results must be written to per-index storage.  pool_parallel_ordered()
