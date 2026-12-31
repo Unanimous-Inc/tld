@@ -7,7 +7,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 TLD="$PWD/tld"
-BENCH=${BENCH:-$HOME/.capy/work/mold-bench/suite/bench}
+BENCH=$(readlink -f "${BENCH:-$HOME/.capy/work/mold-bench/suite/bench}")
 OUT="$PWD/tests/out/bench-smoke"
 
 if [ ! -x "$TLD" ]; then echo "smoke: $TLD not built" >&2; exit 2; fi
@@ -47,7 +47,7 @@ for w in "$@"; do
     t1=$(date +%s%N)
     ms=$(( (t1 - t0) / 1000000 ))
     lp=$(runtime_path "$dir")
-    ver=$( cd "$dir" && LD_LIBRARY_PATH="${lp}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" timeout 60 "$out" --version 2>&1 )
+    ver=$( cd "$dir" && LD_LIBRARY_PATH="${lp}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" timeout --kill-after=5 60 "$out" --version 2>&1 )
     rc=$?
     line=$(printf '%s\n' "$ver" | head -1)
     if [ "$rc" -eq 0 ] && [ -n "$line" ]; then
