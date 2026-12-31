@@ -381,14 +381,166 @@ typedef struct {
     uint32_t order;
     uint32_t len;
     unsigned char kind;
-    unsigned char filtered;
-    uint64_t need[4];
+    unsigned char fast;           /* literal segments are a necessary condition */
+    unsigned char exact_contains; /* `*seg*`: segment presence is the match */
+    uint64_t segmask;
 } WildPat;
+
+/* A wildcard pattern made only of literal characters and `*` matches a name
+   only when every literal segment occurs in it. The matcher scans each name
+   once through an Aho-Corasick DFA over the distinct segments and hands the
+   resulting bitmask to wild_match_node, which then rejects almost every
+   pattern without a per-pattern substring search. */
+typedef struct {
+    int32_t *go;      /* nstates * 256 DFA transitions */
+    uint64_t *out;    /* bitmask of segments ending in each state */
+    int nstates;
+    int built;
+} WildAc;
+
+static void wild_ac_reset(WildAc *ac) {
+    free(ac->go);
+    free(ac->out);
+    memset(ac, 0, sizeof(*ac));
+}
+
+static int wild_split_segments(const char *pat, const char **segs, uint32_t *lens,
+                               int max) {
+    int n = 0;
+    const char *p = pat;
+    while (*p) {
+        if (*p == '?' || *p == '[' || *p == ']' || *p == '\\') return -1;
+        if (*p == '*') { p++; continue; }
+        const char *q = p;
+        while (*q && *q != '*') q++;
+        if (n >= max) return -1;
+        segs[n] = p;
+        lens[n] = (uint32_t)(q - p);
+        n++;
+        p = q;
+    }
+    return n;
+}
+
+static int wild_seg_id(const char **segs, uint32_t *lens, int *nsegs,
+                       const char *s, uint32_t len) {
+    for (int i = 0; i < *nsegs; i++)
+        if (lens[i] == len && memcmp(segs[i], s, len) == 0) return i;
+    if (*nsegs >= 64) return -1;
+    segs[*nsegs] = s;
+    lens[*nsegs] = len;
+    return (*nsegs)++;
+}
+
+static void wild_ac_build(WildPat *lists[2], size_t counts[2], WildAc *ac) {
+    memset(ac, 0, sizeof(*ac));
+    const char *segs[64];
+    uint32_t lens[64];
+    int nsegs = 0;
+    size_t total_chars = 0;
+    int any = 0;
+    for (int li = 0; li < 2; li++)
+        for (size_t i = 0; i < counts[li]; i++) lists[li][i].fast = 0;
+    for (int li = 0; li < 2; li++) {
+        for (size_t i = 0; i < counts[li]; i++) {
+            WildPat *w = &lists[li][i];
+            if (w->kind != WP_GLOB) continue;
+            const char *ss[64];
+            uint32_t sl[64];
+            int k = wild_split_segments(w->pat, ss, sl, 64);
+            if (k <= 0) continue;
+            uint64_t mask = 0;
+            int ok = 1;
+            for (int j = 0; j < k; j++) {
+                int id = wild_seg_id(segs, lens, &nsegs, ss[j], sl[j]);
+                if (id < 0) { ok = 0; break; }
+                mask |= 1ULL << id;
+            }
+            if (!ok) continue;
+            w->segmask = mask;
+            size_t plen = strlen(w->pat);
+            w->exact_contains = (k == 1 && w->pat[0] == '*' && plen > 0 &&
+                                 w->pat[plen - 1] == '*');
+            w->fast = 1;
+            any = 1;
+        }
+    }
+    for (int i = 0; i < nsegs; i++) total_chars += lens[i];
+    if (!any || total_chars > 8192) {
+        if (any) {
+            for (int li = 0; li < 2; li++)
+                for (size_t i = 0; i < counts[li]; i++) lists[li][i].fast = 0;
+        }
+        return;
+    }
+    size_t cap = total_chars + 1;
+    int32_t *go = xmalloc(cap * 256 * sizeof(int32_t));
+    uint64_t *out = xcalloc(cap, sizeof(uint64_t));
+    int *fail = xmalloc(cap * sizeof(int));
+    int *queue = xmalloc(cap * sizeof(int));
+    int nstates = 1;
+    for (int c = 0; c < 256; c++) go[c] = -1;
+    for (int i = 0; i < nsegs; i++) {
+        int st = 0;
+        for (uint32_t j = 0; j < lens[i]; j++) {
+            unsigned c = (unsigned char)segs[i][j];
+            int32_t nx = go[(size_t)st * 256 + c];
+            if (nx < 0) {
+                nx = nstates++;
+                go[(size_t)st * 256 + c] = nx;
+                for (int k = 0; k < 256; k++) go[(size_t)nx * 256 + k] = -1;
+                out[nx] = 0;
+            }
+            st = nx;
+        }
+        out[st] |= 1ULL << i;
+    }
+    int head = 0, tail = 0;
+    fail[0] = 0;
+    for (int c = 0; c < 256; c++) {
+        int32_t nx = go[c];
+        if (nx >= 0) {
+            fail[nx] = 0;
+            queue[tail++] = nx;
+        } else {
+            go[c] = 0;
+        }
+    }
+    while (head < tail) {
+        int v = queue[head++];
+        out[v] |= out[fail[v]];
+        for (int c = 0; c < 256; c++) {
+            int32_t u = go[(size_t)v * 256 + c];
+            if (u >= 0) {
+                fail[u] = go[(size_t)fail[v] * 256 + c];
+                queue[tail++] = u;
+            } else {
+                go[(size_t)v * 256 + c] = go[(size_t)fail[v] * 256 + c];
+            }
+        }
+    }
+    free(fail);
+    free(queue);
+    ac->go = go;
+    ac->out = out;
+    ac->nstates = nstates;
+    ac->built = 1;
+}
+
+static inline uint64_t wild_ac_scan(const WildAc *ac, const char *name, uint32_t len) {
+    int st = 0;
+    uint64_t m = 0;
+    for (uint32_t i = 0; i < len; i++) {
+        st = ac->go[(size_t)st * 256 + (unsigned char)name[i]];
+        m |= ac->out[st];
+    }
+    return m;
+}
 
 static WildPat wild_pat(const char *pat, VersionNode *node, uint32_t order) {
     const char *p = pat;
     while (*p && *p != '*' && *p != '?' && *p != '[' && *p != '\\') p++;
-    WildPat w = { pat, node, order, 0, WP_GLOB, 0, {0} };
+    WildPat w = { pat, node, order, 0, WP_GLOB, 0, 0, 0 };
     if (*p == '*' && p[1] == '\0') {
         if (p == pat) {
             w.kind = WP_ANY;
@@ -396,15 +548,6 @@ static WildPat wild_pat(const char *pat, VersionNode *node, uint32_t order) {
             w.kind = WP_PREFIX;
             w.len = (uint32_t)(p - pat);
         }
-    }
-    if (w.kind == WP_GLOB) {
-        int simple = 1;
-        for (const unsigned char *q = (const unsigned char *)pat; *q; q++) {
-            if (*q == '*') continue;
-            if (*q == '?' || *q == '[' || *q == ']' || *q == '\\') { simple = 0; break; }
-            w.need[*q >> 6] |= 1ULL << (*q & 63);
-        }
-        w.filtered = (unsigned char)simple;
     }
     return w;
 }
@@ -428,6 +571,7 @@ typedef struct {
     size_t ngwild;
     WildPat *lwild;
     size_t nlwild;
+    WildAc ac;
 } VerMatcher;
 
 static int pat_is_exact(const char *pat) {
@@ -479,20 +623,11 @@ static int wild_pat_matches(const WildPat *w, const char *name) {
 }
 
 static VersionNode *wild_match_node(const WildPat *w, size_t n, const char *name,
-                                    uint32_t limit) {
-    if (!n) return NULL;
-    uint64_t mask[4] = {0, 0, 0, 0};
-    int have_mask = 0;
+                                    uint32_t limit, uint64_t seen) {
     for (size_t i = 0; i < n && w[i].order < limit; i++) {
-        if (w[i].filtered) {
-            if (!have_mask) {
-                for (const unsigned char *p = (const unsigned char *)name; *p; p++)
-                    mask[*p >> 6] |= 1ULL << (*p & 63);
-                have_mask = 1;
-            }
-            if ((w[i].need[0] & ~mask[0]) | (w[i].need[1] & ~mask[1]) |
-                (w[i].need[2] & ~mask[2]) | (w[i].need[3] & ~mask[3]))
-                continue;
+        if (w[i].fast) {
+            if ((seen & w[i].segmask) != w[i].segmask) continue;
+            if (w[i].exact_contains) return w[i].node;
         }
         if (wild_pat_matches(&w[i], name)) return w[i].node;
     }
@@ -525,6 +660,9 @@ static void ver_matcher_build(VerMatcher *vm, Link *l) {
             lorder++;
         }
     }
+    WildPat *lists[2] = { vm->gwild, vm->lwild };
+    size_t counts[2] = { vm->ngwild, vm->nlwild };
+    wild_ac_build(lists, counts, &vm->ac);
 }
 
 void version_apply(Link *l) {
@@ -554,13 +692,14 @@ void version_apply(Link *l) {
             s->ver_local = 0;
             continue;
         }
+        uint64_t seen = vm.ac.built ? wild_ac_scan(&vm.ac, s->name, s->name_len) : 0;
         ExactEnt *ge = exact_map_find(&vm.global, s->name, s->name_len);
         ExactEnt *le = exact_map_find(&vm.local, s->name, s->name_len);
         VersionNode *matched = NULL;
-        if (ge) matched = wild_match_node(vm.gwild, vm.ngwild, s->name, ge->order);
+        if (ge) matched = wild_match_node(vm.gwild, vm.ngwild, s->name, ge->order, seen);
         if (!matched && ge) matched = ge->node;
         if (!matched && !le)
-            matched = wild_match_node(vm.gwild, vm.ngwild, s->name, UINT32_MAX);
+            matched = wild_match_node(vm.gwild, vm.ngwild, s->name, UINT32_MAX, seen);
         if (matched) {
             s->ver_idx = matched->index;
             s->ver_hidden = 0;
@@ -574,7 +713,7 @@ void version_apply(Link *l) {
             continue;
         }
         int is_local = 0;
-        if (le || wild_match_node(vm.lwild, vm.nlwild, s->name, le ? le->order : UINT32_MAX))
+        if (le || wild_match_node(vm.lwild, vm.nlwild, s->name, le ? le->order : UINT32_MAX, seen))
             is_local = 1;
         if (is_local) s->ver_local = 1;
     }
@@ -582,6 +721,7 @@ void version_apply(Link *l) {
     free(vm.local.slots);
     free(vm.gwild);
     free(vm.lwild);
+    wild_ac_reset(&vm.ac);
     if (!l->opt.undefined_version) {
         for (VersionNode *v = l->ver_nodes; v; v = v->next) {
             if (!v->name) continue;
