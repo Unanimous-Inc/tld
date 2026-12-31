@@ -665,7 +665,7 @@ static const char *dso_verdef_name(InputFile *dso, uint16_t idx, uint32_t *hash)
             if (aoff + sizeof(Elf64_Verdaux) > dso->verdef_size) return NULL;
             const Elf64_Verdaux *aux = (const Elf64_Verdaux *)(base + aoff);
             if (aux->vda_name >= dso->dynstr_size ||
-                !memchr(dso->dynstr + aux->vda_name, ' ', dso->dynstr_size - aux->vda_name))
+                !memchr(dso->dynstr + aux->vda_name, '\0', dso->dynstr_size - aux->vda_name))
                 return NULL;
             if (hash) *hash = vd->vd_hash;
             return dso->dynstr + aux->vda_name;

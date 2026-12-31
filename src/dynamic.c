@@ -174,6 +174,17 @@ void dyn_prepare(Link *l) {
         s->dynsym_idx = (int)(i + 1);
         s->dynstr_off = str_intern_add(&str, nm, nm == s->name ? s->name_len : strlen(nm));
     }
+    uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
+    size_t nrel = 0;
+    if (l->opt.pack_dyn_relocs) {
+        for (size_t i = 0; i < l->ndynrels; i++)
+            if (l->dynrels[i].type == rel_type) nrel++;
+    }
+    l->n_dynrels_emitted = l->ndynrels - nrel;
+    if (nrel) {
+        os[OS_RELR].present = 1;
+        os[OS_RELR].size = nrel * 8;
+    }
     version_prepare(l, &str.buf);
     os[OS_DYNSTR].gen = str.buf;
     os[OS_DYNSTR].size = str.buf.len;
@@ -200,20 +211,9 @@ void dyn_prepare(Link *l) {
         os[OS_HASH].size = hb.len;
     }
 
-    uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
-    size_t nrel = 0;
-    if (l->opt.pack_dyn_relocs) {
-        for (size_t i = 0; i < l->ndynrels; i++)
-            if (l->dynrels[i].type == rel_type) nrel++;
-    }
-    l->n_dynrels_emitted = l->ndynrels - nrel;
     os[OS_DYNSYM].size = (n + 1) * 24;
     os[OS_RELA_DYN].size = l->n_dynrels_emitted * 24;
     os[OS_RELA_PLT].size = l->npltrels * 24;
-    if (nrel) {
-        os[OS_RELR].present = 1;
-        os[OS_RELR].size = nrel * 8;
-    }
     os[OS_DYNAMIC].size = count_dynamic_entries(l) * 16;
     if (!os[OS_GOT].nins) os[OS_GOT].size = l->ngot * 8;
     os[OS_GOT_PLT].size = l->nplt ? (3 + l->nplt) * 8 : 0;

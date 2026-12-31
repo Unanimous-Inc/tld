@@ -820,6 +820,33 @@ static void s390_swap_gnu_hash(uint8_t *p, size_t size) {
     for (; off + 4 <= size; off += 4) bs32(p + off);
 }
 
+static void s390_swap_verneed(uint8_t *p, size_t size) {
+    size_t off = 0;
+    while (off + 16 <= size) {
+        uint16_t cnt = nat16(p + off + 2);
+        uint32_t aux = nat32(p + off + 8);
+        uint32_t next = nat32(p + off + 12);
+        bs16(p + off);
+        bs16(p + off + 2);
+        bs32(p + off + 4);
+        bs32(p + off + 8);
+        bs32(p + off + 12);
+        size_t aoff = off + aux;
+        for (uint16_t k = 0; k < cnt && aoff + 16 <= size; k++) {
+            uint32_t anext = nat32(p + aoff + 12);
+            bs32(p + aoff);
+            bs16(p + aoff + 4);
+            bs16(p + aoff + 6);
+            bs32(p + aoff + 8);
+            bs32(p + aoff + 12);
+            if (!anext) break;
+            aoff += anext;
+        }
+        if (!next) break;
+        off += next;
+    }
+}
+
 static void s390_swap_verdef(uint8_t *p, size_t size) {
     size_t off = 0;
     while (off + 20 <= size) {
@@ -922,6 +949,9 @@ void s390x_bswap_image(Link *l) {
             break;
         case OS_GNU_VERSION_D:
             s390_swap_verdef(p, n);
+            break;
+        case OS_GNU_VERSION_R:
+            s390_swap_verneed(p, n);
             break;
         case OS_NOTE_BUILDID:
             for (size_t k = 0; k + 12 <= n;) {

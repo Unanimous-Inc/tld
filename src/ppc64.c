@@ -885,6 +885,28 @@ void elf64_be_normalize(InputFile *f) {
             for (uint64_t off = 0; off + 2 <= sh->sh_size; off += 2)
                 raw_swap16(p + off);
             break;
+        case SHT_GNU_verdef: {
+            uint64_t off = 0;
+            while (off + 20 <= sh->sh_size) {
+                uint8_t *q = p + off;
+                uint32_t cnt = raw_rd16(q + 6, 1);
+                uint32_t aux = raw_rd32(q + 12, 1);
+                uint32_t next = raw_rd32(q + 16, 1);
+                raw_swap16(q); raw_swap16(q + 2); raw_swap16(q + 4); raw_swap16(q + 6);
+                raw_swap32(q + 8); raw_swap32(q + 12); raw_swap32(q + 16);
+                uint64_t aoff = off + aux;
+                for (uint32_t k = 0; k < cnt && aoff + 8 <= sh->sh_size; k++) {
+                    uint8_t *a = p + aoff;
+                    uint32_t anext = raw_rd32(a + 4, 1);
+                    raw_swap32(a); raw_swap32(a + 4);
+                    if (!anext) break;
+                    aoff += anext;
+                }
+                if (!next) break;
+                off += next;
+            }
+            break;
+        }
         case SHT_GROUP:
             for (uint64_t off = 0; off + 4 <= sh->sh_size; off += 4)
                 raw_swap32(p + off);
@@ -981,6 +1003,30 @@ void elf64_be_endian_fixup(Link *l) {
                     uint8_t *a = p + aoff;
                     uint32_t anext = raw_rd32(a + 4, 0);
                     raw_swap32(a); raw_swap32(a + 4);
+                    if (!anext) break;
+                    aoff += anext;
+                }
+                if (!next) break;
+                off += next;
+            }
+            break;
+        }
+        case OS_GNU_VERSION_R: {
+            uint64_t off = 0;
+            while (off + 16 <= sz) {
+                uint8_t *q = p + off;
+                uint32_t cnt = raw_rd16(q + 2, 0);
+                uint32_t aux = raw_rd32(q + 8, 0);
+                uint32_t next = raw_rd32(q + 12, 0);
+                raw_swap16(q); raw_swap16(q + 2);
+                raw_swap32(q + 4); raw_swap32(q + 8); raw_swap32(q + 12);
+                uint64_t aoff = off + aux;
+                for (uint32_t k = 0; k < cnt && aoff + 16 <= sz; k++) {
+                    uint8_t *a = p + aoff;
+                    uint32_t anext = raw_rd32(a + 12, 0);
+                    raw_swap32(a);
+                    raw_swap16(a + 4); raw_swap16(a + 6);
+                    raw_swap32(a + 8); raw_swap32(a + 12);
                     if (!anext) break;
                     aoff += anext;
                 }

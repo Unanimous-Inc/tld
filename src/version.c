@@ -582,17 +582,22 @@ static int dso_has_verdef_name(InputFile *dso, const char *want, uint32_t *hash)
     size_t off = 0;
     while (off + sizeof(Elf64_Verdef) <= dso->verdef_size) {
         const Elf64_Verdef *vd = (const Elf64_Verdef *)(base + off);
-        if ((vd->vd_ndx & 0x7fff) >= 2 && vd->vd_cnt) {
+        if (vd->vd_version != 1) return 0;
+        if ((vd->vd_ndx & 0x7fff) >= 2 && vd->vd_cnt &&
+            vd->vd_aux <= dso->verdef_size - off) {
             size_t aoff = off + vd->vd_aux;
             if (aoff + sizeof(Elf64_Verdaux) <= dso->verdef_size) {
                 const Elf64_Verdaux *aux = (const Elf64_Verdaux *)(base + aoff);
-                if (strcmp(dso->dynstr + aux->vda_name, want) == 0) {
+                if (aux->vda_name < dso->dynstr_size &&
+                    memchr(dso->dynstr + aux->vda_name, '\0',
+                           dso->dynstr_size - aux->vda_name) &&
+                    strcmp(dso->dynstr + aux->vda_name, want) == 0) {
                     if (hash) *hash = vd->vd_hash;
                     return 1;
                 }
             }
         }
-        if (!vd->vd_next) break;
+        if (!vd->vd_next || vd->vd_next < sizeof(Elf64_Verdef)) break;
         off += vd->vd_next;
     }
     return 0;
@@ -679,9 +684,10 @@ void version_prepare(Link *l, Buf *str) {
         uint16_t index;
     } *vers = NULL;
     int next_idx = l->verdef_count ? l->verdef_count + 1 : 2;
+    if (next_idx >= 0x8000) die("too many version definitions");
     for (size_t i = 0; i < l->ndynsyms; i++) {
         Symbol *s = l->dynsyms[i];
-        if (s->state != 2 || !s->dso_ver_name) continue;
+        if ((s->state != 2 && s->state != 4) || !s->dso_ver_name) continue;
         size_t di = 0;
         for (; di < ndsos; di++)
             if (dsos[di].dso == s->dso) break;
@@ -718,13 +724,14 @@ void version_prepare(Link *l, Buf *str) {
             vers[nvers].name_off = (uint32_t)str->len;
             buf_append_str(str, s->dso_ver_name);
             buf_append_u8(str, 0);
+            if (next_idx >= 0x8000) die("too many version requirements");
             vers[nvers].index = (uint16_t)next_idx++;
             dsos[di].n++;
             nvers++;
         }
         s->dso_ver_idx = vers[vi].index;
     }
-    if (l->opt.pack_dyn_relocs) {
+    if (l->os[OS_RELR].present && l->opt.pack_dyn_relocs) {
         static const char relr_ver[] = "GLIBC_ABI_DT_RELR";
         for (size_t di = 0; di < l->ndsos; di++) {
             InputFile *d = l->dsos[di];
@@ -764,6 +771,7 @@ void version_prepare(Link *l, Buf *str) {
                 vers[nvers].name_off = (uint32_t)str->len;
                 buf_append_str(str, relr_ver);
                 buf_append_u8(str, 0);
+                if (next_idx >= 0x8000) die("too many version requirements");
                 vers[nvers].index = (uint16_t)next_idx++;
                 dsos[ni < ndsos ? ni : ndsos - 1].n++;
                 nvers++;

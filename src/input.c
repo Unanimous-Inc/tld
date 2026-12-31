@@ -376,6 +376,64 @@ static int crel_sleb(const uint8_t **pp, const uint8_t *end, int64_t *out) {
 
 /* Expand SHT_CREL sections into standard SHT_RELA sections appended to the
    file image, so every relocation pass sees ordinary Elf64_Rela arrays. */
+static int crel_implicit_width(uint16_t machine, uint32_t type) {
+    if (machine == EM_X86_64) {
+        switch (type) {
+        case R_X86_64_64:
+        case R_X86_64_PC64:
+            return 8;
+        case R_X86_64_PC32:
+        case R_X86_64_PLT32:
+        case R_X86_64_32:
+        case R_X86_64_32S:
+        case R_X86_64_GOTPCREL:
+        case R_X86_64_GOTPCRELX:
+        case R_X86_64_REX_GOTPCRELX:
+        case R_X86_64_GOTTPOFF:
+        case R_X86_64_DTPOFF32:
+        case R_X86_64_TPOFF32:
+            return 4;
+        case R_X86_64_16:
+        case R_X86_64_PC16:
+            return 2;
+        case R_X86_64_8:
+        case R_X86_64_PC8:
+            return 1;
+        default:
+            return 0;
+        }
+    }
+    if (machine == EM_AARCH64) {
+        switch (type) {
+        case R_AARCH64_ABS64:
+        case R_AARCH64_PREL64:
+            return 8;
+        case R_AARCH64_ABS32:
+        case R_AARCH64_PREL32:
+            return 4;
+        case R_AARCH64_ABS16:
+        case R_AARCH64_PREL16:
+            return 2;
+        default:
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static int64_t crel_read_addend(const uint8_t *p, int width) {
+    if (width == 1) return (int8_t)p[0];
+    if (width == 2) return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+    if (width == 4) {
+        uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                     ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+        return (int32_t)v;
+    }
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
+    return (int64_t)v;
+}
+
 static void crel_expand(InputFile *f) {
     int ncrel = 0;
     for (int i = 0; i < f->nisec; i++)
@@ -449,14 +507,18 @@ static void crel_expand(InputFile *f) {
             uint64_t roff = cur_off << shift;
             int64_t radd = cur_add;
             if (!explicit_addend) {
-                radd = 0;
-                if (sh->sh_info < (uint32_t)f->nisec) {
-                    Elf64_Shdr *tsh = &old_shdrs[sh->sh_info];
-                    if (tsh->sh_type != SHT_NOBITS &&
-                        tsh->sh_offset <= f->size &&
-                        roff <= tsh->sh_size && tsh->sh_size - roff >= 8)
-                        memcpy(&radd, old_data + tsh->sh_offset + roff, 8);
-                }
+                int width = crel_implicit_width(f->ehdr->e_machine, (uint32_t)cur_type);
+                if (!width)
+                    die("%s: unsupported CREL implicit-addend relocation type %u",
+                        f->path, (uint32_t)cur_type);
+                if (sh->sh_info >= (uint32_t)f->nisec)
+                    die("%s: CREL relocation targets missing section", f->path);
+                Elf64_Shdr *tsh = &old_shdrs[sh->sh_info];
+                if (tsh->sh_type == SHT_NOBITS || tsh->sh_offset > f->size ||
+                    tsh->sh_size > f->size - tsh->sh_offset ||
+                    roff > tsh->sh_size || tsh->sh_size - roff < (uint64_t)width)
+                    die("%s: CREL implicit addend out of range", f->path);
+                radd = crel_read_addend(old_data + tsh->sh_offset + roff, width);
             }
             out[k].r_offset = roff;
             out[k].r_info = ((uint64_t)(uint32_t)cur_sym << 32) | (uint32_t)cur_type;
@@ -664,9 +726,13 @@ int parse_elf_file(InputFile *f) {
                 f->sysv_hash = (const uint32_t *)(f->data + sh->sh_offset);
                 f->sysv_hash_size = sh->sh_size;
             } else if (sh->sh_type == SHT_GNU_versym) {
+                if (sh->sh_offset > f->size || sh->sh_size > f->size - sh->sh_offset)
+                    die("%s: version symbol section out of range", f->path);
                 f->versym = (const uint16_t *)(f->data + sh->sh_offset);
                 f->nversym = sh->sh_size / sizeof(uint16_t);
             } else if (sh->sh_type == SHT_GNU_verdef) {
+                if (sh->sh_offset > f->size || sh->sh_size > f->size - sh->sh_offset)
+                    die("%s: version definition section out of range", f->path);
                 f->verdef = f->data + sh->sh_offset;
                 f->verdef_size = sh->sh_size;
             } else if (sh->sh_type == SHT_DYNAMIC && dyn_i < 0) {
