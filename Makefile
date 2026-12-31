@@ -1,5 +1,5 @@
 CC ?= cc
-CFLAGS ?= -O3 -g -march=native -pthread -Wall -Wextra -Wshadow -Wno-unused-parameter
+CFLAGS ?= -O3 -g -march=native -flto -pthread -Wall -Wextra -Wshadow -Wno-unused-parameter
 LDFLAGS ?= -pthread -ldl
 LIBS ?= -lz -lzstd
 PREFIX ?= /usr/local
