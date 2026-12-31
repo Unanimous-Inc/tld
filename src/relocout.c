@@ -301,7 +301,7 @@ static void build_symbols(RCtx *c, Link *l, int nrela) {
         os.st_info = ELF64_ST_INFO(bind, type);
         os.st_size = s->sym_size;
         if (s->state == 1) {
-            if (s->abs_sec == SHN_ABS) {
+            if (s->is_abs) {
                 os.st_shndx = SHN_ABS;
                 os.st_value = s->value;
             } else if (s->isec) {

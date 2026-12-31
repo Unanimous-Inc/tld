@@ -32,7 +32,7 @@ static Symbol *local_ifunc_sym(Link *l, InputFile *f, uint32_t idx, Elf64_Sym *e
         s->isec = &f->isecs[input_sym_shndx(f, es)];
         s->value = es->st_value;
         s->sym_size = es->st_size;
-        s->abs_sec = -1;
+        s->is_abs = 0;
         s->final_sec = -1;
         s->dynsym_idx = -1;
         s->got_idx = -1;
@@ -1236,7 +1236,7 @@ void emit_relocs_finalize(Link *l) {
                             gs = sym_find(f->strtab + es->st_name);
                         if (gs && gs->out_sym_idx > 0) {
                             out_sym = (uint64_t)gs->out_sym_idx;
-                        } else if (gs && gs->abs_sec == SHN_ABS) {
+                        } else if (gs && gs->is_abs) {
                             addend += (int64_t)gs->final_addr;
                         } else if (gs && gs->final_sec >= 0) {
                             out_sym = (uint64_t)l->os_secsym[gs->final_sec];

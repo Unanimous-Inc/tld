@@ -946,7 +946,7 @@ static ScriptRegion *find_region(Script *s, const char *name) {
 
 static uint64_t symbol_value(Link *l, Symbol *s) {
     if (!s) return 0;
-    if (s->abs_sec == SHN_ABS) return s->value;
+    if (s->is_abs) return s->value;
     if (s->isec && s->isec->outsec >= 0)
         return isec_addr(l, s->isec, s->value);
     if (s->state == 3 || s->state == 4)
@@ -1112,7 +1112,7 @@ static void prepare_assign(Link *l, Assignment *a) {
     }
     if (!s) s = sym_get(a->name);
     s->state = 1;
-    s->abs_sec = SHN_ABS;
+    s->is_abs = 1;
     s->value = 0;
     s->file = NULL;
     s->isec = NULL;
@@ -1447,7 +1447,7 @@ static void finalize_assign(Link *l, Script *s, Assignment *a, Eval *ev) {
     Symbol *sym = sym_find(a->name);
     if (!sym) return;
     sym->state = 1;
-    sym->abs_sec = SHN_ABS;
+    sym->is_abs = 1;
     sym->value = v;
     sym->final_addr = v;
     sym->file = NULL;

@@ -539,7 +539,7 @@ void version_apply(Link *l) {
         if (matched) {
             s->ver_idx = matched->index;
             s->ver_hidden = 0;
-            if (s->state == 1 && s->abs_sec != SHN_ABS &&
+            if (s->state == 1 && !s->is_abs &&
                 s->visibility != STV_HIDDEN &&
                 (s->binding == STB_GLOBAL || s->binding == STB_WEAK) &&
                 !sym_lib_excluded(l, s)) {

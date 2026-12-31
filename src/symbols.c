@@ -123,7 +123,7 @@ static Symbol *sym_alloc(void) {
     }
     Symbol *s = tls_sym_ptr++;
     tls_sym_left--;
-    s->abs_sec = -1;
+    s->is_abs = 0;
     s->dynsym_idx = -1;
     s->got_idx = -1;
     s->plt_idx = -1;
@@ -464,7 +464,6 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
         }
     }
     if (shndx == SHN_UNDEF) {
-        __atomic_fetch_add(&s->undefined_refs, 1, __ATOMIC_RELAXED);
         if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
             if (bind == STB_GLOBAL) {
                 uint8_t ob = __atomic_exchange_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
@@ -510,7 +509,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
         if (L) __atomic_fetch_add(&L->sym_epoch, 1, __ATOMIC_RELAXED);
     } else if (shndx == SHN_ABS) {
         int replace_abs = 0;
-        if (s->state == 1 && s->abs_sec == SHN_ABS) {
+        if (s->state == 1 && s->is_abs) {
             int old_weak = s->binding == STB_WEAK;
             int new_weak = bind == STB_WEAK;
             if (old_weak && !new_weak)
@@ -523,7 +522,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->file = f;
             s->isec = NULL;
             s->value = es->st_value;
-            s->abs_sec = SHN_ABS;
+            s->is_abs = 1;
             s->type = type;
             s->binding = bind;
             s->sym_size = es->st_size;
@@ -539,7 +538,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->common_size = 0;
         }
         set_defined(s, f, is, es->st_value, type, bind, es->st_size, ELF64_ST_VISIBILITY(es->st_other));
-        s->abs_sec = -1;
+        s->is_abs = 0;
     }
     sym_unlock(s);
 }
@@ -1135,7 +1134,7 @@ static void common_alloc(Link *l) {
 
 static int sym_auto_exportable(Symbol *s) {
     return (s->state == 1 || (s->state == 5 && s->start_stop)) &&
-           s->abs_sec != SHN_ABS && s->visibility != STV_HIDDEN &&
+           !s->is_abs && s->visibility != STV_HIDDEN &&
            !s->ver_local &&
            (s->binding == STB_GLOBAL || s->binding == STB_WEAK);
 }
@@ -1269,7 +1268,6 @@ void sym_finalize(Link *l) {
             is_c_identifier_name(s->name + 8) && input_has_section(l, s->name + 8)) {
             s->state = 5;
             s->start_stop = 1;
-            s->ss_name = s->name + 8;
             s->visibility = l->opt.start_stop_protected ? STV_PROTECTED : STV_HIDDEN;
             continue;
         }
@@ -1277,7 +1275,6 @@ void sym_finalize(Link *l) {
             is_c_identifier_name(s->name + 7) && input_has_section(l, s->name + 7)) {
             s->state = 5;
             s->start_stop = 2;
-            s->ss_name = s->name + 7;
             s->visibility = l->opt.start_stop_protected ? STV_PROTECTED : STV_HIDDEN;
             continue;
         }
@@ -1307,7 +1304,7 @@ void sym_finalize(Link *l) {
                 s->sym_size = vd->sym_size;
                 s->type = vd->type;
                 s->binding = vd->binding;
-                s->abs_sec = vd->abs_sec;
+                s->is_abs = vd->is_abs;
                 s->is_import = 0;
                 continue;
             }
@@ -1398,7 +1395,7 @@ void sym_finalize(Link *l) {
     if (l->nexport_patterns) {
         for (size_t ai = 0; ai < nall; ai++) {
             Symbol *s = all[ai];
-            if (s->state != 1 || s->abs_sec == SHN_ABS || s->visibility == STV_HIDDEN || s->ver_local) continue;
+            if (s->state != 1 || s->is_abs || s->visibility == STV_HIDDEN || s->ver_local) continue;
             if (sym_lib_excluded(l, s)) continue;
             for (size_t i = 0; i < l->nexport_patterns; i++) {
                 if (fnmatch(l->export_patterns[i], s->name, 0) == 0) {
@@ -1433,8 +1430,9 @@ void sym_finalize_addrs(Link *l) {
         {
             switch (s->state) {
             case 1:
-                if (s->abs_sec == SHN_ABS) {
+                if (s->is_abs) {
                     s->final_addr = s->value;
+                    s->resolver_addr = s->value;
                     s->final_sec = -1;
                 } else if (s->isec) {
                     uint64_t addr = isec_addr(l, s->isec, s->value);
@@ -1499,7 +1497,8 @@ void sym_finalize_addrs(Link *l) {
                 s->final_sec = -1;
                 break;
             case 5: {
-                if (s->start_stop && s->ss_name) {
+                if (s->start_stop) {
+                    const char *ss_name = s->name + (s->start_stop == 1 ? 8 : 7);
                     uint64_t lo = UINT64_MAX, hi = 0;
                     int found = 0;
                     for (size_t oi = 0; oi < l->nordered; oi++) {
@@ -1508,7 +1507,7 @@ void sym_finalize_addrs(Link *l) {
                         for (int i = 0; i < f->nisec; i++) {
                             InputSection *is = &f->isecs[i];
                             if (is->discarded || is->outsec < 0) continue;
-                            if (strcmp(is->name, s->ss_name) != 0) continue;
+                            if (strcmp(is->name, ss_name) != 0) continue;
                             OutSection *o = &l->os[is->outsec];
                             uint64_t a = o->vaddr + is->out_off;
                             if (a < lo) lo = a;
@@ -1524,7 +1523,7 @@ void sym_finalize_addrs(Link *l) {
                         for (int i = 0; i < f->nisec; i++) {
                             InputSection *is = &f->isecs[i];
                             if (is->discarded || is->outsec < 0) continue;
-                            if (strcmp(is->name, s->ss_name) == 0) {
+                            if (strcmp(is->name, ss_name) == 0) {
                                 s->final_sec = is->outsec;
                                 break;
                             }

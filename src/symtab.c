@@ -162,7 +162,7 @@ void symtab_finalize(Link *l) {
             es.st_size = s->state == 3 ? s->common_size : s->dso_size;
             es.st_info = ELF64_ST_INFO(bind, type);
         } else if (s->state == 1) {
-            if (s->abs_sec == SHN_ABS) es.st_shndx = SHN_ABS;
+            if (s->is_abs) es.st_shndx = SHN_ABS;
             else if (s->final_sec >= 0 && l->os[s->final_sec].shndx > 0)
                 es.st_shndx = (uint16_t)l->os[s->final_sec].shndx;
             else es.st_shndx = SHN_ABS;

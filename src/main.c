@@ -1311,7 +1311,7 @@ static void process_defsyms(Link *l) {
             die("--defsym: symbol '%s' is already defined", name);
         if (!s) s = sym_get(name);
         s->state = 1;
-        s->abs_sec = SHN_ABS;
+        s->is_abs = 1;
         s->binding = STB_GLOBAL;
         s->type = STT_NOTYPE;
         s->isec = NULL;
