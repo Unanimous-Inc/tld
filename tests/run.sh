@@ -144,12 +144,12 @@ build_src_test() { # outfile source flags...
         if [ ! -f "$o" ]; then ready=0; break; fi
         objs+=("$o")
     done
-    if [ "$ready" -eq 1 ]; then
-        "$GCC" -pthread -Iinclude "$@" -c "$src" -o "$OUT/$out.o"
-        "$GCC" -pthread -o "$OUT/$out" "$OUT/$out.o" "${objs[@]}" -lz -lzstd -ldl
-    else
-        "$GCC" -pthread -Iinclude "$@" "$src" $(ls src/*.c | grep -v '/main.c$') -o "$OUT/$out" -lz -lzstd
+    if [ "$ready" -eq 1 ] &&
+       "$GCC" -pthread -Iinclude "$@" -c "$src" -o "$OUT/$out.o" &&
+       "$GCC" -pthread -o "$OUT/$out" "$OUT/$out.o" "${objs[@]}" -lz -lzstd -ldl; then
+        return 0
     fi
+    "$GCC" -pthread -Iinclude "$@" "$src" $(ls src/*.c | grep -v '/main.c$') -o "$OUT/$out" -lz -lzstd
 }
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_a.c -o "$OUT/mem_a.o"
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_b.c -o "$OUT/mem_b.o"
