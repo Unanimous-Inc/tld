@@ -1075,11 +1075,6 @@ typedef struct {
 } FuseItem;
 
 typedef struct {
-    uint8_t kind;   /* 0 = output region, 1 = build-id hash chunk */
-    size_t idx;
-} FuseWork;
-
-typedef struct {
     Link *l;
     CopyTask *tasks;
     FuseItem *items;
@@ -1092,7 +1087,6 @@ typedef struct {
     DynWrite *dw;
     _Atomic size_t pending[4];
     uint8_t hash_parts[4][20];
-    FuseWork *work;
 } FuseCtx;
 
 static void copy_task_range(Link *l, const CopyTask *t, uint64_t *lo, uint64_t *hi) {
@@ -1132,29 +1126,29 @@ static void fused_region_task(void *arg, size_t idx) {
     fuse_item_run(c, c->order[idx]);
 }
 
-static void overlap_task(void *arg, size_t idx) {
-    FuseCtx *c = arg;
+/* The worker that writes the last region of an output quarter hashes that
+   quarter right there, so no task ever waits for another to finish. */
+static void hash_quarter(FuseCtx *c, size_t ch) {
     Link *l = c->l;
-    FuseWork *w = &c->work[idx];
-    if (w->kind == 0) {
-        fuse_item_run(c, w->idx);
-        FuseItem *it = &c->items[w->idx];
-        size_t q = (size_t)l->file_size / 4;
-        if (q && it->hi > it->lo) {
-            size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
-            if (c1 > 3) c1 = 3;
-            for (size_t ch = c0; ch <= c1; ch++)
-                atomic_fetch_sub_explicit(&c->pending[ch], 1, memory_order_acq_rel);
-        }
-        return;
-    }
-    size_t ch = w->idx;
-    while (atomic_load_explicit(&c->pending[ch], memory_order_acquire) != 0)
-        sched_yield();
     size_t q = (size_t)l->file_size / 4;
     size_t start = q * ch;
     size_t len = ch == 3 ? (size_t)l->file_size - 3 * q : q;
     build_id_tree_part(l->outbuf + start, len, c->hash_parts[ch]);
+}
+
+static void overlap_task(void *arg, size_t idx) {
+    FuseCtx *c = arg;
+    Link *l = c->l;
+    size_t ti = c->order[idx];
+    fuse_item_run(c, ti);
+    FuseItem *it = &c->items[ti];
+    size_t q = (size_t)l->file_size / 4;
+    if (!q || it->hi <= it->lo) return;
+    size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
+    if (c1 > 3) c1 = 3;
+    for (size_t ch = c0; ch <= c1; ch++)
+        if (atomic_fetch_sub_explicit(&c->pending[ch], 1, memory_order_acq_rel) == 1)
+            hash_quarter(c, ch);
 }
 
 typedef struct {
@@ -1391,30 +1385,18 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
         eh_frame_finalize(l);
 
         size_t q = (size_t)l->file_size / 4;
-        size_t last_pos[4] = { SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX };
         for (size_t c = 0; c < 4; c++) atomic_init(&ctx.pending[c], 0);
         for (size_t p = 0; p < n2; p++) {
             FuseItem *it = &items[order2[p]];
             if (!q || it->hi <= it->lo) continue;
             size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
             if (c1 > 3) c1 = 3;
-            for (size_t ch = c0; ch <= c1; ch++) {
-                ctx.pending[ch]++;
-                last_pos[ch] = p;
-            }
+            for (size_t ch = c0; ch <= c1; ch++) ctx.pending[ch]++;
         }
-        FuseWork *work = xmalloc((n2 + 4) * sizeof(FuseWork));
-        size_t nw = 0;
         for (size_t ch = 0; ch < 4; ch++)
-            if (last_pos[ch] == SIZE_MAX) work[nw++] = (FuseWork){ .kind = 1, .idx = ch };
-        for (size_t p = 0; p < n2; p++) {
-            work[nw++] = (FuseWork){ .kind = 0, .idx = order2[p] };
-            for (size_t ch = 0; ch < 4; ch++)
-                if (last_pos[ch] == p) work[nw++] = (FuseWork){ .kind = 1, .idx = ch };
-        }
-        ctx.work = work;
-        pool_parallel(overlap_task, &ctx, nw);
-        free(work);
+            if (atomic_load(&ctx.pending[ch]) == 0) hash_quarter(&ctx, ch);
+        ctx.order = order2;
+        pool_parallel(overlap_task, &ctx, n2);
         free(order1);
         free(order2);
         uint8_t digest[20];
