@@ -347,7 +347,8 @@ void sym_ensure_dynsym(Link *l, Symbol *s) {
 static int file_ord(InputFile *f) { return f ? f->ord : INT_MAX; }
 
 static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
-                        uint64_t value, uint8_t type, uint8_t binding, uint64_t sz) {
+                        uint64_t value, uint8_t type, uint8_t binding, uint64_t sz,
+                        uint8_t visibility) {
     if (s->state == 1) {
         int old_weak = s->binding == STB_WEAK;
         int new_weak = binding == STB_WEAK;
@@ -371,6 +372,7 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
     s->sym_size = sz;
     s->type = type;
     s->binding = binding;
+    s->visibility = visibility;
     s->is_import = 0;
 }
 
@@ -512,6 +514,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->type = type;
             s->binding = bind;
             s->sym_size = es->st_size;
+            s->visibility = ELF64_ST_VISIBILITY(es->st_other);
             s->is_import = 0;
         }
     } else if (shndx < (uint32_t)f->nisec) {
@@ -522,7 +525,7 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->state = 0;
             s->common_size = 0;
         }
-        set_defined(s, f, is, es->st_value, type, bind, es->st_size);
+        set_defined(s, f, is, es->st_value, type, bind, es->st_size, ELF64_ST_VISIBILITY(es->st_other));
         s->abs_sec = -1;
     }
     sym_unlock(s);

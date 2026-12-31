@@ -282,7 +282,7 @@ check gc_keep_exported_shared 0 $?
 cat > "$OUT/gc_ver.c" <<'CEOF'
 #define _GNU_SOURCE
 #include <dlfcn.h>
-static int gc_ver_data = 37;
+static volatile int gc_ver_data = 37;
 __attribute__((noinline)) static int gc_ver_helper(void) { return gc_ver_data; }
 __attribute__((noinline)) int gc_ver_exported(void) { return gc_ver_helper() + 5; }
 int main(void) {
