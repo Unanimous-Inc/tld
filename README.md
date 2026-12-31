@@ -13,8 +13,12 @@ The build needs a C11 compiler and GNU make. The binary is `tld`.
 
 The default release build uses `-O3` and profile-guided optimization: it
 builds an instrumented linker, runs `tests/run.sh` with it to collect the
-profile, then rebuilds with `-fprofile-use`. Pass `PGO=0` to build without
-profiling (for example `make PGO=0`).
+profile, then rebuilds with `-fprofile-use`. With GCC the profile is native
+`.gcda` data; with Clang (`CC=clang`) the raw profiles are merged by
+`llvm-profdata`. Because training runs `tests/run.sh`, the default build also
+needs everything the test suite uses: GCC, Clang with the cross-target
+backends, binutils, and Python 3. Pass `PGO=0` to skip training and those
+dependencies (for example `make PGO=0`).
 
 ## Usage
 
