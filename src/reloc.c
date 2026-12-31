@@ -994,11 +994,8 @@ static int debug_reloc_fast_s(Link *l, InputFile *f, uint32_t symidx, uint64_t *
     return 1;
 }
 
-void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, size_t bufsize) {
-    if (!f->shdrs) return;
-    int rsi = is->relsec;
-    if (rsi < 0) return;
-    Elf64_Shdr *rsh = &f->shdrs[rsi];
+static void debug_apply_rela(Link *l, InputFile *f, InputSection *is, Elf64_Shdr *rsh,
+                             uint8_t *buf, size_t bufsize) {
     if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) return;
     const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
     size_t n = rsh->sh_size / sizeof(Elf64_Rela);
@@ -1047,6 +1044,17 @@ void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, si
         if (P + wsize > bufsize) continue;
         memcpy(buf + P, &val, wsize);
     }
+}
+
+void reloc_apply_debug(Link *l, InputFile *f, InputSection *is, uint8_t *buf, size_t bufsize) {
+    if (!f->shdrs) return;
+    if (is->reloc_sec) {
+        for (int k = 0; k < is->reloc_count; k++)
+            debug_apply_rela(l, f, is, &f->shdrs[is->reloc_sec[k]], buf, bufsize);
+        return;
+    }
+    if (is->relsec < 0) return;
+    debug_apply_rela(l, f, is, &f->shdrs[is->relsec], buf, bufsize);
 }
 
 /* ---------- --emit-relocs ---------- */
