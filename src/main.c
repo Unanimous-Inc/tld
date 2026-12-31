@@ -277,6 +277,7 @@ typedef struct {
     int err;
     int fd;
     int whole;
+    int ar;
 } MapItem;
 
 static void map_item_task(void *arg, size_t idx) {
@@ -287,6 +288,16 @@ static void map_item_task(void *arg, size_t idx) {
     struct stat st;
     if (fstat(fd, &st) < 0) { it->err = errno; close(fd); it->ok = 0; return; }
     size_t sz = (size_t)st.st_size;
+    uint8_t head[8];
+    ssize_t hn = pread(fd, head, sizeof head, 0);
+    if (hn == 8 && archive_magic(head, sizeof head)) {
+        close(fd);
+        it->data = NULL;
+        it->size = sz;
+        it->ar = 1;
+        it->ok = 1;
+        return;
+    }
     uint8_t *buf = thread_alloc(sz ? sz : 1);
     size_t done = 0;
     while (done < sz) {
@@ -308,8 +319,9 @@ static void pending_add_any(PendingList *pl, PendingGroup *grp, Pending p) {
 }
 
 static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, const char *path,
-                               uint8_t *data, size_t size, int whole, int as_needed) {
-    if (archive_magic(data, size)) {
+                               uint8_t *data, size_t size, int whole, int as_needed,
+                               int is_archive) {
+    if (is_archive || archive_magic(data, size)) {
         Archive *ar = archive_load(path);
         ar->whole = whole;
         Pending p = { .kind = 1, .ar = ar, .path = xstrdup(path), .as_needed = as_needed };
@@ -1988,7 +2000,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < nspecs; i++) {
         litems[i].path = mapitems[i].path;
         litems[i].data = mapitems[i].data;
-        litems[i].size = mapitems[i].size;
+        litems[i].size = mapitems[i].ar ? 0 : mapitems[i].size;
     }
     char **lto_extra = NULL;
     size_t nlto_extra = 0;
@@ -2026,10 +2038,12 @@ int main(int argc, char **argv) {
             mapitems[i].path = litems[i].replacement;
             mapitems[i].data = nd;
             mapitems[i].size = nsz;
+            mapitems[i].ar = 0;
         }
         add_mapped_pending(l, &pl, gsp > 0 ? gstack[gsp - 1] : NULL,
                            mapitems[i].path, mapitems[i].data,
-                           mapitems[i].size, mapitems[i].whole, specs[i].as_needed);
+                           mapitems[i].size, mapitems[i].whole, specs[i].as_needed,
+                           mapitems[i].ar);
         if (litems[i].replacement && !lto_extra_done) {
             lto_extra_done = 1;
             for (size_t k = 0; k < nlto_extra; k++) {
@@ -2039,7 +2053,7 @@ int main(int argc, char **argv) {
                     die("cannot open LTO output %s: %s", lto_extra[k],
                         strerror(errno));
                 add_mapped_pending(l, &pl, gsp > 0 ? gstack[gsp - 1] : NULL,
-                                   lto_extra[k], nd, nsz, 0, 0);
+                                   lto_extra[k], nd, nsz, 0, 0, 0);
             }
         }
     }
