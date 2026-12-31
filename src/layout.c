@@ -809,15 +809,27 @@ void build_outbuf(Link *l) {
         if (o->gen.len)
             add_copy_task(&tasks, &n, &cap, (CopyTask){ .sec_id = id, .gen = 1 });
     }
-    for (size_t i = 0; i < l->nerels; i++) {
-        EmitRelSec *e = &l->erels[i];
-        if (e->size && e->gen.len)
-            add_copy_task(&tasks, &n, &cap,
-                          (CopyTask){ .dst_off = e->offset, .src = e->gen.p, .len = e->gen.len });
+    /* Binary layout leaves the relocation-section offsets unassigned, so
+       overlapping copies must keep the serial order. */
+    int erels_parallel = !l->opt.oformat_binary;
+    if (erels_parallel) {
+        for (size_t i = 0; i < l->nerels; i++) {
+            EmitRelSec *e = &l->erels[i];
+            if (e->size && e->gen.len)
+                add_copy_task(&tasks, &n, &cap,
+                              (CopyTask){ .dst_off = e->offset, .src = e->gen.p, .len = e->gen.len });
+        }
     }
     CopyWork w = { .l = l, .tasks = tasks, .ntasks = n };
     pool_parallel(copy_task, &w, n);
     free(tasks);
+    if (!erels_parallel) {
+        for (size_t i = 0; i < l->nerels; i++) {
+            EmitRelSec *e = &l->erels[i];
+            if (e->size && e->gen.len)
+                memcpy(l->outbuf + e->offset, e->gen.p, e->gen.len);
+        }
+    }
 }
 
 void flush_outbuf(Link *l) {
