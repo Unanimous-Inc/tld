@@ -47,6 +47,16 @@ void *xcalloc(size_t n, size_t sz);
 void *xrealloc(void *p, size_t n);
 char *xstrdup(const char *s);
 char *xstrndup(const char *s, size_t n);
+typedef struct ArenaMark {
+    void *chunk;
+    size_t used;
+} ArenaMark;
+void *arena_alloc(size_t n);
+void *arena_calloc(size_t n, size_t sz);
+char *arena_strdup(const char *s);
+char *arena_strndup(const char *s, size_t n);
+ArenaMark arena_mark(void);
+void arena_reset(ArenaMark m);
 
 typedef struct {
     uint8_t *p;

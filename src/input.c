@@ -548,8 +548,8 @@ InputFile *input_map_file(const char *path) {
     size_t size;
     if (read_file(path, &data, &size) < 0)
         die("cannot open %s: %s", path, strerror(errno));
-    InputFile *f = xcalloc(1, sizeof(InputFile));
-    f->path = xstrdup(path);
+    InputFile *f = arena_calloc(1, sizeof(InputFile));
+    f->path = arena_strdup(path);
     f->data = data;
     f->size = size;
     return f;
@@ -570,11 +570,11 @@ uint32_t input_sym_shndx(const InputFile *f, const Elf64_Sym *es) {
 }
 
 InputFile *input_load_member(const uint8_t *data, size_t size, const char *name) {
-    InputFile *f = xcalloc(1, sizeof(InputFile));
-    f->path = xstrdup(name);
+    InputFile *f = arena_calloc(1, sizeof(InputFile));
+    f->path = arena_strdup(name);
     if (((uintptr_t)data & 7) != 0 ||
         (size >= EI_NIDENT && data[EI_DATA] == ELFDATA2MSB)) {
-        f->data = xmalloc(size ? size : 1);
+        f->data = arena_alloc(size ? size : 1);
         if (size) memcpy(f->data, data, size);
     } else {
         f->data = (uint8_t *)data;
@@ -599,8 +599,8 @@ Archive *archive_load_data(const char *path, uint8_t *data, size_t size, int who
     if (!archive_magic(data, size))
         die("%s: not an archive", path);
     int thin = memcmp(data, "!<thin>\n", 8) == 0;
-    Archive *ar = xcalloc(1, sizeof(Archive));
-    ar->path = xstrdup(path);
+    Archive *ar = arena_calloc(1, sizeof(Archive));
+    ar->path = arena_strdup(path);
     ar->data = data;
     ar->size = size;
     ar->thin = thin;
@@ -635,8 +635,8 @@ Archive *archive_load_data(const char *path, uint8_t *data, size_t size, int who
                     const char *names = (const char *)(st + names_off);
                     size_t names_left = msz - names_off;
                     ar->nsyms = (size_t)count;
-                    ar->sym_offs = xmalloc((size_t)count * sizeof(uint64_t));
-                    ar->sym_names = xmalloc((size_t)count * sizeof(char *));
+                    ar->sym_offs = arena_alloc((size_t)count * sizeof(uint64_t));
+                    ar->sym_names = arena_alloc((size_t)count * sizeof(char *));
                     size_t name_p = 0;
                     for (size_t j = 0; j < (size_t)count; j++) {
                         const uint8_t *ep = st + hdr_sz + j * ent;
@@ -666,11 +666,11 @@ Archive *archive_load_data(const char *path, uint8_t *data, size_t size, int who
                 size_t n = 0;
                 while (loff + n < longnames_size && p[n] != '\n') n++;
                 if (n && p[n - 1] == '/') n--;
-                mname = xstrndup(p, n);
+                mname = arena_strndup(p, n);
             } else {
                 size_t n = strlen(raw);
                 if (n && raw[n - 1] == '/') n--;
-                mname = xstrndup(raw, n);
+                mname = arena_strndup(raw, n);
             }
             if (ar->nmembers == cap) {
                 cap = cap ? cap * 2 : 16;
