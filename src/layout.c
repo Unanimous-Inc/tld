@@ -5,6 +5,30 @@
 
 #define BTRFS_SUPER_MAGIC 0x9123683E
 
+#ifdef __linux__
+#ifndef MADV_POPULATE_WRITE
+#define MADV_POPULATE_WRITE 23
+#endif
+
+/* Fault the freshly mapped output writable, in parallel, before the copy
+   tasks touch it. Each page then takes one batched populate instead of a
+   separate write fault from whichever thread reaches it first. */
+typedef struct {
+    uint8_t *base;
+    size_t chunk;
+    size_t total;
+} PrefaultWork;
+
+static void prefault_task(void *arg, size_t idx) {
+    PrefaultWork *w = arg;
+    size_t off = idx * w->chunk;
+    if (off >= w->total) return;
+    size_t len = w->total - off;
+    if (len > w->chunk) len = w->chunk;
+    madvise(w->base + off, len, MADV_POPULATE_WRITE);
+}
+#endif
+
 static void add_insec(OutSection *os, InputSection *is) {
     if (os->nins == os->capins) {
         os->capins = os->capins ? os->capins * 2 : 16;
@@ -844,6 +868,7 @@ static void copy_task(void *arg, size_t idx) {
 
 void build_outbuf(Link *l) {
     size_t mapsize = l->file_size ? l->file_size : 1;
+    int mapped_ok = 0;
     if (!l->opt.output) {
         l->out_fd = -1;
         l->outbuf = xcalloc(1, mapsize);
@@ -875,6 +900,7 @@ void build_outbuf(Link *l) {
                     l->outbuf = buf;
                     l->out_fd = -1;
                     mapped = 1;
+                    mapped_ok = 1;
                 }
             }
             if (!mapped) {
@@ -890,10 +916,20 @@ void build_outbuf(Link *l) {
     }
     l->outbuf_size = l->file_size;
 
+    size_t workers = (size_t)pool_workers();
+#ifdef __linux__
+    if (mapped_ok && l->file_size >= (1u << 20)) {
+        size_t chunks = workers * 4;
+        size_t chunk = ALIGN_UP((mapsize + chunks - 1) / chunks, PAGE_SIZE);
+        size_t nf = (mapsize + chunk - 1) / chunk;
+        PrefaultWork pw = { .base = l->outbuf, .chunk = chunk, .total = mapsize };
+        pool_parallel(prefault_task, &pw, nf);
+    }
+#endif
+
     /* Claim whole output sections (or contiguous chunks of a big one) per
        task so each thread writes its slice of the file in one sequential
        pass instead of interleaving 4 threads across the same pages. */
-    size_t workers = (size_t)pool_workers();
     size_t cap = 0, n = 0;
     CopyTask *tasks = NULL;
     for (int id = 0; id < l->nos; id++) {

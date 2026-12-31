@@ -353,9 +353,12 @@ void *huge_alloc(size_t n) {
     uintptr_t end = aligned + len;
     if (base + total > end) munmap((void *)end, base + total - end);
     madvise((void *)aligned, len, MADV_HUGEPAGE);
-#ifdef MADV_POPULATE_READ
+#if defined(__linux__) && !defined(MADV_POPULATE_WRITE)
+#define MADV_POPULATE_WRITE 23
+#endif
+#if defined(__linux__) && defined(MADV_POPULATE_WRITE)
     if (huge_pages_enabled())
-        madvise((void *)aligned, len, MADV_POPULATE_READ);
+        madvise((void *)aligned, len, MADV_POPULATE_WRITE);
 #endif
     return (void *)aligned;
 }
