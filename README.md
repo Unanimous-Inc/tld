@@ -26,6 +26,24 @@ needs everything the test suite uses: GCC, Clang with the cross-target
 backends, binutils, and Python 3. Pass `PGO=0` to skip training and those
 dependencies (for example `make PGO=0`).
 
+The training step is `PGO_TRAIN`, which defaults to `bash tests/run.sh`. A
+release build can train the profile on real link workloads instead, through
+`bench/pgo-train.sh` (each argument is a directory holding an `rsp` file):
+
+```sh
+make PGO_TRAIN="bash bench/pgo-train.sh /path/to/firefox-release /path/to/clang-release"
+```
+
+On `beasted` (GCC 16.2.1, `perf stat -e instructions:u` over the whole link,
+the same output sha from every build), a profile trained on six release
+workloads (`firefox`, `libmergedlo`, `clang`, `godot`, `blender`, `pytorch`)
+against the test-suite profile gave `firefox-release` 7.76B vs 7.89B
+instructions (-1.7%), `libmergedlo.so-release` 6.18B vs 6.22B (-0.6%) and
+`clang-release` 5.73B vs 5.78B (-0.9%); against `PGO=0` (8.05B on
+`firefox-release`) the workload-trained build saves 3.7%. Training on the
+generated `bench/` corpora instead is harmful (`firefox-release` 8.24B, 2.2%
+worse than `PGO=0`): their links do not have the shape of release links.
+
 ## Usage
 
 `tld` accepts a driver-style link line and produces an ELF executable or shared

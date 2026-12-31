@@ -4,6 +4,7 @@ LDFLAGS ?= -pthread -ldl
 LIBS ?= -lz -lzstd
 PREFIX ?= /usr/local
 PGO ?= 1
+PGO_TRAIN ?= bash tests/run.sh >/dev/null
 PGO_DIR := build/pgo
 PGO_BIN := $(PGO_DIR)/tld
 
@@ -36,7 +37,7 @@ $(BIN): $(SRCS) include/tld.h src/script.h tests/run.sh Makefile
 		$(LDFLAGS) -fprofile-generate=$(CURDIR)/$(PGO_DIR)/profile \
 		-o $(PGO_BIN) $(SRCS) $(LIBS)
 	@cp $(PGO_BIN) $(BIN)
-	@bash tests/run.sh >/dev/null
+	@$(PGO_TRAIN)
 	@$(PGO_MERGE)
 	$(CC) $(CFLAGS) -Iinclude -fprofile-use=$(CURDIR)/$(PGO_PROFILE) \
 		$(LDFLAGS) -o $(PGO_BIN) $(SRCS) $(LIBS)
