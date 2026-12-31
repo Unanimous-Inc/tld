@@ -285,7 +285,8 @@ typedef struct InputSection {
     uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
     int reloc_count;
     uint32_t *reloc_sec;  /* not used yet */
-    uint32_t *merge_map;  /* SHF_MERGE original offset -> carrier offset */
+    uint64_t *merge_map;  /* SHF_MERGE entry -> carrier offset */
+    uint64_t *merge_orig; /* SHF_STRINGS: entry start offsets, sorted */
     uint64_t merge_n;
     uint32_t merge_entsize;
     struct InputSection *merge_carrier;
