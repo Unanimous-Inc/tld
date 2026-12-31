@@ -609,7 +609,7 @@ static void exact_map_add(ExactMap *m, const char *pat, VersionNode *node,
 
 static ExactEnt *exact_map_find(ExactMap *m, const char *name, uint32_t len) {
     if (!m->cap || !m->count) return NULL;
-    if (m->count <= 8) {
+    if (m->cap <= 32) {
         for (size_t i = 0; i < m->cap; i++) {
             ExactEnt *e = &m->slots[i];
             if (e->pat && e->len == len && memcmp(e->pat, name, len) == 0) return e;
