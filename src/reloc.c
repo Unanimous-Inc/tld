@@ -921,6 +921,113 @@ static RelaWork *sort_rela_work(Link *l, size_t *n_out) {
     return sorted;
 }
 
+static Symbol *apply_tls_call_sym;
+
+static void apply_prep_task(void *arg, size_t idx) {
+    InputFile *f = ((InputFile **)arg)[idx];
+    if (!f->is_obj || !f->syms || !f->nsyms) return;
+    size_t n = f->nsyms;
+    uint64_t *tab = xmalloc(n * 2 * sizeof(uint64_t));
+    f->apply_syms = tab;
+    tab[0] = 0;
+    tab[1] = 0;
+    uint64_t plt_base = L->os[OS_PLT].vaddr;
+    for (size_t i = 1; i < n; i++) {
+        if (i + 24 < n) {
+            size_t j = i + 24;
+            Symbol *gsp = f->symmap ? f->symmap[j] : NULL;
+            if (gsp) {
+                __builtin_prefetch(gsp, 0, 3);
+                __builtin_prefetch((const char *)gsp + 64, 0, 3);
+            } else {
+                const Elf64_Sym *esp = &f->syms[j];
+                __builtin_prefetch(esp, 0, 3);
+                if (ELF64_ST_BIND(esp->st_info) == STB_LOCAL) {
+                    uint32_t sp = esp->st_shndx == SHN_XINDEX
+                        ? input_sym_shndx(f, esp) : esp->st_shndx;
+                    if (sp < (uint32_t)f->nisec)
+                        __builtin_prefetch(&f->isecs[sp], 0, 3);
+                }
+            }
+        }
+        uint64_t s32 = UINT64_MAX, s64 = UINT64_MAX;
+        Symbol *gs = f->symmap ? f->symmap[i] : NULL;
+        if (gs) {
+            if (gs != apply_tls_call_sym) {
+                if (gs->state == 0 && gs->binding == STB_WEAK) {
+                    s32 = 0;
+                    s64 = 0;
+                } else {
+                    s64 = gs->final_addr;
+                    s32 = (gs->state == 1 && gs->plt_idx >= 0)
+                        ? plt_base + 16 * (uint64_t)(gs->plt_idx + 1) : s64;
+                }
+            }
+        } else {
+            const Elf64_Sym *es = &f->syms[i];
+            uint8_t info = es->st_info;
+            if (ELF64_ST_BIND(info) == STB_LOCAL &&
+                ELF64_ST_TYPE(info) != STT_GNU_IFUNC) {
+                uint32_t shndx = es->st_shndx == SHN_XINDEX
+                    ? input_sym_shndx(f, es) : es->st_shndx;
+                if (shndx != SHN_ABS && shndx != SHN_UNDEF &&
+                    shndx < (uint32_t)f->nisec) {
+                    InputSection *isec = &f->isecs[shndx];
+                    if (!isec->merge_map &&
+                        (isec->discarded || isec->outsec >= 0)) {
+                        s32 = s64 = isec->discarded ? 0
+                            : L->os[isec->outsec].vaddr + isec->out_off + es->st_value;
+                    }
+                }
+            }
+        }
+        tab[i * 2] = s32;
+        tab[i * 2 + 1] = s64;
+    }
+}
+
+static inline void prefetch_rela_sym(uint64_t *tab, size_t nsyms, uint32_t sn) {
+    if (sn < nsyms) __builtin_prefetch(tab + (size_t)sn * 2, 0, 3);
+}
+
+typedef struct {
+    InputSection *isec;
+    uint32_t idx;
+} MergeCacheEnt;
+
+static __thread MergeCacheEnt merged_cache;
+
+static uint64_t merged_addr_cached(Link *l, InputSection *isec, uint64_t value) {
+    if (!isec->merge_orig) return isec_addr(l, isec, value);
+    InputSection *base = isec->merge_carrier ? isec->merge_carrier : isec;
+    OutSection *os = &l->os[base->outsec];
+    uint64_t n = isec->merge_n;
+    uint64_t i;
+    MergeCacheEnt *mc = &merged_cache;
+    if (mc->isec == isec && mc->idx < n &&
+        isec->merge_orig[mc->idx] <= value &&
+        (mc->idx + 1 == n || value < isec->merge_orig[mc->idx + 1])) {
+        i = mc->idx;
+    } else {
+        uint64_t lo = 0, hi = n;
+        while (lo < hi) {
+            uint64_t mid = lo + (hi - lo) / 2;
+            if (isec->merge_orig[mid] <= value) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == 0) return os->vaddr + base->out_off + (n ? isec->merge_map[0] : 0);
+        i = lo - 1;
+        mc->isec = isec;
+        mc->idx = (uint32_t)i;
+    }
+    return os->vaddr + base->out_off + isec->merge_map[i] +
+           (value - isec->merge_orig[i]);
+}
+
+static void __attribute__((noinline)) apply_rela_slow(Link *l, InputFile *f, InputSection *target,
+    const Elf64_Rela *r, uint64_t out_vaddr, uint8_t *out_base, uint64_t target_size,
+    uint64_t got_base);
+
 static void apply_rela_task(RelaTask *t) {
     Link *l = t->l;
     InputFile *f = t->f;
@@ -936,205 +1043,228 @@ static void apply_rela_task(RelaTask *t) {
     if (sec_off > l->outbuf_size || target_size > l->outbuf_size - sec_off)
         die("internal: relocation target outside output");
     uint8_t *out_base = l->outbuf + sec_off;
+    size_t nsyms = f->nsyms;
+    uint64_t *tab = f->apply_syms;
+    for (size_t k = 0, warm = n < 32 ? n : 32; k < warm; k++) {
+        const Elf64_Rela *rk = &rels[k];
+        prefetch_rela_sym(tab, nsyms, ELF64_R_SYM(rk->r_info));
+        __builtin_prefetch(out_base + rk->r_offset, 1, 3);
+    }
+    uint32_t last_type = R_X86_64_NONE;
     for (size_t ri = 0; ri < n; ri++) {
-        if (ri + 16 < n) {
-            uint32_t s16 = ELF64_R_SYM(rels[ri + 16].r_info);
-            if (s16 && s16 < f->nsyms) {
-                __builtin_prefetch(&f->syms[s16], 0, 1);
-                if (f->symmap) __builtin_prefetch(&f->symmap[s16], 0, 1);
-            }
-        }
-        if (ri + 8 < n) {
-            const Elf64_Rela *rn = &rels[ri + 8];
-            if (ELF64_R_TYPE(rn->r_info) != R_X86_64_NONE) {
-                uint32_t sn = ELF64_R_SYM(rn->r_info);
-                if (sn && sn < f->nsyms) {
-                    Symbol *gsn = f->symmap ? f->symmap[sn] : NULL;
-                    if (gsn) {
-                        __builtin_prefetch(gsn, 0, 1);
-                        __builtin_prefetch(&gsn->final_addr, 0, 1);
-                    } else {
-                        Elf64_Sym *esn = &f->syms[sn];
-                        if (ELF64_ST_BIND(esn->st_info) == STB_LOCAL) {
-                            uint32_t shndx = input_sym_shndx(f, esn);
-                            if (shndx < (uint32_t)f->nisec)
-                                __builtin_prefetch(&f->isecs[shndx], 0, 1);
-                        }
-                    }
-                }
-                uint64_t Pn = out_vaddr + rn->r_offset;
-                if (Pn >= l->base_addr && Pn - l->base_addr < l->outbuf_size)
-                    __builtin_prefetch(l->outbuf + (Pn - l->base_addr), 1, 1);
-            }
+        if (ri + 32 < n) {
+            const Elf64_Rela *rn = &rels[ri + 32];
+            prefetch_rela_sym(tab, nsyms, ELF64_R_SYM(rn->r_info));
+            __builtin_prefetch(out_base + rn->r_offset, 1, 3);
         }
         const Elf64_Rela *r = &rels[ri];
-        uint32_t type = ELF64_R_TYPE(r->r_info);
-        uint32_t symidx = ELF64_R_SYM(r->r_info);
+        uint64_t info = r->r_info;
+        uint32_t type = (uint32_t)info;
+        uint32_t symidx = (uint32_t)(info >> 32);
         if (type == R_X86_64_NONE) continue;
-        SymRef sr;
-        get_symref(f, symidx, &sr);
-
-        uint64_t P = out_vaddr + r->r_offset;
-        uint8_t *wp = out_base + r->r_offset;
-        int64_t A = r->r_addend;
-
-        if ((type == R_X86_64_PLT32 || type == R_X86_64_PC32) &&
-            P >= l->base_addr + 12) {
-            const uint8_t *ob = l->outbuf + (P - l->base_addr);
-            if (memcmp(ob - 12,
-                       "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x8d\x80", 12) == 0 ||
-                memcmp(ob - 12,
-                       "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x2d", 11) == 0)
+        uint32_t prev_type = last_type;
+        last_type = type;
+        if ((type == R_X86_64_PC32 || type == R_X86_64_PLT32 || type == R_X86_64_64) &&
+            symidx < nsyms && prev_type != R_X86_64_TLSGD && prev_type != R_X86_64_TLSLD) {
+            uint64_t S = tab[(size_t)symidx * 2 + (type == R_X86_64_64)];
+            if (__builtin_expect(S != UINT64_MAX, 1)) {
+                int64_t A = r->r_addend;
+                if (type == R_X86_64_64) {
+                    if (__builtin_expect(target_size < 8 || r->r_offset > target_size - 8, 0))
+                        die("%s: relocation offset %llu outside section %s (size %llu)",
+                            f->path, (unsigned long long)r->r_offset, target->name,
+                            (unsigned long long)target_size);
+                    write_u64(out_base + r->r_offset, S + (uint64_t)A);
+                } else {
+                    if (__builtin_expect(target_size < 4 || r->r_offset > target_size - 4, 0))
+                        die("%s: relocation offset %llu outside section %s (size %llu)",
+                            f->path, (unsigned long long)r->r_offset, target->name,
+                            (unsigned long long)target_size);
+                    uint64_t P0 = out_vaddr + r->r_offset;
+                    int64_t sval = (int64_t)(S + (uint64_t)A - P0);
+                    if (__builtin_expect(sval < INT32_MIN || sval > INT32_MAX, 0))
+                        die("%s: relocation %s out of range at %s (value %lld)",
+                            f->path, type == R_X86_64_PLT32 ? "PLT32" : "PC32",
+                            target->name, (long long)sval);
+                    write_u32(out_base + r->r_offset, (uint32_t)(int32_t)sval);
+                }
                 continue;
-        }
-
-        if (type >= 16 && type <= 23 &&
-            tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
-                            sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef, P, A))
-            continue;
-
-        uint64_t S = 0;
-        uint64_t G = 0;
-
-        if (sr.is_local) {
-            if (sr.is_abs) S = sr.value;
-            else if (sr.isec && sr.isec->merge_map && A >= 0) {
-                S = isec_addr(l, sr.isec, sr.value + (uint64_t)A);
-                A = 0;
-            } else S = local_addr(sr.isec, sr.value);
-        } else if (sr.is_zero || sr.weak_undef) {
-            S = 0;
-        } else {
-            Symbol *gs = sr.gs;
-            S = gs->final_addr;
-            if ((type == R_X86_64_PLT32 || type == R_X86_64_PC32) &&
-                gs->state == 1 && gs->plt_idx >= 0)
-                S = l->os[OS_PLT].vaddr + 16 * (uint64_t)(gs->plt_idx + 1);
-        }
-
-        int relax_kind = 0;
-        if ((type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX) && l->opt.relax)
-            relax_kind = relax_site(l, f, target, r, &sr);
-        if (is_got_reloc(type) && !relax_kind) {
-            if (sr.is_local) {
-                int slot = f->local_got[symidx];
-                if (slot < 0) die("internal: got slot missing for %s", f->path);
-                G = got_base + 8 * (uint64_t)slot;
-            } else if (sr.gs && sr.gs->got_idx >= 0) {
-                G = got_base + 8 * (uint64_t)sr.gs->got_idx;
-            } else {
-                G = got_base;
             }
         }
+        apply_rela_slow(l, f, target, r, out_vaddr, out_base, target_size, got_base);
+    }
+}
 
-        uint32_t width = relax_kind ? 4 : reloc_write_width(type);
-        if (width && (r->r_offset < (relax_kind ? 2u : 0u) ||
-                      width > target_size || r->r_offset > target_size - width))
-            die("%s: relocation offset %llu outside section %s (size %llu)",
-                f->path, (unsigned long long)r->r_offset, target->name,
-                (unsigned long long)target_size);
+static void __attribute__((noinline))
+apply_rela_slow(Link *l, InputFile *f, InputSection *target, const Elf64_Rela *r,
+                uint64_t out_vaddr, uint8_t *out_base, uint64_t target_size,
+                uint64_t got_base) {
+    uint32_t type = ELF64_R_TYPE(r->r_info);
+    uint32_t symidx = ELF64_R_SYM(r->r_info);
+    if (type == R_X86_64_NONE) return;
+    SymRef sr;
+    get_symref(f, symidx, &sr);
 
-        uint64_t val64 = 0;
-        int64_t sval = 0;
-        switch (type) {
-        case R_X86_64_64:
-            val64 = S + (uint64_t)A;
-            write_u64(wp, val64);
-            break;
-        case R_X86_64_PC32:
-        case R_X86_64_PLT32: {
+    uint64_t P = out_vaddr + r->r_offset;
+    uint8_t *wp = out_base + r->r_offset;
+    int64_t A = r->r_addend;
+
+    if ((type == R_X86_64_PLT32 || type == R_X86_64_PC32) &&
+        P >= l->base_addr + 12) {
+        const uint8_t *ob = l->outbuf + (P - l->base_addr);
+        if (memcmp(ob - 12,
+                   "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x8d\x80", 12) == 0 ||
+            memcmp(ob - 12,
+                   "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x2d", 11) == 0)
+            return;
+    }
+
+    if (type >= 16 && type <= 23 &&
+        tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
+                        sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef, P, A))
+        return;
+
+    uint64_t S = 0;
+    uint64_t G = 0;
+
+    if (sr.is_local) {
+        if (sr.is_abs) S = sr.value;
+        else if (sr.isec && sr.isec->merge_map && A >= 0) {
+            S = merged_addr_cached(l, sr.isec, sr.value + (uint64_t)A);
+            A = 0;
+        } else S = local_addr(sr.isec, sr.value);
+    } else if (sr.is_zero || sr.weak_undef) {
+        S = 0;
+    } else {
+        Symbol *gs = sr.gs;
+        S = gs->final_addr;
+        if ((type == R_X86_64_PLT32 || type == R_X86_64_PC32) &&
+            gs->state == 1 && gs->plt_idx >= 0)
+            S = l->os[OS_PLT].vaddr + 16 * (uint64_t)(gs->plt_idx + 1);
+    }
+
+    int relax_kind = 0;
+    if ((type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX) && l->opt.relax)
+        relax_kind = relax_site(l, f, target, r, &sr);
+    if (is_got_reloc(type) && !relax_kind) {
+        if (sr.is_local) {
+            int slot = f->local_got[symidx];
+            if (slot < 0) die("internal: got slot missing for %s", f->path);
+            G = got_base + 8 * (uint64_t)slot;
+        } else if (sr.gs && sr.gs->got_idx >= 0) {
+            G = got_base + 8 * (uint64_t)sr.gs->got_idx;
+        } else {
+            G = got_base;
+        }
+    }
+
+    uint32_t width = relax_kind ? 4 : reloc_write_width(type);
+    if (width && (r->r_offset < (relax_kind ? 2u : 0u) ||
+                  width > target_size || r->r_offset > target_size - width))
+        die("%s: relocation offset %llu outside section %s (size %llu)",
+            f->path, (unsigned long long)r->r_offset, target->name,
+            (unsigned long long)target_size);
+
+    uint64_t val64 = 0;
+    int64_t sval = 0;
+    switch (type) {
+    case R_X86_64_64:
+        val64 = S + (uint64_t)A;
+        write_u64(wp, val64);
+        break;
+    case R_X86_64_PC32:
+    case R_X86_64_PLT32: {
+        sval = (int64_t)(S + (uint64_t)A - P);
+        if (sval < INT32_MIN || sval > INT32_MAX)
+            die("%s: relocation %s out of range at %s (value %lld)",
+                f->path, type == R_X86_64_PLT32 ? "PLT32" : "PC32",
+                target->name, (long long)sval);
+        int32_t v32 = (int32_t)sval;
+        write_u32(wp, (uint32_t)v32);
+        break;
+    }
+    case R_X86_64_32:
+        val64 = S + (uint64_t)A;
+        if (val64 > UINT32_MAX) die("%s: R_X86_64_32 overflow", f->path);
+        write_u32(wp, (uint32_t)val64);
+        break;
+    case R_X86_64_32S:
+        sval = (int64_t)(S + (uint64_t)A);
+        if (sval < INT32_MIN || sval > INT32_MAX)
+            die("%s: R_X86_64_32S overflow", f->path);
+        write_u32(wp, (uint32_t)(int32_t)sval);
+        break;
+    case R_X86_64_16:
+        write_u16(wp, (uint16_t)(S + A));
+        break;
+    case R_X86_64_PC16:
+        write_u16(wp, (uint16_t)(S + A - P));
+        break;
+    case R_X86_64_8:
+        write_u8(wp, (uint8_t)(S + A));
+        break;
+    case R_X86_64_PC8:
+        write_u8(wp, (uint8_t)(S + A - P));
+        break;
+    case R_X86_64_PC64:
+        write_u64(wp, S + (uint64_t)A - P);
+        break;
+    case R_X86_64_GOTPCREL:
+    case R_X86_64_GOTPCRELX:
+    case R_X86_64_REX_GOTPCRELX: {
+        int rk = type == R_X86_64_GOTPCREL ? 0 : relax_kind;
+        if (rk == 1) {
             sval = (int64_t)(S + (uint64_t)A - P);
             if (sval < INT32_MIN || sval > INT32_MAX)
-                die("%s: relocation %s out of range at %s (value %lld)",
-                    f->path, type == R_X86_64_PLT32 ? "PLT32" : "PC32",
-                    target->name, (long long)sval);
-            int32_t v32 = (int32_t)sval;
-            write_u32(wp, (uint32_t)v32);
-            break;
-        }
-        case R_X86_64_32:
-            val64 = S + (uint64_t)A;
-            if (val64 > UINT32_MAX) die("%s: R_X86_64_32 overflow", f->path);
-            write_u32(wp, (uint32_t)val64);
-            break;
-        case R_X86_64_32S:
-            sval = (int64_t)(S + (uint64_t)A);
-            if (sval < INT32_MIN || sval > INT32_MAX)
-                die("%s: R_X86_64_32S overflow", f->path);
-            write_u32(wp, (uint32_t)(int32_t)sval);
-            break;
-        case R_X86_64_16:
-            write_u16(wp, (uint16_t)(S + A));
-            break;
-        case R_X86_64_PC16:
-            write_u16(wp, (uint16_t)(S + A - P));
-            break;
-        case R_X86_64_8:
-            write_u8(wp, (uint8_t)(S + A));
-            break;
-        case R_X86_64_PC8:
-            write_u8(wp, (uint8_t)(S + A - P));
-            break;
-        case R_X86_64_PC64:
-            write_u64(wp, S + (uint64_t)A - P);
-            break;
-        case R_X86_64_GOTPCREL:
-        case R_X86_64_GOTPCRELX:
-        case R_X86_64_REX_GOTPCRELX: {
-            int rk = type == R_X86_64_GOTPCREL ? 0 : relax_kind;
-            if (rk == 1) {
-                sval = (int64_t)(S + (uint64_t)A - P);
-                if (sval < INT32_MIN || sval > INT32_MAX)
-                    die("%s: relaxed LEA out of range", f->path);
-                write_u8(wp - 2, 0x8d);
-                write_u32(wp, (uint32_t)(int32_t)sval);
-                break;
-            }
-            if (rk == 2) {
-                sval = (int64_t)(S + (uint64_t)A - P) + 1;
-                if (sval < INT32_MIN || sval > INT32_MAX)
-                    die("%s: relaxed CALL out of range", f->path);
-                write_u8(wp - 2, 0xe8);
-                write_u32(wp - 1, (uint32_t)(int32_t)sval);
-                write_u8(wp + 3, 0x90);
-                break;
-            }
-            sval = (int64_t)(G + (uint64_t)A - P);
-            if (sval < INT32_MIN || sval > INT32_MAX)
-                die("%s: GOTPCREL out of range", f->path);
+                die("%s: relaxed LEA out of range", f->path);
+            write_u8(wp - 2, 0x8d);
             write_u32(wp, (uint32_t)(int32_t)sval);
             break;
         }
-        case R_X86_64_GOT32:
-            write_u32(wp, (uint32_t)((G - got_base) + (uint64_t)A));
+        if (rk == 2) {
+            sval = (int64_t)(S + (uint64_t)A - P) + 1;
+            if (sval < INT32_MIN || sval > INT32_MAX)
+                die("%s: relaxed CALL out of range", f->path);
+            write_u8(wp - 2, 0xe8);
+            write_u32(wp - 1, (uint32_t)(int32_t)sval);
+            write_u8(wp + 3, 0x90);
             break;
-        case R_X86_64_GOT64:
-            write_u64(wp, (G - got_base) + (uint64_t)A);
-            break;
-        case R_X86_64_GOTPC32:
-            write_u32(wp, (uint32_t)((int64_t)(got_base + (uint64_t)A - P)));
-            break;
-        case R_X86_64_GOTPC64:
-            write_u64(wp, got_base + (uint64_t)A - P);
-            break;
-        case R_X86_64_GOTOFF64:
-            write_u64(wp, S + (uint64_t)A - got_base);
-            break;
-        case R_X86_64_SIZE32:
-            write_u32(wp, (uint32_t)((sr.gs ? sr.gs->sym_size : 0) + A));
-            break;
-        case R_X86_64_SIZE64:
-            write_u64(wp, (sr.gs ? sr.gs->sym_size : 0) + (uint64_t)A);
-            break;
-        case 250: /* GNU_VTINHERIT */
-        case 251: /* GNU_VTENTRY */
-            break;
-        default:
-            die("%s: unsupported relocation type %u against %s in %s",
-                f->path, type,
-                sr.gs ? sr.gs->name : (sr.is_local ? "(local)" : "?"),
-                target->name);
         }
+        sval = (int64_t)(G + (uint64_t)A - P);
+        if (sval < INT32_MIN || sval > INT32_MAX)
+            die("%s: GOTPCREL out of range", f->path);
+        write_u32(wp, (uint32_t)(int32_t)sval);
+        break;
+    }
+    case R_X86_64_GOT32:
+        write_u32(wp, (uint32_t)((G - got_base) + (uint64_t)A));
+        break;
+    case R_X86_64_GOT64:
+        write_u64(wp, (G - got_base) + (uint64_t)A);
+        break;
+    case R_X86_64_GOTPC32:
+        write_u32(wp, (uint32_t)((int64_t)(got_base + (uint64_t)A - P)));
+        break;
+    case R_X86_64_GOTPC64:
+        write_u64(wp, got_base + (uint64_t)A - P);
+        break;
+    case R_X86_64_GOTOFF64:
+        write_u64(wp, S + (uint64_t)A - got_base);
+        break;
+    case R_X86_64_SIZE32:
+        write_u32(wp, (uint32_t)((sr.gs ? sr.gs->sym_size : 0) + A));
+        break;
+    case R_X86_64_SIZE64:
+        write_u64(wp, (sr.gs ? sr.gs->sym_size : 0) + (uint64_t)A);
+        break;
+    case 250: /* GNU_VTINHERIT */
+    case 251: /* GNU_VTENTRY */
+        break;
+    default:
+        die("%s: unsupported relocation type %u against %s in %s",
+            f->path, type,
+            sr.gs ? sr.gs->name : (sr.is_local ? "(local)" : "?"),
+            target->name);
     }
 }
 
@@ -1179,10 +1309,28 @@ void reloc_apply(Link *l) {
     if (!l->outbuf) die("internal: outbuf not built");
     size_t ntasks = 0;
     RelaWork *work = sort_rela_work(l, &ntasks);
+    apply_tls_call_sym = sym_find("__tls_get_addr");
     if (ntasks) {
+        size_t nprep = 0, capprep = 0;
+        InputFile **prep = NULL;
+        for (size_t oi = 0; oi < l->nordered; oi++) {
+            InputFile *pf = l->ordered[oi];
+            if (!pf->is_obj || !pf->syms) continue;
+            if (nprep == capprep) {
+                capprep = capprep ? capprep * 2 : 64;
+                prep = xrealloc(prep, capprep * sizeof(InputFile *));
+            }
+            prep[nprep++] = pf;
+        }
+        if (nprep) pool_parallel(apply_prep_task, prep, nprep);
         char **errs = xcalloc(ntasks, sizeof(char *));
         ApplyCtx cx = { .l = l, .work = work, .errs = errs };
         pool_parallel(reloc_apply_task, &cx, ntasks);
+        for (size_t i = 0; i < nprep; i++) {
+            free(prep[i]->apply_syms);
+            prep[i]->apply_syms = NULL;
+        }
+        free(prep);
         char *first_err = NULL;
         uint64_t first_addr = 0;
         for (size_t i = 0; i < ntasks; i++) {
