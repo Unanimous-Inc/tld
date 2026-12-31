@@ -287,16 +287,9 @@ static void map_item_task(void *arg, size_t idx) {
     struct stat st;
     if (fstat(fd, &st) < 0) { it->err = errno; close(fd); it->ok = 0; return; }
     size_t sz = (size_t)st.st_size;
-    uint8_t *buf = thread_alloc(sz ? sz : 1);
-    size_t done = 0;
-    while (done < sz) {
-        ssize_t r = read(fd, buf + done, sz - done);
-        if (r < 0) { if (errno == EINTR) continue; it->err = errno; close(fd); it->ok = 0; return; }
-        if (r == 0) break;
-        done += (size_t)r;
-    }
+    uint8_t *buf = mmap(NULL, sz ? sz : 1, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
-    if (done != sz) { it->ok = 0; it->err = EIO; return; }
+    if (buf == MAP_FAILED) { it->err = errno; it->ok = 0; return; }
     it->data = buf;
     it->size = sz;
     it->ok = 1;
