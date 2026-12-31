@@ -9,7 +9,12 @@ against lld, mold, gold and bfd on `beasted`.
 make
 ```
 
-The build needs a C11 compiler and GNU make. The binary is `tld`.
+The build needs a C11 compiler and GNU make. The binary is `tld`. The default
+`CFLAGS` are `-O3 -g -march=native`; on `beasted` these were the best of the
+flags tried on the release links, with `-flto` giving no measurable gain (CPU
+time within noise and slightly higher on `firefox-release` and `clang-release`).
+A `-static` build does not link because the build uses shared `zlib`/`zstd` and
+`dlopen` for LLVM's LTO plugin.
 
 ## Usage
 
