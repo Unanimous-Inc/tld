@@ -17,6 +17,7 @@ suite or usage error.
 import argparse
 import csv
 import io
+import math
 import os
 import shutil
 import statistics
@@ -81,12 +82,14 @@ def main():
         errors.append("benchmark driver not found: %s" % DRIVER)
     if args.runs < 1:
         errors.append("--runs must be positive")
+    if not math.isfinite(args.ratio) or args.ratio <= 0:
+        errors.append("--ratio must be a positive finite number")
     if errors:
         for e in errors:
             sys.stderr.write("bench_guard: %s\n" % e)
         return 2
 
-    cmd = [sys.executable, DRIVER, args.workload, "-n", str(args.runs),
+    cmd = [sys.executable, DRIVER, workdir, "-n", str(args.runs),
            "--search", bench, "--linkers", "tld=%s,mold=%s" % (tld, mold), "--csv"]
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if proc.stderr:
