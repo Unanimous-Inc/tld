@@ -304,6 +304,17 @@ typedef struct InputSection {
     int reloc_count;
 } InputSection;
 
+typedef struct InputRela {
+    const Elf64_Rela *rels;
+    InputSection *target;
+    uint64_t n;
+} InputRela;
+
+typedef struct RelaWork {
+    InputFile *f;
+    const InputRela *rel;
+} RelaWork;
+
 struct InputFile {
     char *path;
     int be;               /* input is big-endian */
@@ -319,7 +330,7 @@ struct InputFile {
     const char *shstr;
     InputSection *isecs;
     int nisec;
-    uint32_t *rela_secs;  /* SHT_RELA section indices, in section order */
+    InputRela *relas;     /* SHT_RELA sections and targets, in section order */
     int nrela;
     Elf64_Sym *syms;
     size_t nsyms;
@@ -537,6 +548,8 @@ typedef struct Link {
     InputFile **ordered;
     size_t nordered;
     size_t capordered;
+    RelaWork *rela_work;
+    size_t nrela_work;
     Archive *archives;
     OutSection *os;
     int nos;
