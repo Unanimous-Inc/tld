@@ -70,7 +70,8 @@ static inline void get_symref(InputFile *f, uint32_t idx, SymRef *sr) {
                 return;
             }
         } else if (type != STT_GNU_IFUNC) {
-            uint32_t shndx = input_sym_shndx(f, es);
+            uint32_t shndx = es->st_shndx;
+            if (__builtin_expect(shndx == SHN_XINDEX, 0)) shndx = input_sym_shndx(f, es);
             if (shndx != SHN_ABS && shndx != SHN_UNDEF && shndx < (uint32_t)f->nisec) {
                 sr->gs = NULL;
                 sr->isec = &f->isecs[shndx];
