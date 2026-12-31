@@ -1517,7 +1517,7 @@ int main(int argc, char **argv) {
                 }
             } else {
                 l->opt.build_id = 1;
-                l->opt.build_id_style = 2;
+                l->opt.build_id_style = 0;
             }
         } else if (strcmp(a, "--no-build-id") == 0) {
             l->opt.build_id = 0;
