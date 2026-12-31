@@ -1163,18 +1163,6 @@ static int cmp_fuse_order(const void *a, const void *b) {
     return x->ti < y->ti ? -1 : (x->ti > y->ti ? 1 : 0);
 }
 
-typedef struct {
-    uint64_t off;
-    size_t idx;
-} DynOrder;
-
-static int cmp_dyn_order(const void *a, const void *b) {
-    const DynOrder *x = a, *y = b;
-    if (x->off < y->off) return -1;
-    if (x->off > y->off) return 1;
-    return x->idx < y->idx ? -1 : (x->idx > y->idx ? 1 : 0);
-}
-
 /* Copy the input bytes and apply the static and dynamic relocations that
    target them in one work item per output region: the target bytes a
    relocation patches were just written by the same task, so they sit in
@@ -1307,44 +1295,6 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
         copy_task_range(l, &tasks[ti], &items[ti].lo, &items[ti].hi);
     ctx.items = items;
 
-    /* Dynamic relocation stores are binned to the region that writes the
-       slot, so they land in the same task after the copy and static
-       relocations instead of a separate pass over the output. */
-    DynWrite *dw = NULL;
-    size_t ndw = dyn_reloc_writes(l, &dw);
-    size_t *dyn_head = xmalloc((ntasks ? ntasks : 1) * sizeof(size_t));
-    for (size_t i = 0; i < ntasks; i++) dyn_head[i] = SIZE_MAX;
-    size_t *dyn_next = xmalloc((ndw ? ndw : 1) * sizeof(size_t));
-    if (ndw) {
-        FuseOrder *fio = xmalloc(ntasks * sizeof(FuseOrder));
-        for (size_t ti = 0; ti < ntasks; ti++) {
-            fio[ti].key = items[ti].lo;
-            fio[ti].ti = ti;
-        }
-        qsort(fio, ntasks, sizeof(FuseOrder), cmp_fuse_order);
-        DynOrder *do_ = xmalloc(ndw * sizeof(DynOrder));
-        for (size_t i = 0; i < ndw; i++) { do_[i].off = dw[i].off; do_[i].idx = i; }
-        qsort(do_, ndw, sizeof(DynOrder), cmp_dyn_order);
-        size_t ip = 0;
-        for (size_t k = 0; k < ndw; k++) {
-            uint64_t off = do_[k].off;
-            while (ip + 1 < ntasks && fio[ip + 1].key <= off) ip++;
-            size_t ti = fio[ip].ti;
-            if (ntasks == 0 || off < items[ti].lo || off + 8 > items[ti].hi) {
-                memcpy(l->outbuf + dw[do_[k].idx].off, &dw[do_[k].idx].val, 8);
-                continue;
-            }
-            size_t wi = do_[k].idx;
-            dyn_next[wi] = dyn_head[ti];
-            dyn_head[ti] = wi;
-        }
-        free(fio);
-        free(do_);
-    }
-    ctx.dyn_head = dyn_head;
-    ctx.dyn_next = dyn_next;
-    ctx.dw = dw;
-
     FuseOrder *fo = xmalloc((ntasks ? ntasks : 1) * sizeof(FuseOrder));
     for (size_t ti = 0; ti < ntasks; ti++) {
         fo[ti].key = items[ti].lo;
@@ -1355,6 +1305,38 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     for (size_t i = 0; i < ntasks; i++) order[i] = fo[i].ti;
     free(fo);
     ctx.order = order;
+
+    /* Dynamic relocation stores are binned to the region that writes the
+       slot, so they land in the same task after the copy and static
+       relocations instead of a separate pass over the output. The region
+       list is already sorted by output address, so one binary search per
+       store places it. */
+    DynWrite *dw = NULL;
+    size_t ndw = dyn_reloc_writes(l, &dw);
+    size_t *dyn_head = xmalloc((ntasks ? ntasks : 1) * sizeof(size_t));
+    for (size_t i = 0; i < ntasks; i++) dyn_head[i] = SIZE_MAX;
+    size_t *dyn_next = xmalloc((ndw ? ndw : 1) * sizeof(size_t));
+    for (size_t k = 0; k < ndw; k++) {
+        uint64_t off = dw[k].off;
+        size_t lo = 0, hi = ntasks;
+        while (lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            if (items[order[mid]].lo <= off) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo > 0) {
+            size_t ti = order[lo - 1];
+            if (off >= items[ti].lo && off + 8 <= items[ti].hi) {
+                dyn_next[k] = dyn_head[ti];
+                dyn_head[ti] = k;
+                continue;
+            }
+        }
+        memcpy(l->outbuf + off, &dw[k].val, 8);
+    }
+    ctx.dyn_head = dyn_head;
+    ctx.dyn_next = dyn_next;
+    ctx.dw = dw;
 
     int overlap = build_id_tree_hash_applies(l) && !l->opt.rewrite_endbr &&
                   l->file_size >= 8;

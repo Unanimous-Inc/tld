@@ -552,8 +552,8 @@ fill_tables:
 size_t dyn_reloc_writes(Link *l, DynWrite **out) {
     *out = NULL;
     if (!l->outbuf) return 0;
-    DynWrite *w = NULL;
-    size_t n = 0, cap = 0;
+    DynWrite *w = l->ndynrels ? xmalloc(l->ndynrels * sizeof(DynWrite)) : NULL;
+    size_t n = 0;
     uint64_t file_limit = l->seg_off[2] + l->seg_filesz[2];
     for (size_t i = 0; i < l->ndynrels; i++) {
         DynReloc *d = &l->dynrels[i];
@@ -584,10 +584,6 @@ size_t dyn_reloc_writes(Link *l, DynWrite **out) {
                 val = d->addend;
             }
         }
-        if (n == cap) {
-            cap = cap ? cap * 2 : 64;
-            w = xrealloc(w, cap * sizeof(DynWrite));
-        }
         w[n].off = off;
         w[n].val = val;
         n++;
@@ -597,11 +593,42 @@ size_t dyn_reloc_writes(Link *l, DynWrite **out) {
 }
 
 void dyn_apply_relocs(Link *l) {
-    DynWrite *w = NULL;
-    size_t n = dyn_reloc_writes(l, &w);
-    for (size_t i = 0; i < n; i++)
-        memcpy(l->outbuf + w[i].off, &w[i].val, 8);
-    free(w);
+    if (!l->outbuf) return;
+    uint64_t file_limit = l->seg_off[2] + l->seg_filesz[2];
+    for (size_t i = 0; i < l->ndynrels; i++) {
+        DynReloc *d = &l->dynrels[i];
+        if (!d->isec) continue;
+        uint64_t target = dynrel_target(l, d);
+        if (target < l->base_addr) continue;
+        uint64_t off = target - l->base_addr;
+        if (off + 8 > l->outbuf_size || off + 8 > file_limit) continue;
+        if (!l->opt.apply_dynamic_relocs) {
+            uint64_t zero = 0;
+            memcpy(l->outbuf + off, &zero, 8);
+            continue;
+        }
+        uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE :
+                            (l->machine == EM_SPARCV9) ? R_SPARC_RELATIVE : R_X86_64_RELATIVE;
+        uint64_t val = 0;
+        if (d->type == rel_type) {
+            uint64_t S = 0;
+            if (d->sym) S = d->sym->final_addr;
+            if (d->is_local && d->local_isec) {
+                OutSection *o = &l->os[d->local_isec->outsec];
+                S = o->vaddr + d->local_isec->out_off + d->local_value;
+            }
+            if (!d->sym && !d->is_local && d->got_kind == 2 && d->got_off == 0)
+                S = l->os[OS_DYNAMIC].vaddr;
+            val = S + d->addend;
+        } else if (d->type == R_X86_64_64 ||
+                   (l->machine == EM_AARCH64 && d->type == R_AARCH64_ABS64) ||
+                   (l->machine == EM_SPARCV9 && d->type == R_SPARC_64)) {
+            val = (d->sym ? d->sym->final_addr : 0) + d->addend;
+        } else {
+            val = d->addend;
+        }
+        memcpy(l->outbuf + off, &val, 8);
+    }
 }
 
 static int cmp_u64(const void *a, const void *b) {
