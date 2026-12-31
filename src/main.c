@@ -596,9 +596,10 @@ static InputFile *archive_member_file(Archive *ar, ArchiveMember *m) {
     archive_member_ready(ar, m);
     if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) return NULL;
     int be = m->size >= EI_NIDENT && m->data[EI_DATA] == ELFDATA2MSB;
+    int misaligned = ((uintptr_t)m->data & 7) != 0;
     InputFile *f = xcalloc(1, sizeof(InputFile));
     f->path = xstrdup(m->name);
-    if (be || archive_member_aliases_output(ar, m)) {
+    if (be || misaligned || archive_member_aliases_output(ar, m)) {
         f->data = xmalloc(m->size);
         memcpy(f->data, m->data, m->size);
     } else {
