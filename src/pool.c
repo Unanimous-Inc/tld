@@ -10,11 +10,11 @@
    stages inline on the calling thread in index order.
  *
  * Sizing contract: the total number of participating threads (the caller plus
- * the helper workers) is min(requested_threads, detected cores), at least 1
- * and at most MAX_THREADS, where cores is the number of physical cores this
- * process may run on (logical CPUs from the affinity mask, deduplicated by
- * package/core topology). pool_resolve_threads() computes that limit; the
- * default requested count is the same auto limit.
+ * the helper workers) is min(requested_threads, detected logical CPUs), at
+ * least 1 and at most MAX_THREADS, where logical CPUs are counted from the
+ * affinity mask. This matches mold's std::thread::hardware_concurrency()
+ * default, including SMT siblings. pool_resolve_threads() computes that limit;
+ * the default requested count is the same auto limit.
  *
  * Ordering contract: pool_parallel(fn, arg, n) calls fn(arg, i) exactly once
  * for every i in [0, n) with the caller participating. Indices are claimed in
@@ -100,9 +100,11 @@ int pool_cpu_cores(void) {
 }
 
 /* Total participating threads for a requested count (0 = auto) on a machine
-   with `threads` logical CPUs and `cores` physical cores. */
+   with `threads` logical CPUs and `cores` physical cores. Physical cores are
+   accepted for compatibility but logical CPUs size the pool, matching mold. */
 int pool_resolve_threads_for(int requested, int threads, int cores) {
-    int limit = MIN(threads, cores);
+    (void)cores;
+    int limit = threads;
     if (limit < 1) limit = 1;
     if (limit > MAX_THREADS) limit = MAX_THREADS;
     if (requested <= 0) return limit;
