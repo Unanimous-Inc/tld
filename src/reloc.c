@@ -48,7 +48,46 @@ static Symbol *local_ifunc_sym(Link *l, InputFile *f, uint32_t idx, Elf64_Sym *e
     return s;
 }
 
-static void get_symref(InputFile *f, uint32_t idx, SymRef *sr) {
+static void get_symref_slow(InputFile *f, uint32_t idx, SymRef *sr) __attribute__((noinline));
+
+static inline void get_symref(InputFile *f, uint32_t idx, SymRef *sr) {
+    if (__builtin_expect(idx != 0 && idx < f->nsyms, 1)) {
+        Elf64_Sym *es = &f->syms[idx];
+        uint8_t info = es->st_info;
+        uint8_t bind = ELF64_ST_BIND(info);
+        uint8_t type = ELF64_ST_TYPE(info);
+        if (bind != STB_LOCAL) {
+            Symbol *gs = f->symmap[idx];
+            if (__builtin_expect(gs != NULL, 1)) {
+                sr->gs = gs;
+                sr->isec = NULL;
+                sr->value = 0;
+                sr->is_local = 0;
+                sr->is_abs = 0;
+                sr->is_zero = 0;
+                sr->weak_undef = gs->state == 0 && gs->binding == STB_WEAK;
+                sr->type = gs->type ? gs->type : type;
+                return;
+            }
+        } else if (type != STT_GNU_IFUNC) {
+            uint32_t shndx = input_sym_shndx(f, es);
+            if (shndx != SHN_ABS && shndx != SHN_UNDEF && shndx < (uint32_t)f->nisec) {
+                sr->gs = NULL;
+                sr->isec = &f->isecs[shndx];
+                sr->value = es->st_value;
+                sr->is_local = 1;
+                sr->is_abs = 0;
+                sr->is_zero = 0;
+                sr->weak_undef = 0;
+                sr->type = type;
+                return;
+            }
+        }
+    }
+    get_symref_slow(f, idx, sr);
+}
+
+static void get_symref_slow(InputFile *f, uint32_t idx, SymRef *sr) {
     memset(sr, 0, sizeof(*sr));
     if (idx == 0) { sr->is_zero = 1; return; }
     if (idx >= f->nsyms) die("%s: bad symbol index %u", f->path, idx);
@@ -560,7 +599,8 @@ static void reloc_apply_task(void *arg, size_t idx) {
                 continue;
         }
 
-        if (tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
+        if (type >= 16 && type <= 23 &&
+            tls_reloc_apply(l, f, target, r, sr.gs, sr.isec, sr.value,
                             sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef, P, A))
             continue;
 
@@ -583,9 +623,10 @@ static void reloc_apply_task(void *arg, size_t idx) {
                 S = l->os[OS_PLT].vaddr + 16 * (uint64_t)(gs->plt_idx + 1);
         }
 
-        if (is_got_reloc(type) &&
-            !((type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX) &&
-              relax_site(l, f, target, r, &sr))) {
+        int relax_kind = 0;
+        if ((type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX) && l->opt.relax)
+            relax_kind = relax_site(l, f, target, r, &sr);
+        if (is_got_reloc(type) && !relax_kind) {
             if (sr.is_local) {
                 int slot = f->local_got[symidx];
                 if (slot < 0) die("internal: got slot missing for %s", f->path);
@@ -644,7 +685,7 @@ static void reloc_apply_task(void *arg, size_t idx) {
         case R_X86_64_GOTPCREL:
         case R_X86_64_GOTPCRELX:
         case R_X86_64_REX_GOTPCRELX: {
-            int rk = relax_site(l, f, target, r, &sr);
+            int rk = type == R_X86_64_GOTPCREL ? 0 : relax_kind;
             if (rk == 1) {
                 sval = (int64_t)(S + (uint64_t)A - P);
                 if (sval < INT32_MIN || sval > INT32_MAX)
