@@ -1698,6 +1698,11 @@ void bss_alloc_reserved(Link *l, uint64_t size, uint64_t align, uint64_t *off_ou
 
 void sym_check_undefined(Link *l) {
     if (!nundef_deferred) return;
+    /* --gc-sections records the deferred references made by the live
+       sections its marking walk visits. Sections GC never visits (the
+       extra non-alloc output sections, debug data above all) are retained
+       without entering the worklist, so scan those here; a section with a
+       regular output id that marking saw needs no second look. */
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->shdrs || !f->symmap || !f->syms) continue;
@@ -1708,6 +1713,7 @@ void sym_check_undefined(Link *l) {
             if (ti >= (uint32_t)f->nisec) continue;
             InputSection *target = &f->isecs[ti];
             if (target->discarded || target->folded || target->outsec < 0) continue;
+            if (l->opt.gc_sections && target->outsec < OS_COUNT) continue;
             const Elf64_Rela *rels = (const Elf64_Rela *)(f->data + rsh->sh_offset);
             size_t n = rsh->sh_size / sizeof(Elf64_Rela);
             for (size_t ri = 0; ri < n; ri++) {

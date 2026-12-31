@@ -76,6 +76,7 @@ static void gc_mark_sym(InputFile *f, uint32_t idx, GcState *g) {
     if (idx == 0 || idx >= f->nsyms) return;
     Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
     if (gs) {
+        if (gs->unresolved_deferred) gs->unresolved_live = 1;
         if (gs->state == 1 && gs->isec) gc_push(g, gs->isec);
         return;
     }
@@ -91,7 +92,25 @@ static void gc_mark_sym(InputFile *f, uint32_t idx, GcState *g) {
     }
     gs = sym_find(f->strtab + es->st_name);
     if (!gs) return;
+    if (gs->unresolved_deferred) gs->unresolved_live = 1;
     if (gs->state == 1 && gs->isec) gc_push(g, gs->isec);
+}
+
+/* .eh_frame is skipped while marking; its relocations are still scanned for
+   deferred undefined references so the diagnostic matches the full walk. */
+static void gc_note_deferred(InputFile *f, const Elf64_Rela *rels, size_t n,
+                             void (*note)(void *, Symbol *), void *ctx) {
+    for (size_t ri = 0; ri < n; ri++) {
+        uint32_t symidx = ELF64_R_SYM(rels[ri].r_info);
+        if (!symidx || symidx >= f->nsyms || !f->symmap) continue;
+        Symbol *gs = f->symmap[symidx];
+        if (gs && gs->unresolved_deferred) note(ctx, gs);
+    }
+}
+
+static void gc_note_live(void *ctx, Symbol *gs) {
+    (void)ctx;
+    gs->unresolved_live = 1;
 }
 
 typedef struct {
@@ -112,9 +131,17 @@ static GcRelMap *gc_relmap_find(GcRelMap *maps, size_t nmaps,
 }
 
 static void gc_mark_isec(GcRelMap *m, InputSection *is, GcState *g) {
-    if (strcmp(is->name, ".eh_frame") == 0) return;
     InputFile *f = is->file;
     if (!m || is->index < 0 || is->index >= f->nisec) return;
+    if (strcmp(is->name, ".eh_frame") == 0) {
+        for (int si = m->head[is->index]; si >= 0; si = m->next[si]) {
+            Elf64_Shdr *rsh = &f->shdrs[si];
+            if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
+            gc_note_deferred(f, (const Elf64_Rela *)(f->data + rsh->sh_offset),
+                             rsh->sh_size / sizeof(Elf64_Rela), gc_note_live, NULL);
+        }
+        return;
+    }
     for (int si = m->head[is->index]; si >= 0; si = m->next[si]) {
         Elf64_Shdr *rsh = &f->shdrs[si];
         if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
@@ -154,7 +181,21 @@ typedef struct {
     size_t nout, capout;
     uint32_t *seen;
     size_t seencap, nseen;
+    Symbol **deferred;
+    size_t ndef, capdef;
 } GcBatch;
+
+static void gc_batch_deferred(GcBatch *b, Symbol *gs) {
+    if (b->ndef == b->capdef) {
+        b->capdef = b->capdef ? b->capdef * 2 : 8;
+        b->deferred = xrealloc(b->deferred, b->capdef * sizeof(Symbol *));
+    }
+    b->deferred[b->ndef++] = gs;
+}
+
+static void gc_note_deferred_batch(void *ctx, Symbol *gs) {
+    gc_batch_deferred(ctx, gs);
+}
 
 static uint32_t gc_batch_hash(uint32_t id) {
     uint32_t x = id * 2654435761u;
@@ -207,6 +248,7 @@ static void gc_mark_sym_par(InputFile *f, uint32_t idx, GcBatch *b) {
     if (idx == 0 || idx >= f->nsyms) return;
     Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
     if (gs) {
+        if (gs->unresolved_deferred) gc_batch_deferred(b, gs);
         if (gs->state == 1 && gs->isec) gc_push_par(b, gs->isec);
         return;
     }
@@ -222,13 +264,23 @@ static void gc_mark_sym_par(InputFile *f, uint32_t idx, GcBatch *b) {
     }
     gs = sym_find(f->strtab + es->st_name);
     if (!gs) return;
+    if (gs->unresolved_deferred) gc_batch_deferred(b, gs);
     if (gs->state == 1 && gs->isec) gc_push_par(b, gs->isec);
 }
 
 static void gc_mark_isec_par(GcRelMap *m, InputSection *is, GcBatch *b) {
-    if (strcmp(is->name, ".eh_frame") == 0) return;
     InputFile *f = is->file;
     if (!m || is->index < 0 || is->index >= f->nisec) return;
+    if (strcmp(is->name, ".eh_frame") == 0) {
+        for (int si = m->head[is->index]; si >= 0; si = m->next[si]) {
+            Elf64_Shdr *rsh = &f->shdrs[si];
+            if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
+            gc_note_deferred(f, (const Elf64_Rela *)(f->data + rsh->sh_offset),
+                             rsh->sh_size / sizeof(Elf64_Rela),
+                             gc_note_deferred_batch, b);
+        }
+        return;
+    }
     for (int si = m->head[is->index]; si >= 0; si = m->next[si]) {
         Elf64_Shdr *rsh = &f->shdrs[si];
         if (rsh->sh_offset > f->size || rsh->sh_size > f->size - rsh->sh_offset) continue;
@@ -377,6 +429,9 @@ void gc_sections(Link *l) {
                     }
                     g.work[g.nwork++] = wid;
                 }
+                for (size_t k = 0; k < bb->ndef; k++)
+                    bb->deferred[k]->unresolved_live = 1;
+                free(bb->deferred);
                 free(bb->out);
                 free(bb->seen);
             }
