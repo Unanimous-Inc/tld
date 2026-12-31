@@ -29,9 +29,28 @@ static VDef *vdefs;
 static size_t nvdefs, capvdefs;
 static pthread_mutex_t vdef_mu = PTHREAD_MUTEX_INITIALIZER;
 
+static void vdef_rehash(size_t cap) {
+    VDef *old = vdefs;
+    size_t oldcap = capvdefs;
+    vdefs = xcalloc(cap, sizeof(VDef));
+    capvdefs = cap;
+    nvdefs = 0;
+    for (size_t i = 0; i < oldcap; i++) {
+        if (!old[i].name) continue;
+        size_t j = old[i].hash & (cap - 1);
+        while (vdefs[j].name) j = (j + 1) & (cap - 1);
+        vdefs[j] = old[i];
+        nvdefs++;
+    }
+    free(old);
+}
+
 static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is_default) {
     pthread_mutex_lock(&vdef_mu);
-    for (size_t i = 0; i < nvdefs; i++) {
+    if (!capvdefs) vdef_rehash(64);
+    if ((nvdefs + 1) * 2 > capvdefs) vdef_rehash(capvdefs * 2);
+    size_t i = h & (capvdefs - 1);
+    while (vdefs[i].name) {
         if (vdefs[i].len == len && vdefs[i].hash == h &&
             memcmp(vdefs[i].name, name, len) == 0) {
             if (is_default && !vdefs[i].is_default) {
@@ -41,22 +60,23 @@ static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is
             pthread_mutex_unlock(&vdef_mu);
             return;
         }
+        i = (i + 1) & (capvdefs - 1);
     }
-    if (nvdefs == capvdefs) {
-        capvdefs = capvdefs ? capvdefs * 2 : 32;
-        vdefs = xrealloc(vdefs, capvdefs * sizeof(VDef));
-    }
-    vdefs[nvdefs++] = (VDef){ .name = name, .len = len, .hash = h,
-                              .sym = s, .is_default = is_default };
+    vdefs[i] = (VDef){ .name = name, .len = len, .hash = h,
+                       .sym = s, .is_default = is_default };
+    nvdefs++;
     pthread_mutex_unlock(&vdef_mu);
 }
 
 static Symbol *vdef_find(const char *name, size_t len) {
+    if (!capvdefs) return NULL;
     uint32_t h = hash_bytes(name, len);
-    for (size_t i = 0; i < nvdefs; i++) {
+    size_t i = h & (capvdefs - 1);
+    while (vdefs[i].name) {
         if (vdefs[i].len == len && vdefs[i].hash == h &&
             memcmp(vdefs[i].name, name, len) == 0)
             return vdefs[i].sym;
+        i = (i + 1) & (capvdefs - 1);
     }
     return NULL;
 }
@@ -168,12 +188,15 @@ void sym_init(Link *l) {
     sym_gen++;
 }
 
+static void dso_ver_reset_state(void);
+
 void sym_reset(void) {
     if (sym_slots) memset(sym_slots, 0, sym_cap * sizeof(SymSlot));
     nsyms_total = 0;
     sym_list_built = 0;
     table_ready = sym_slots != NULL;
     sym_gen++;
+    dso_ver_reset_state();
 }
 
 void sym_reserve(Link *l, size_t total, size_t global_entries) {
@@ -649,6 +672,249 @@ static int dso_lookup(Link *l, const char *name, size_t len, DsoHit *out) {
     return 0;
 }
 
+typedef struct {
+    const char *name;
+    uint32_t name_len;
+    const char *ver;
+    uint32_t ver_len;
+    uint32_t hash;
+    InputFile *dso;
+    uint32_t sym_idx;
+} DsoVerSlot;
+
+static DsoVerSlot *dso_ver_slots;
+static size_t dso_ver_cap;
+static DsoVerSlot *dso_def_slots;
+static size_t dso_def_cap;
+static int dso_ver_ready;
+
+static void dso_ver_reset_state(void) {
+    free(dso_ver_slots);
+    dso_ver_slots = NULL;
+    dso_ver_cap = 0;
+    free(dso_def_slots);
+    dso_def_slots = NULL;
+    dso_def_cap = 0;
+    dso_ver_ready = 0;
+}
+
+static uint32_t dso_ver_hash(const char *name, size_t nlen,
+                             const char *ver, size_t vlen) {
+    uint32_t h = hash_bytes(name, nlen);
+    if (ver) h = (h * 0x9e3779b1u) ^ hash_bytes(ver, vlen);
+    return h ? h : 1;
+}
+
+static void dso_ver_insert(DsoVerSlot *tab, size_t cap, const char *name,
+                           size_t nlen, const char *ver, size_t vlen,
+                           InputFile *dso, uint32_t sym_idx) {
+    uint32_t h = dso_ver_hash(name, nlen, ver, vlen);
+    size_t i = h & (cap - 1);
+    for (;;) {
+        DsoVerSlot *sl = &tab[i];
+        if (!sl->name) {
+            sl->name = name;
+            sl->name_len = (uint32_t)nlen;
+            sl->ver = ver;
+            sl->ver_len = (uint32_t)vlen;
+            sl->hash = h;
+            sl->dso = dso;
+            sl->sym_idx = sym_idx;
+            return;
+        }
+        if (sl->hash == h && sl->name_len == nlen && sl->ver_len == vlen &&
+            memcmp(sl->name, name, nlen) == 0 &&
+            (!vlen || memcmp(sl->ver, ver, vlen) == 0))
+            return;
+        i = (i + 1) & (cap - 1);
+    }
+}
+
+static DsoVerSlot *dso_ver_find(DsoVerSlot *tab, size_t cap, const char *name,
+                                size_t nlen, const char *ver, size_t vlen) {
+    if (!tab) return NULL;
+    uint32_t h = dso_ver_hash(name, nlen, ver, vlen);
+    size_t i = h & (cap - 1);
+    for (;;) {
+        DsoVerSlot *sl = &tab[i];
+        if (!sl->name) return NULL;
+        if (sl->hash == h && sl->name_len == nlen && sl->ver_len == vlen &&
+            memcmp(sl->name, name, nlen) == 0 &&
+            (!vlen || memcmp(sl->ver, ver, vlen) == 0))
+            return sl;
+        i = (i + 1) & (cap - 1);
+    }
+}
+
+static const char **dso_version_names(InputFile *f, uint32_t *maxidx_out) {
+    uint32_t maxidx = 0;
+    for (int i = 0; i < f->nisec; i++) {
+        Elf64_Shdr *sh = &f->shdrs[i];
+        if (sh->sh_offset + sh->sh_size > f->size) continue;
+        if (sh->sh_type == SHT_GNU_verdef) {
+            const uint8_t *p = f->data + sh->sh_offset;
+            size_t off = 0;
+            while (off + sizeof(Elf64_Verdef) <= sh->sh_size) {
+                const Elf64_Verdef *vd = (const Elf64_Verdef *)(p + off);
+                uint32_t ndx = vd->vd_ndx & 0x7fff;
+                if (ndx > maxidx) maxidx = ndx;
+                if (!vd->vd_next) break;
+                off += vd->vd_next;
+            }
+        } else if (sh->sh_type == SHT_GNU_verneed) {
+            const uint8_t *p = f->data + sh->sh_offset;
+            size_t off = 0;
+            while (off + sizeof(Elf64_Verneed) <= sh->sh_size) {
+                const Elf64_Verneed *vn = (const Elf64_Verneed *)(p + off);
+                size_t aoff = off + vn->vn_aux;
+                for (uint16_t k = 0; k < vn->vn_cnt &&
+                     aoff + sizeof(Elf64_Vernaux) <= sh->sh_size; k++) {
+                    const Elf64_Vernaux *va = (const Elf64_Vernaux *)(p + aoff);
+                    uint32_t ndx = va->vna_other & 0x7fff;
+                    if (ndx > maxidx) maxidx = ndx;
+                    if (!va->vna_next) break;
+                    aoff += va->vna_next;
+                }
+                if (!vn->vn_next) break;
+                off += vn->vn_next;
+            }
+        }
+    }
+    *maxidx_out = maxidx;
+    if (!maxidx) return NULL;
+    const char **names = xcalloc((size_t)maxidx + 1, sizeof(char *));
+    for (int i = 0; i < f->nisec; i++) {
+        Elf64_Shdr *sh = &f->shdrs[i];
+        if (sh->sh_offset + sh->sh_size > f->size) continue;
+        const char *str = f->dynstr;
+        if (sh->sh_link < (uint32_t)f->nisec) {
+            Elf64_Shdr *ss = &f->shdrs[sh->sh_link];
+            if (ss->sh_offset + ss->sh_size <= f->size)
+                str = (const char *)(f->data + ss->sh_offset);
+        }
+        if (!str) continue;
+        if (sh->sh_type == SHT_GNU_verdef) {
+            const uint8_t *p = f->data + sh->sh_offset;
+            size_t off = 0;
+            while (off + sizeof(Elf64_Verdef) <= sh->sh_size) {
+                const Elf64_Verdef *vd = (const Elf64_Verdef *)(p + off);
+                uint32_t ndx = vd->vd_ndx & 0x7fff;
+                size_t aoff = off + vd->vd_aux;
+                if (ndx <= maxidx && aoff + sizeof(Elf64_Verdaux) <= sh->sh_size) {
+                    const Elf64_Verdaux *va = (const Elf64_Verdaux *)(p + aoff);
+                    names[ndx] = str + va->vda_name;
+                }
+                if (!vd->vd_next) break;
+                off += vd->vd_next;
+            }
+        } else if (sh->sh_type == SHT_GNU_verneed) {
+            const uint8_t *p = f->data + sh->sh_offset;
+            size_t off = 0;
+            while (off + sizeof(Elf64_Verneed) <= sh->sh_size) {
+                const Elf64_Verneed *vn = (const Elf64_Verneed *)(p + off);
+                size_t aoff = off + vn->vn_aux;
+                for (uint16_t k = 0; k < vn->vn_cnt &&
+                     aoff + sizeof(Elf64_Vernaux) <= sh->sh_size; k++) {
+                    const Elf64_Vernaux *va = (const Elf64_Vernaux *)(p + aoff);
+                    uint32_t ndx = va->vna_other & 0x7fff;
+                    if (ndx <= maxidx) names[ndx] = str + va->vna_name;
+                    if (!va->vna_next) break;
+                    aoff += va->vna_next;
+                }
+                if (!vn->vn_next) break;
+                off += vn->vn_next;
+            }
+        }
+    }
+    return names;
+}
+
+static void dso_ver_build(Link *l) {
+    if (dso_ver_ready) return;
+    dso_ver_ready = 1;
+    size_t total = 0;
+    for (size_t di = 0; di < l->ndsos; di++) {
+        InputFile *f = l->dsos[di];
+        if (f->dynsyms) total += f->ndynsyms;
+    }
+    if (!total) return;
+    size_t cap = 16;
+    while (cap < total * 2) cap <<= 1;
+    dso_ver_slots = xcalloc(cap, sizeof(DsoVerSlot));
+    dso_ver_cap = cap;
+    dso_def_slots = xcalloc(cap, sizeof(DsoVerSlot));
+    dso_def_cap = cap;
+    for (size_t di = 0; di < l->ndsos; di++) {
+        InputFile *f = l->dsos[di];
+        if (!f->dynsyms || !f->dynstr) continue;
+        const uint16_t *versym = NULL;
+        size_t nversym = 0;
+        for (int i = 0; i < f->nisec; i++) {
+            Elf64_Shdr *sh = &f->shdrs[i];
+            if (sh->sh_type == SHT_GNU_versym &&
+                sh->sh_offset + sh->sh_size <= f->size) {
+                versym = (const uint16_t *)(f->data + sh->sh_offset);
+                nversym = sh->sh_size / sizeof(uint16_t);
+                break;
+            }
+        }
+        uint32_t maxver = 0;
+        const char **vernames = dso_version_names(f, &maxver);
+        for (size_t i = 1; i < f->ndynsyms; i++) {
+            Elf64_Sym *ds = &f->dynsyms[i];
+            if (ds->st_shndx == SHN_UNDEF || !ds->st_name) continue;
+            const char *nm = f->dynstr + ds->st_name;
+            if (!nm[0]) continue;
+            size_t nlen = strlen(nm);
+            const char *ver = NULL;
+            size_t vlen = 0;
+            int hidden = 0;
+            if (versym && i < nversym) {
+                uint16_t raw = versym[i];
+                hidden = (raw & 0x8000) != 0;
+                uint32_t vi = raw & 0x7fff;
+                if (vi >= 2 && vi <= maxver && vernames && vernames[vi]) {
+                    ver = vernames[vi];
+                    vlen = strlen(ver);
+                }
+            }
+            dso_ver_insert(dso_ver_slots, dso_ver_cap, nm, nlen, ver, vlen,
+                           f, (uint32_t)i);
+            if (!hidden)
+                dso_ver_insert(dso_def_slots, dso_def_cap, nm, nlen, NULL, 0,
+                               f, (uint32_t)i);
+        }
+        free(vernames);
+    }
+}
+
+static int dso_lookup_versioned(Link *l, const char *name, size_t len, DsoHit *out) {
+    dso_ver_build(l);
+    const char *at = memchr(name, '@', len);
+    if (at) {
+        size_t blen = (size_t)(at - name);
+        const char *ver = at + 1;
+        size_t vlen = len - blen - 1;
+        if (vlen && ver[0] == '@') { ver++; vlen--; }
+        DsoVerSlot *sl = NULL;
+        if (vlen)
+            sl = dso_ver_find(dso_ver_slots, dso_ver_cap, name, blen, ver, vlen);
+        if (!sl)
+            sl = dso_ver_find(dso_ver_slots, dso_ver_cap, name, blen, NULL, 0);
+        if (!sl)
+            sl = dso_ver_find(dso_def_slots, dso_def_cap, name, blen, NULL, 0);
+        if (!sl) return 0;
+        out->dso = sl->dso;
+        out->sym_idx = sl->sym_idx;
+        return 1;
+    }
+    DsoVerSlot *sl = dso_ver_find(dso_def_slots, dso_def_cap, name, len, NULL, 0);
+    if (!sl) return 0;
+    out->dso = sl->dso;
+    out->sym_idx = sl->sym_idx;
+    return 1;
+}
+
 static int is_linker_defined(const char *name) {
     static const char *names[] = {
         "_GLOBAL_OFFSET_TABLE_", "_DYNAMIC", "__bss_start", "_edata", "edata",
@@ -876,7 +1142,8 @@ void sym_finalize(Link *l) {
             continue;
         }
         DsoHit hit;
-        int dso_found = dso_lookup(l, s->name, strlen(s->name), &hit);
+        int dso_found = dso_lookup_versioned(l, s->name, strlen(s->name), &hit);
+        if (!dso_found) dso_found = dso_lookup(l, s->name, strlen(s->name), &hit);
         if (!dso_found) {
             const char *at = strchr(s->name, '@');
             if (at) dso_found = dso_lookup(l, s->name, (size_t)(at - s->name), &hit);
