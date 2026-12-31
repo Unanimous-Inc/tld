@@ -52,24 +52,23 @@ static void get_symref_slow(InputFile *f, uint32_t idx, SymRef *sr) __attribute_
 
 static inline void get_symref(InputFile *f, uint32_t idx, SymRef *sr) {
     if (__builtin_expect(idx != 0 && idx < f->nsyms, 1)) {
+        Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
+        if (__builtin_expect(gs != NULL, 1)) {
+            sr->gs = gs;
+            sr->isec = NULL;
+            sr->value = 0;
+            sr->is_local = 0;
+            sr->is_abs = 0;
+            sr->is_zero = 0;
+            sr->weak_undef = gs->state == 0 && gs->binding == STB_WEAK;
+            sr->type = gs->type ? gs->type : ELF64_ST_TYPE(f->syms[idx].st_info);
+            return;
+        }
         Elf64_Sym *es = &f->syms[idx];
         uint8_t info = es->st_info;
         uint8_t bind = ELF64_ST_BIND(info);
         uint8_t type = ELF64_ST_TYPE(info);
-        if (bind != STB_LOCAL) {
-            Symbol *gs = f->symmap[idx];
-            if (__builtin_expect(gs != NULL, 1)) {
-                sr->gs = gs;
-                sr->isec = NULL;
-                sr->value = 0;
-                sr->is_local = 0;
-                sr->is_abs = 0;
-                sr->is_zero = 0;
-                sr->weak_undef = gs->state == 0 && gs->binding == STB_WEAK;
-                sr->type = gs->type ? gs->type : type;
-                return;
-            }
-        } else if (type != STT_GNU_IFUNC) {
+        if (bind == STB_LOCAL && type != STT_GNU_IFUNC) {
             uint32_t shndx = es->st_shndx == SHN_XINDEX ? input_sym_shndx(f, es) : es->st_shndx;
             if (shndx != SHN_ABS && shndx != SHN_UNDEF && shndx < (uint32_t)f->nisec) {
                 sr->gs = NULL;
@@ -134,9 +133,13 @@ uint64_t sym_addr(Symbol *s) {
     return s->final_addr;
 }
 
-static uint64_t local_addr(InputSection *isec, uint64_t value) {
+static inline uint64_t local_addr(InputSection *isec, uint64_t value) {
     if (!isec) return 0;
     if (isec->discarded) return 0;
+    if (__builtin_expect(!isec->merge_map, 1)) {
+        OutSection *os = &L->os[isec->outsec];
+        return os->vaddr + isec->out_off + value;
+    }
     return isec_addr(L, isec, value);
 }
 
@@ -793,15 +796,11 @@ static void apply_rela_task(RelaTask *t) {
         die("internal: relocation target outside output");
     uint8_t *out_base = l->outbuf + sec_off;
     for (size_t ri = 0; ri < n; ri++) {
-        if (ri + 1 < n) {
-            const Elf64_Rela *nr = &rels[ri + 1];
-            __builtin_prefetch(nr, 0, 1);
-            uint32_t ni = ELF64_R_SYM(nr->r_info);
-            if (ni && ni < f->nsyms) {
-                const Elf64_Sym *nes = &f->syms[ni];
-                __builtin_prefetch(nes, 0, 1);
-                if (ELF64_ST_BIND(nes->st_info) != STB_LOCAL)
-                    __builtin_prefetch(f->symmap[ni], 0, 1);
+        if (ri + 16 < n) {
+            uint32_t s16 = ELF64_R_SYM(rels[ri + 16].r_info);
+            if (s16 && s16 < f->nsyms) {
+                __builtin_prefetch(&f->syms[s16], 0, 1);
+                if (f->symmap) __builtin_prefetch(&f->symmap[s16], 0, 1);
             }
         }
         if (ri + 8 < n) {
@@ -809,17 +808,17 @@ static void apply_rela_task(RelaTask *t) {
             if (ELF64_R_TYPE(rn->r_info) != R_X86_64_NONE) {
                 uint32_t sn = ELF64_R_SYM(rn->r_info);
                 if (sn && sn < f->nsyms) {
-                    Elf64_Sym *esn = &f->syms[sn];
-                    if (ELF64_ST_BIND(esn->st_info) != STB_LOCAL) {
-                        Symbol *gsn = f->symmap ? f->symmap[sn] : NULL;
-                        if (gsn) {
-                            __builtin_prefetch(gsn, 0, 1);
-                            __builtin_prefetch(&gsn->final_addr, 0, 1);
-                        }
+                    Symbol *gsn = f->symmap ? f->symmap[sn] : NULL;
+                    if (gsn) {
+                        __builtin_prefetch(gsn, 0, 1);
+                        __builtin_prefetch(&gsn->final_addr, 0, 1);
                     } else {
-                        uint32_t shndx = input_sym_shndx(f, esn);
-                        if (shndx < (uint32_t)f->nisec)
-                            __builtin_prefetch(&f->isecs[shndx], 0, 1);
+                        Elf64_Sym *esn = &f->syms[sn];
+                        if (ELF64_ST_BIND(esn->st_info) == STB_LOCAL) {
+                            uint32_t shndx = input_sym_shndx(f, esn);
+                            if (shndx < (uint32_t)f->nisec)
+                                __builtin_prefetch(&f->isecs[shndx], 0, 1);
+                        }
                     }
                 }
                 uint64_t Pn = out_vaddr + rn->r_offset;
