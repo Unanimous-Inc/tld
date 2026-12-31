@@ -199,7 +199,7 @@ static void eh_add_ent(EhParse *ep, uint64_t pc, uint64_t fde) {
     ep->nents++;
 }
 
-static int eh_parse(const uint8_t *b, size_t len, uint64_t base, int resolve, EhParse *ep) {
+static int eh_parse(const uint8_t *b, size_t len, uint64_t base, int resolve, EhParse *ep, size_t *nfde) {
     size_t p = 0;
     while (p + 4 <= len) {
         uint32_t elen;
@@ -219,16 +219,18 @@ static int eh_parse(const uint8_t *b, size_t len, uint64_t base, int resolve, Eh
         }
         uint64_t cie_off = (uint64_t)(p + 4) - ident;
         uint8_t enc = 0;
-        if (eh_find_cie(ep, cie_off, &enc) == 0 && resolve) {
-            size_t q = p + 8;
-            int64_t pc = 0;
-            if (read_encoded(b, e, &q, enc, base + q, &pc) == 0) {
-                int64_t range = 0;
-                read_encoded(b, e, &q, (uint8_t)(enc & 0x0f), base + q, &range);
-                eh_add_ent(ep, (uint64_t)pc, base + p);
+        if (eh_find_cie(ep, cie_off, &enc) == 0) {
+            if (!resolve) {
+                if (nfde) (*nfde)++;
+            } else {
+                size_t q = p + 8;
+                int64_t pc = 0;
+                if (read_encoded(b, e, &q, enc, base + q, &pc) == 0) {
+                    int64_t range = 0;
+                    read_encoded(b, e, &q, (uint8_t)(enc & 0x0f), base + q, &range);
+                    eh_add_ent(ep, (uint64_t)pc, base + p);
+                }
             }
-        } else if (eh_find_cie(ep, cie_off, &enc) == 0 && !resolve) {
-            eh_add_ent(ep, 0, 0);
         }
         p = e;
     }
@@ -238,18 +240,15 @@ static int eh_parse(const uint8_t *b, size_t len, uint64_t base, int resolve, Eh
 static int eh_count_fdes(Link *l) {
     OutSection *os = &l->os[OS_EH_FRAME];
     EhParse ep = {0};
-    int total = 0;
+    size_t total = 0;
     for (size_t i = 0; i < os->nins; i++) {
         InputSection *is = os->ins[i];
         if (!is->data || !is->copy_size) continue;
-        size_t start = ep.nents;
-        eh_parse(is->data, (size_t)is->copy_size, 0, 0, &ep);
-        total += (int)(ep.nents - start);
+        eh_parse(is->data, (size_t)is->copy_size, 0, 0, &ep, &total);
         ep.ncies = 0;
     }
-    free(ep.ents);
     free(ep.cies);
-    return total;
+    return (int)total;
 }
 
 void eh_frame_prepare(Link *l) {
@@ -306,7 +305,7 @@ void eh_frame_finalize(Link *l) {
     if (!l->outbuf || hdr->offset + hdr->size > l->outbuf_size) return;
     const uint8_t *buf = l->outbuf + eh->offset;
     EhParse ep = {0};
-    eh_parse(buf, (size_t)eh->size, eh->vaddr, 1, &ep);
+    eh_parse(buf, (size_t)eh->size, eh->vaddr, 1, &ep, NULL);
     uint64_t want = 12 + 8 * (uint64_t)ep.nents;
     if (want != hdr->size) {
         /* layout is immutable; keep the header consistent by truncating the table */
