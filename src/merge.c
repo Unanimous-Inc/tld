@@ -7,12 +7,23 @@ uint64_t isec_addr(Link *l, InputSection *isec, uint64_t value) {
     if (isec->merge_map) {
         InputSection *base = isec->merge_carrier ? isec->merge_carrier : isec;
         OutSection *os = &l->os[base->outsec];
-        uint64_t e = isec->merge_entsize ? isec->merge_entsize : 1;
-        uint64_t idx = value / e;
-        uint64_t rem = value % e;
         uint64_t off;
-        if (idx < isec->merge_n) off = isec->merge_map[idx] + rem;
-        else off = isec->merge_n ? isec->merge_map[isec->merge_n - 1] : 0;
+        if (isec->merge_orig) {
+            uint64_t lo = 0, hi = isec->merge_n;
+            while (lo < hi) {
+                uint64_t mid = lo + (hi - lo) / 2;
+                if (isec->merge_orig[mid] <= value) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo == 0) off = isec->merge_n ? isec->merge_map[0] : 0;
+            else off = isec->merge_map[lo - 1] + (value - isec->merge_orig[lo - 1]);
+        } else {
+            uint64_t e = isec->merge_entsize ? isec->merge_entsize : 1;
+            uint64_t idx = value / e;
+            uint64_t rem = value % e;
+            if (idx < isec->merge_n) off = isec->merge_map[idx] + rem;
+            else off = isec->merge_n ? isec->merge_map[isec->merge_n - 1] : 0;
+        }
         return os->vaddr + base->out_off + off;
     }
     OutSection *os = &l->os[isec->outsec];
@@ -136,10 +147,10 @@ void merge_sections(Link *l) {
                 is->merge_carrier = g->carrier;
                 is->outsec = g->carrier->outsec;
             }
-            uint64_t n = is->size / es;
-            uint32_t *map = xmalloc((n ? n : 1) * sizeof(uint32_t));
             if (strings) {
-                size_t p = 0;
+                size_t cap = 16, n = 0, p = 0;
+                uint64_t *orig = xmalloc(cap * sizeof(uint64_t));
+                uint32_t *map = xmalloc(cap * sizeof(uint32_t));
                 while (p < is->size) {
                     const uint8_t *s = is->data + p;
                     size_t maxlen = is->size - p;
@@ -147,18 +158,30 @@ void merge_sections(Link *l) {
                     size_t sl = z ? (size_t)(z - s) : maxlen;
                     size_t keylen = (sl < maxlen) ? sl + 1 : sl;
                     uint32_t off = group_intern(g, s, (uint32_t)keylen);
-                    for (size_t k = 0; k <= sl && p + k < is->size; k++)
-                        map[p + k] = off + (uint32_t)k;
-                    if (keylen == 0) break;
+                    if (n == cap) {
+                        cap *= 2;
+                        orig = xrealloc(orig, cap * sizeof(uint64_t));
+                        map = xrealloc(map, cap * sizeof(uint32_t));
+                    }
+                    orig[n] = p;
+                    map[n] = off;
+                    n++;
+                    if (!z) break;
                     p += keylen;
                 }
+                is->merge_map = map;
+                is->merge_orig = orig;
+                is->merge_n = n;
+                is->merge_entsize = 1;
             } else {
+                uint64_t n = is->size / es;
+                uint32_t *map = xmalloc((n ? n : 1) * sizeof(uint32_t));
                 for (uint64_t e = 0; e < n; e++)
                     map[e] = group_intern(g, is->data + e * es, es);
+                is->merge_map = map;
+                is->merge_n = n;
+                is->merge_entsize = es;
             }
-            is->merge_map = map;
-            is->merge_n = n;
-            is->merge_entsize = es;
         }
     }
     for (int k = 0; k < ngroups; k++) {
