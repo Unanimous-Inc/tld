@@ -15,7 +15,6 @@ typedef struct SymRef {
 static pthread_mutex_t ifunc_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static Symbol *local_ifunc_sym(Link *l, InputFile *f, uint32_t idx, Elf64_Sym *es) {
-    if (f->local_ifunc && f->local_ifunc[idx]) return f->local_ifunc[idx];
     pthread_mutex_lock(&ifunc_mu);
     Symbol *s = f->local_ifunc ? f->local_ifunc[idx] : NULL;
     if (!s) {
