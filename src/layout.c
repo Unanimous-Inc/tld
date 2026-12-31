@@ -639,6 +639,7 @@ typedef struct {
 } OutSecHash;
 
 static uint64_t outsec_key_flags(uint64_t flags) {
+    if (!(flags & SHF_ALLOC)) return 0;
     return flags & ~(uint64_t)(SHF_GROUP | SHF_MERGE | SHF_STRINGS);
 }
 
