@@ -242,6 +242,27 @@ static void need_plt_parallel(Link *l, Symbol *gs) {
     pthread_mutex_unlock(&prescan_mu);
 }
 
+/* Per-worker direct-mapped cache of symbols already seen by the prescan, so
+ * repeated relocations against the same GOT/PLT symbol skip the per-symbol
+ * state checks and the shared atomic lookups. */
+#define PRESCAN_CACHE_SIZE 4096
+typedef struct {
+    Symbol *sym;
+    unsigned char got;
+    unsigned char plt32;
+    unsigned char pc32;
+} PrescanCacheEntry;
+
+static __thread PrescanCacheEntry prescan_cache[PRESCAN_CACHE_SIZE];
+
+static inline PrescanCacheEntry *prescan_cache_slot(Symbol *s) {
+    uint64_t x = (uint64_t)(uintptr_t)s;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return &prescan_cache[x & (PRESCAN_CACHE_SIZE - 1)];
+}
+
 typedef struct {
     Link *l;
     InputFile *f;
@@ -301,61 +322,80 @@ static void prescan_task(void *arg, size_t idx) {
                 }
             } else {
                 Symbol *gs = sr.gs;
-                if (__atomic_load_n(&gs->got_idx, __ATOMIC_ACQUIRE) < 0) {
-                    pthread_mutex_lock(&prescan_mu);
-                    if (gs->got_idx < 0) {
-                        int got = (int)l->ngot++;
-                        gs->got_idx = got;
-                        if (gs->state == 2 || (gs->state == 1 && gs->preemptible)) {
-                            sym_ensure_dynsym(l, gs);
-                            DynReloc *d = add_dynrel(l, 0);
-                            memset(d, 0, sizeof(*d));
-                            d->type = R_X86_64_GLOB_DAT;
-                            d->sym = gs;
-                            d->got_kind = 1;
-                            d->got_off = 8 * (uint64_t)got;
-                        } else if ((gs->state == 1 || gs->state == 3 ||
-                                    (gs->state == 5 && gs->start_stop)) &&
-                                   (dynamic || gs->type == STT_GNU_IFUNC)) {
-                            DynReloc *d = add_dynrel(l, 0);
-                            memset(d, 0, sizeof(*d));
-                            d->type = (gs->type == STT_GNU_IFUNC)
-                                ? ((l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE)
-                                : R_X86_64_RELATIVE;
-                            d->sym = gs;
-                            d->got_kind = 1;
-                            d->got_off = 8 * (uint64_t)got;
+                PrescanCacheEntry *pc = prescan_cache_slot(gs);
+                if (!(pc->sym == gs && pc->got)) {
+                    if (__atomic_load_n(&gs->got_idx, __ATOMIC_ACQUIRE) < 0) {
+                        pthread_mutex_lock(&prescan_mu);
+                        if (gs->got_idx < 0) {
+                            int got = (int)l->ngot++;
+                            gs->got_idx = got;
+                            if (gs->state == 2 || (gs->state == 1 && gs->preemptible)) {
+                                sym_ensure_dynsym(l, gs);
+                                DynReloc *d = add_dynrel(l, 0);
+                                memset(d, 0, sizeof(*d));
+                                d->type = R_X86_64_GLOB_DAT;
+                                d->sym = gs;
+                                d->got_kind = 1;
+                                d->got_off = 8 * (uint64_t)got;
+                            } else if ((gs->state == 1 || gs->state == 3 ||
+                                        (gs->state == 5 && gs->start_stop)) &&
+                                       (dynamic || gs->type == STT_GNU_IFUNC)) {
+                                DynReloc *d = add_dynrel(l, 0);
+                                memset(d, 0, sizeof(*d));
+                                d->type = (gs->type == STT_GNU_IFUNC)
+                                    ? ((l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE)
+                                    : R_X86_64_RELATIVE;
+                                d->sym = gs;
+                                d->got_kind = 1;
+                                d->got_off = 8 * (uint64_t)got;
+                            }
                         }
+                        pthread_mutex_unlock(&prescan_mu);
                     }
-                    pthread_mutex_unlock(&prescan_mu);
+                    pc->sym = gs;
+                    pc->got = 1;
                 }
             }
             continue;
         }
         switch (type) {
         case R_X86_64_PLT32:
-            if (!sr.is_local && (sr.gs->state == 2 || (sr.gs->state == 1 && sr.gs->preemptible)) &&
-                !__atomic_load_n(&sr.gs->is_copy, __ATOMIC_ACQUIRE)) {
-                need_plt_parallel(l, sr.gs);
-            } else if (!sr.is_local && sr.gs && sr.gs->state == 1 &&
-                       sr.gs->type == STT_GNU_IFUNC) {
-                need_plt_parallel(l, sr.gs);
+            if (!sr.is_local && sr.gs) {
+                Symbol *gs = sr.gs;
+                PrescanCacheEntry *pc = prescan_cache_slot(gs);
+                if (!(pc->sym == gs && pc->plt32)) {
+                    if ((gs->state == 2 || (gs->state == 1 && gs->preemptible)) &&
+                        !__atomic_load_n(&gs->is_copy, __ATOMIC_ACQUIRE)) {
+                        need_plt_parallel(l, gs);
+                    } else if (gs->state == 1 && gs->type == STT_GNU_IFUNC) {
+                        need_plt_parallel(l, gs);
+                    }
+                    pc->sym = gs;
+                    pc->plt32 = 1;
+                }
             }
             break;
         case R_X86_64_PC32:
-            if (!sr.is_local && (sr.gs->state == 2 || (sr.gs->state == 1 && sr.gs->preemptible)) &&
-                !__atomic_load_n(&sr.gs->is_copy, __ATOMIC_ACQUIRE)) {
-                if (sr.gs->type == STT_FUNC || sr.gs->type == STT_NOTYPE ||
-                    sr.gs->type == STT_GNU_IFUNC) {
-                    need_plt_parallel(l, sr.gs);
-                } else {
-                    pthread_mutex_lock(&prescan_mu);
-                    ensure_copy_reloc(l, sr.gs);
-                    pthread_mutex_unlock(&prescan_mu);
+            if (!sr.is_local && sr.gs) {
+                Symbol *gs = sr.gs;
+                PrescanCacheEntry *pc = prescan_cache_slot(gs);
+                if (!(pc->sym == gs && pc->pc32)) {
+                    if ((gs->state == 2 || (gs->state == 1 && gs->preemptible)) &&
+                        !__atomic_load_n(&gs->is_copy, __ATOMIC_ACQUIRE)) {
+                        if (gs->type == STT_FUNC || gs->type == STT_NOTYPE ||
+                            gs->type == STT_GNU_IFUNC) {
+                            need_plt_parallel(l, gs);
+                        } else {
+                            pthread_mutex_lock(&prescan_mu);
+                            ensure_copy_reloc(l, gs);
+                            pthread_mutex_unlock(&prescan_mu);
+                        }
+                    } else if (gs->state == 1 && gs->type == STT_GNU_IFUNC) {
+                        need_plt_parallel(l, gs);
+                    }
+                    pc->sym = gs;
+                    pc->pc32 = 1;
                 }
-            } else if (!sr.is_local && sr.gs && sr.gs->state == 1 &&
-                       sr.gs->type == STT_GNU_IFUNC) {
-                need_plt_parallel(l, sr.gs);
             }
             break;
         case R_X86_64_64:
@@ -583,17 +623,20 @@ static void reloc_apply_task(void *arg, size_t idx) {
                 S = l->os[OS_PLT].vaddr + 16 * (uint64_t)(gs->plt_idx + 1);
         }
 
-        if (is_got_reloc(type) &&
-            !((type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX) &&
-              relax_site(l, f, target, r, &sr))) {
-            if (sr.is_local) {
-                int slot = f->local_got[symidx];
-                if (slot < 0) die("internal: got slot missing for %s", f->path);
-                G = got_base + 8 * (uint64_t)slot;
-            } else if (sr.gs && sr.gs->got_idx >= 0) {
-                G = got_base + 8 * (uint64_t)sr.gs->got_idx;
-            } else {
-                G = got_base;
+        int got_rk = 0;
+        if (is_got_reloc(type)) {
+            if (type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX)
+                got_rk = relax_site(l, f, target, r, &sr);
+            if (!got_rk) {
+                if (sr.is_local) {
+                    int slot = f->local_got[symidx];
+                    if (slot < 0) die("internal: got slot missing for %s", f->path);
+                    G = got_base + 8 * (uint64_t)slot;
+                } else if (sr.gs && sr.gs->got_idx >= 0) {
+                    G = got_base + 8 * (uint64_t)sr.gs->got_idx;
+                } else {
+                    G = got_base;
+                }
             }
         }
 
@@ -644,7 +687,7 @@ static void reloc_apply_task(void *arg, size_t idx) {
         case R_X86_64_GOTPCREL:
         case R_X86_64_GOTPCRELX:
         case R_X86_64_REX_GOTPCRELX: {
-            int rk = relax_site(l, f, target, r, &sr);
+            int rk = got_rk;
             if (rk == 1) {
                 sval = (int64_t)(S + (uint64_t)A - P);
                 if (sval < INT32_MIN || sval > INT32_MAX)
