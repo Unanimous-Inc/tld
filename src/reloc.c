@@ -539,7 +539,18 @@ static void reloc_apply_task(void *arg, size_t idx) {
     size_t n = rsh->sh_size / sizeof(Elf64_Rela);
     uint64_t got_base = l->os[OS_GOT].vaddr;
     for (size_t ri = 0; ri < n; ri++) {
-        if (ri + 1 < n) __builtin_prefetch(&rels[ri + 1], 0, 1);
+        if (ri + 1 < n) {
+            const Elf64_Rela *nr = &rels[ri + 1];
+            __builtin_prefetch(nr, 0, 1);
+            uint32_t nsi = ELF64_R_SYM(nr->r_info);
+            if (nsi && nsi < f->nsyms) {
+                __builtin_prefetch(&f->syms[nsi], 0, 1);
+                if (f->symmap) {
+                    Symbol *ngs = f->symmap[nsi];
+                    if (ngs) __builtin_prefetch(ngs, 0, 1);
+                }
+            }
+        }
         const Elf64_Rela *r = &rels[ri];
         uint32_t type = ELF64_R_TYPE(r->r_info);
         uint32_t symidx = ELF64_R_SYM(r->r_info);
