@@ -107,7 +107,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--unique PATTERN` | [x] | mold 3.1.0 section-level meaning: matching input sections (glob via fnmatch) are not merged into the shared output section, each gets its own (tests: unique_sections, non_unique_sections_merged, unique_run) |
 | `-n`/`--nmagic`, `--no-nmagic`, `-N`/`--omagic`, `--no-omagic` | [x] | no page alignment (single load segment, p_align 1); `-N` also makes text writable (RWE) |
 | `--oformat=binary` | [x] | flat binary, no headers |
-| `--mmap-output-file`, `--no-mmap-output-file` | [x]/[x] | output file mmap'd MAP_SHARED and prefaulted in parallel; `--no-mmap-output-file` forces the buffered single-write path, overriding the filesystem heuristic |
+| `--mmap-output-file`, `--no-mmap-output-file` | [x]/[x] | output file mmap'd MAP_SHARED once and filled in parallel by the workers; `--no-mmap-output-file` forces the buffered single-write path |
 | `--image-base ADDR`, `--section-start=SECTION=ADDR`, `--Ttext=ADDR`, `--Tdata=ADDR`, `--Tbss=ADDR`, `--Ttext-segment=ADDR` | [x] | base address and fixed output-section addresses honoured in layout |
 | `--spare-dynamic-tags NUMBER`, `--spare-program-headers NUMBER` | [x] | extra DT_NULL slots in .dynamic and PT_NULL slots in the program header table |
 | `--rosegment`, `--no-rosegment` | [x]/[x] | separate R and RX segments; `--no-rosegment` merges them into one RX segment |
