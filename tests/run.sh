@@ -2725,7 +2725,9 @@ for i in 1 2 3 4 5 6; do
     "$TLD" -pie --dynamic-linker "$DL" --allow-multiple-definition \
         -o "$OUT/reg_allow" "${CRT_PIE[@]}" "$OUT/reg/main_conf.o" \
         "$OUT/reg/def_a.o" "$OUT/reg/def_b.o" -lc "${CRT_PIE_END[@]}"
-    "$OUT/reg_allow"; [ $? -eq 1 ] || reg_allow_bad=$((reg_allow_bad+1))
+    rc=0
+    "$OUT/reg_allow" || rc=$?
+    [ "$rc" -eq 1 ] || reg_allow_bad=$((reg_allow_bad+1))
 done
 check register_allow_multiple_first_wins 0 $reg_allow_bad
 
