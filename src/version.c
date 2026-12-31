@@ -381,12 +381,14 @@ typedef struct {
     uint32_t order;
     uint32_t len;
     unsigned char kind;
+    unsigned char filtered;
+    uint64_t need[4];
 } WildPat;
 
 static WildPat wild_pat(const char *pat, VersionNode *node, uint32_t order) {
     const char *p = pat;
     while (*p && *p != '*' && *p != '?' && *p != '[' && *p != '\\') p++;
-    WildPat w = { pat, node, order, 0, WP_GLOB };
+    WildPat w = { pat, node, order, 0, WP_GLOB, 0, {0} };
     if (*p == '*' && p[1] == '\0') {
         if (p == pat) {
             w.kind = WP_ANY;
@@ -394,6 +396,15 @@ static WildPat wild_pat(const char *pat, VersionNode *node, uint32_t order) {
             w.kind = WP_PREFIX;
             w.len = (uint32_t)(p - pat);
         }
+    }
+    if (w.kind == WP_GLOB) {
+        int simple = 1;
+        for (const unsigned char *q = (const unsigned char *)pat; *q; q++) {
+            if (*q == '*') continue;
+            if (*q == '?' || *q == '[' || *q == ']' || *q == '\\') { simple = 0; break; }
+            w.need[*q >> 6] |= 1ULL << (*q & 63);
+        }
+        w.filtered = (unsigned char)simple;
     }
     return w;
 }
@@ -469,8 +480,22 @@ static int wild_pat_matches(const WildPat *w, const char *name) {
 
 static VersionNode *wild_match_node(const WildPat *w, size_t n, const char *name,
                                     uint32_t limit) {
-    for (size_t i = 0; i < n && w[i].order < limit; i++)
+    if (!n) return NULL;
+    uint64_t mask[4] = {0, 0, 0, 0};
+    int have_mask = 0;
+    for (size_t i = 0; i < n && w[i].order < limit; i++) {
+        if (w[i].filtered) {
+            if (!have_mask) {
+                for (const unsigned char *p = (const unsigned char *)name; *p; p++)
+                    mask[*p >> 6] |= 1ULL << (*p & 63);
+                have_mask = 1;
+            }
+            if ((w[i].need[0] & ~mask[0]) | (w[i].need[1] & ~mask[1]) |
+                (w[i].need[2] & ~mask[2]) | (w[i].need[3] & ~mask[3]))
+                continue;
+        }
         if (wild_pat_matches(&w[i], name)) return w[i].node;
+    }
     return NULL;
 }
 
