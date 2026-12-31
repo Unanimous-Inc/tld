@@ -139,6 +139,9 @@ check repro_env_tar 1 "$(test -f "$OUT/repro_env.tar" && echo 1 || echo 0)"
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_b.c -o "$OUT/mem_b.o"
 "$GCC" -O1 -pthread -Iinclude tests/mem_link_test.c $(ls src/*.c | grep -v '/main.c$') -o "$OUT/mem_link_test" -lz -lzstd
 check mem_link "$("$OUT/mem_link_test" "$OUT/mem_a.o" "$OUT/mem_b.o")" "mem link ok"
+# worker pool contract: ordered commit, --no-threads equivalence, re-init
+"$GCC" -O1 -pthread -Iinclude tests/pool_ordered_test.c $(ls src/*.c | grep -v '/main.c$') -o "$OUT/pool_ordered_test" -lz -lzstd
+check pool_ordered_contract "$("$OUT/pool_ordered_test")" "pool ok"
 # 13. relocatable output: merge sections and symbols, keep relocations
 "$GCC" -c -fPIE -O1 tests/progs/reloc_a.c -o "$OUT/reloc_a.o"
 "$GCC" -c -fPIE -O1 tests/progs/reloc_b.c -o "$OUT/reloc_b.o"

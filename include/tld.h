@@ -626,10 +626,20 @@ typedef struct Link {
 extern Link *L;
 extern OutSection *OS;
 
-/* pool.c */
+/* pool.c: worker pool contract.  pool_init(0) (--no-threads) runs every
+   task inline on the calling thread; pool_parallel() runs fn(arg, idx) for
+   each idx in [0, n) on the pool and returns after all tasks finished, so
+   results must be written to per-index storage.  pool_parallel_ordered()
+   adds a commit stage that runs for idx = 0..n-1 in ascending order on the
+   calling thread; order-sensitive shared state (append lists, slot
+   allocation, first-error reporting) belongs in commit, which keeps the
+   result identical for every thread count and schedule. */
 void pool_init(int nworkers);
 void pool_shutdown(void);
 void pool_parallel(void (*fn)(void *arg, size_t idx), void *arg, size_t n);
+void pool_parallel_ordered(void (*fn)(void *arg, size_t idx),
+                           void (*commit)(void *arg, size_t idx),
+                           void *arg, size_t n);
 int pool_workers(void);
 
 /* input.c */
