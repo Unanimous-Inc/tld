@@ -74,9 +74,13 @@ static void gc_push(GcState *g, InputSection *is) {
 
 static void gc_mark_sym(InputFile *f, uint32_t idx, GcState *g) {
     if (idx == 0 || idx >= f->nsyms) return;
+    Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
+    if (gs) {
+        if (gs->state == 1 && gs->isec) gc_push(q, gs->isec);
+        return;
+    }
     Elf64_Sym *es = &f->syms[idx];
-    uint8_t bind = ELF64_ST_BIND(es->st_info);
-    if (bind == STB_LOCAL) {
+    if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) {
         uint32_t shndx = es->st_shndx;
         if (shndx == SHN_XINDEX && f->sym_xshndx && idx < f->sym_nxshndx)
             shndx = f->sym_xshndx[idx];
@@ -85,11 +89,7 @@ static void gc_mark_sym(InputFile *f, uint32_t idx, GcState *g) {
         gc_push(g, &f->isecs[shndx]);
         return;
     }
-    Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
-    if (!gs) {
-        const char *name = f->strtab + es->st_name;
-        gs = sym_find(name);
-    }
+    gs = sym_find(f->strtab + es->st_name);
     if (!gs) return;
     if (gs->state == 1 && gs->isec) gc_push(g, gs->isec);
 }
