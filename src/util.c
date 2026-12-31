@@ -1,4 +1,5 @@
 #include "tld.h"
+#include <pthread.h>
 
 __thread jmp_buf *tld_die_jmp;
 __thread char tld_die_msg[512];
@@ -323,6 +324,24 @@ char *tld_demangle(const char *name) {
     return (char *)d.out.p;
 }
 
+static pthread_once_t huge_pages_once = PTHREAD_ONCE_INIT;
+static int huge_pages_cached;
+
+static void init_huge_pages(void) {
+    FILE *f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r");
+    if (f) {
+        char buf[64];
+        if (fgets(buf, sizeof buf, f) && !strstr(buf, "[never]"))
+            huge_pages_cached = 1;
+        fclose(f);
+    }
+}
+
+static int huge_pages_enabled(void) {
+    pthread_once(&huge_pages_once, init_huge_pages);
+    return huge_pages_cached;
+}
+
 void *huge_alloc(size_t n) {
     size_t len = ALIGN_UP(n ? n : 1, 2u * 1024 * 1024);
     size_t total = len + 2u * 1024 * 1024;
@@ -334,6 +353,10 @@ void *huge_alloc(size_t n) {
     uintptr_t end = aligned + len;
     if (base + total > end) munmap((void *)end, base + total - end);
     madvise((void *)aligned, len, MADV_HUGEPAGE);
+#ifdef MADV_POPULATE_READ
+    if (huge_pages_enabled())
+        madvise((void *)aligned, len, MADV_POPULATE_READ);
+#endif
     return (void *)aligned;
 }
 
