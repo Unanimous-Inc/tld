@@ -197,6 +197,9 @@ void debug_finalize(Link *l) {
     if (l->script) return;
     if (!l->opt.sectionheader) return;
     if (l->nos <= OS_COUNT) return;
+    int post = l->opt.compact_debug || l->opt.gdb_index || l->opt.compress_debug ||
+               l->opt.separate_debug_file;
+    if (!post && !l->opt.oformat_binary && !l->outbuf) layout_open_outbuf(l);
     int any = 0;
     for (int id = OS_COUNT; id < l->nos; id++) {
         OutSection *o = &l->os[id];
@@ -227,19 +230,34 @@ void debug_finalize(Link *l) {
                 if (o->ins[i]->relsec >= 0) { has_reloc = 1; break; }
             if (!has_reloc) continue;
         }
+        int direct = !post && !l->opt.oformat_binary && l->outbuf &&
+                     o->offset <= l->file_size &&
+                     o->size <= l->file_size - o->offset;
         Buf b = {0};
-        buf_zero(&b, (size_t)o->size);
+        uint8_t *dst;
+        size_t dsize = (size_t)o->size;
+        if (direct) {
+            dst = l->outbuf + o->offset;
+            if (dsize) memset(dst, 0, dsize);
+        } else {
+            buf_zero(&b, dsize);
+            dst = b.p;
+        }
         if (o->nins) {
             DbgTask *tasks = xmalloc(o->nins * sizeof(DbgTask));
             for (size_t i = 0; i < o->nins; i++)
-                tasks[i] = (DbgTask){ .l = l, .buf = b.p, .bufsize = b.len,
+                tasks[i] = (DbgTask){ .l = l, .buf = dst, .bufsize = dsize,
                                       .is = o->ins[i] };
             pool_parallel(dbg_copy_task, tasks, o->nins);
             pool_parallel(dbg_reloc_task, tasks, o->nins);
             free(tasks);
         }
-        o->gen = b;
-        o->size = b.len;
+        if (direct) {
+            o->gen = (Buf){0};
+        } else {
+            o->gen = b;
+            o->size = b.len;
+        }
         o->nins = 0;
         o->is_input = 0;
     }

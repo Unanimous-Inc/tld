@@ -901,6 +901,14 @@ static void outbuf_open(Link *l) {
     l->outbuf_size = l->file_size;
 }
 
+/* Open the final output image early so late generated sections (the debug
+   sections built in debug_finalize) can be written straight into it
+   instead of into a temporary buffer that is copied out afterwards. */
+void layout_open_outbuf(Link *l) {
+    if (!l->opt.oformat_binary && !l->script) layout_nonalloc_tail(l);
+    outbuf_open(l);
+}
+
 /* Claim whole output sections (or contiguous chunks of a big one) per
    task so each thread writes its slice of the file in one sequential
    pass instead of interleaving 4 threads across the same pages. */
@@ -962,7 +970,7 @@ static void run_outbuf_tasks(Link *l, CopyTask *tasks, size_t n, int erels_paral
 }
 
 void build_outbuf(Link *l) {
-    outbuf_open(l);
+    if (!l->outbuf) outbuf_open(l);
     CopyTask *tasks = NULL;
     size_t n = build_outbuf_tasks(l, &tasks);
     run_outbuf_tasks(l, tasks, n, !l->opt.oformat_binary);
@@ -974,7 +982,7 @@ void build_outbuf(Link *l) {
    static relocations find their target bytes in cache and the two passes
    share one dispatch instead of a barrier. */
 void build_outbuf_and_reloc(Link *l) {
-    outbuf_open(l);
+    if (!l->outbuf) outbuf_open(l);
     CopyTask *tasks = NULL;
     size_t n = build_outbuf_tasks(l, &tasks);
     if (!l->opt.oformat_binary && reloc_fused_pass(l, tasks, n)) {
