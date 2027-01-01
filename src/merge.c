@@ -4,27 +4,28 @@
  * input sections whose contents were merged by SHF_MERGE. */
 uint64_t isec_addr(Link *l, InputSection *isec, uint64_t value) {
     if (!isec) return 0;
-    if (isec->merge_map) {
-        InputSection *base = isec->merge_carrier ? isec->merge_carrier : isec;
+    if (isec->merge) {
+        MergeInfo *m = isec->merge;
+        InputSection *base = m->carrier ? m->carrier : isec;
         OutSection *os = &l->os[base->outsec];
         uint64_t off;
-        if (isec->merge_orig) {
+        if (m->orig) {
             /* SHF_STRINGS: orig holds the start offset of each string,
                sorted; locate the string containing value. */
-            uint64_t lo = 0, hi = isec->merge_n;
+            uint64_t lo = 0, hi = m->n;
             while (lo < hi) {
                 uint64_t mid = lo + (hi - lo) / 2;
-                if (isec->merge_orig[mid] <= value) lo = mid + 1;
+                if (m->orig[mid] <= value) lo = mid + 1;
                 else hi = mid;
             }
-            if (lo == 0) off = isec->merge_n ? isec->merge_map[0] : 0;
-            else off = isec->merge_map[lo - 1] + (value - isec->merge_orig[lo - 1]);
+            if (lo == 0) off = m->n ? m->map[0] : 0;
+            else off = m->map[lo - 1] + (value - m->orig[lo - 1]);
         } else {
-            uint64_t e = isec->merge_entsize ? isec->merge_entsize : 1;
+            uint64_t e = m->entsize ? m->entsize : 1;
             uint64_t idx = value / e;
             uint64_t rem = value % e;
-            if (idx < isec->merge_n) off = isec->merge_map[idx] + rem;
-            else off = isec->merge_n ? isec->merge_map[isec->merge_n - 1] : 0;
+            if (idx < m->n) off = m->map[idx] + rem;
+            else off = m->n ? m->map[m->n - 1] : 0;
         }
         return os->vaddr + base->out_off + off;
     }
@@ -286,10 +287,11 @@ void merge_sections(Link *l) {
             if (!strings && (is->size % es) != 0) continue;
             MergeGroup *g = find_group(&groups, &ngroups, is, strings, es);
             int gi = (int)(g - groups);
+            if (!is->merge) is->merge = xcalloc(1, sizeof(MergeInfo));
             if (g->carrier == is) {
-                is->merge_carrier = is;
+                is->merge->carrier = is;
             } else {
-                is->merge_carrier = g->carrier;
+                is->merge->carrier = g->carrier;
                 is->outsec = g->carrier->outsec;
                 if (is->align > g->carrier->align) g->carrier->align = is->align;
             }
@@ -320,18 +322,18 @@ void merge_sections(Link *l) {
                 orig[e] = me->off;
                 map[e] = group_intern(g, is->data + me->off, me->len, me->hash);
             }
-            is->merge_map = map;
-            is->merge_orig = orig;
-            is->merge_n = n;
-            is->merge_entsize = 1;
+            is->merge->map = map;
+            is->merge->orig = orig;
+            is->merge->n = n;
+            is->merge->entsize = 1;
         } else {
             for (size_t e = 0; e < n; e++) {
                 MergeItemEnt *me = &it->ents[e];
                 map[e] = group_intern(g, is->data + me->off, me->len, me->hash);
             }
-            is->merge_map = map;
-            is->merge_n = (uint64_t)n;
-            is->merge_entsize = it->es;
+            is->merge->map = map;
+            is->merge->n = (uint64_t)n;
+            is->merge->entsize = it->es;
         }
         free(it->ents);
     }

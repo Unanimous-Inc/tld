@@ -287,7 +287,7 @@ static void fill_rela_buf(Link *l, Buf *b, DynReloc *arr, size_t n, int skip_rel
             if (d->sym) S = d->sym->final_addr;
             if (d->is_local) {
                 if (d->local_isec) {
-                    if (d->local_isec->merge_map && d->addend >= 0) {
+                    if (d->local_isec->merge && d->addend >= 0) {
                         S = isec_addr(l, d->local_isec, d->local_value + d->addend);
                         d->addend = 0;
                     } else {

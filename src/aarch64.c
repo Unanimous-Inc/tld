@@ -467,7 +467,7 @@ static void a64_apply_task(void *arg, size_t idx) {
         uint64_t S = 0;
         if (sr.is_local) {
             if (sr.is_abs) S = sr.value;
-            else if (sr.isec && sr.isec->merge_map && A >= 0) {
+            else if (sr.isec && sr.isec->merge && A >= 0) {
                 S = isec_addr(l, sr.isec, sr.value + (uint64_t)A);
                 A = 0;
             } else S = a64_local_addr(sr.isec, sr.value);

@@ -274,6 +274,14 @@ typedef enum {
 
 #define OS_MAX_OUTSEC 256
 
+typedef struct MergeInfo {
+    uint64_t *map;        /* SHF_MERGE entry -> carrier offset */
+    uint64_t *orig;       /* SHF_STRINGS: entry start offsets, sorted */
+    struct InputSection *carrier;
+    uint64_t n;
+    uint32_t entsize;
+} MergeInfo;
+
 typedef struct InputSection {
     const char *name;
     uint64_t flags;
@@ -284,9 +292,7 @@ typedef struct InputSection {
     uint64_t align;
     uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
     struct InputSection *folded_into;
-    uint64_t *merge_map;  /* SHF_MERGE entry -> carrier offset */
-    uint64_t *merge_orig; /* SHF_STRINGS: entry start offsets, sorted */
-    struct InputSection *merge_carrier;
+    MergeInfo *merge;
     uint64_t entsize;
     uint32_t *reloc_sec;  /* matching SHT_RELA section index, -1 if none */
     uint32_t type;
@@ -296,8 +302,6 @@ typedef struct InputSection {
     uint32_t address_taken : 1; /* ICF safe-mode address significance */
     uint32_t folded : 1;  /* removed by ICF, address aliases folded_into */
     uint32_t : 28;
-    uint32_t merge_n;
-    uint32_t merge_entsize;
     int index;
     int relsec;           /* matching SHT_RELA section index, -1 if none */
     int icf_idx;          /* index in ICF worklist, -1 if not eligible */

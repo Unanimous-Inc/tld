@@ -262,7 +262,7 @@ static void size_inputs(Link *l) {
             }
             if (is->discarded) continue;
             if (is->outsec == OS_COMMENT || is->outsec == OS_SYMTAB) continue;
-            if (is->merge_carrier && is->merge_carrier != is) continue;
+            if (is->merge && is->merge->carrier != is) continue;
             if (l->nunique_patterns && unique_matches(l, is->name))
                 is->outsec = add_unique_outsec(l, is);
             if (l->opt.keep_text_section_prefix && is->outsec == OS_TEXT &&

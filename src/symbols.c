@@ -1596,8 +1596,8 @@ void sym_finalize_addrs(Link *l) {
                     s->final_sec = -1;
                 } else if (s->isec) {
                     uint64_t addr = isec_addr(l, s->isec, s->value);
-                    int fsec = s->isec->merge_carrier
-                                   ? s->isec->merge_carrier->outsec
+                    int fsec = s->isec->merge && s->isec->merge->carrier
+                                   ? s->isec->merge->carrier->outsec
                                    : s->isec->outsec;
                     if (s->type == STT_GNU_IFUNC) {
                         s->resolver_addr = addr;
