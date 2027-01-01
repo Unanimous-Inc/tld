@@ -255,36 +255,77 @@ static void merge_prep_task(void *arg, size_t idx) {
     it->cap = cap;
 }
 
+typedef struct {
+    InputSection *is;
+    uint32_t es;
+    int strings;
+} MergeCand;
+
+typedef struct {
+    InputFile *f;
+    MergeCand *cands;
+    size_t n;
+} MergeScanOut;
+
+static void merge_scan_task(void *arg, size_t idx) {
+    MergeScanOut *o = &((MergeScanOut *)arg)[idx];
+    InputFile *f = o->f;
+    o->cands = NULL;
+    o->n = 0;
+    uint8_t *rel_targets = NULL;
+    int rel_ready = 0;
+    size_t cap = 0;
+    for (int i = 0; i < f->nisec; i++) {
+        InputSection *is = &f->isecs[i];
+        if (is->discarded || is->folded || is->outsec < 0) continue;
+        if (!(is->flags & SHF_MERGE)) continue;
+        if (is->type == SHT_NOBITS || !is->data || is->size == 0) continue;
+        if (is->size > UINT32_MAX) continue;
+        if (!rel_ready) {
+            rel_targets = xmalloc((size_t)f->nisec);
+            mark_reloc_targets(f, rel_targets);
+            rel_ready = 1;
+        }
+        if (rel_targets[is->index]) continue;
+        uint32_t es = is->entsize ? is->entsize : 1;
+        int strings = (is->flags & SHF_STRINGS) != 0;
+        if (strings && es != 1) continue;
+        if (!strings && (is->size % es) != 0) continue;
+        if (o->n == cap) {
+            cap = cap ? cap * 2 : 16;
+            o->cands = xrealloc(o->cands, cap * sizeof(MergeCand));
+        }
+        o->cands[o->n++] = (MergeCand){ .is = is, .es = es, .strings = strings };
+    }
+    free(rel_targets);
+}
+
 void merge_sections(Link *l) {
     MergeGroup *groups = NULL;
     int ngroups = 0;
     MergeItem *items = NULL;
     size_t nitems = 0, capitems = 0;
-    uint8_t *rel_targets = NULL;
-    int rel_cap = 0;
+    MergeScanOut *outs = NULL;
+    size_t nouts = 0, capouts = 0;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
-        int rel_ready = 0;
-        for (int i = 0; i < f->nisec; i++) {
-            InputSection *is = &f->isecs[i];
-            if (is->discarded || is->folded || is->outsec < 0) continue;
-            if (!(is->flags & SHF_MERGE)) continue;
-            if (is->type == SHT_NOBITS || !is->data || is->size == 0) continue;
-            if (is->size > UINT32_MAX) continue;
-            if (!rel_ready) {
-                if (rel_cap < f->nisec) {
-                    rel_cap = f->nisec;
-                    rel_targets = xrealloc(rel_targets, (size_t)rel_cap);
-                }
-                mark_reloc_targets(f, rel_targets);
-                rel_ready = 1;
-            }
-            if (rel_targets[is->index]) continue;
-            uint32_t es = is->entsize ? is->entsize : 1;
-            int strings = (is->flags & SHF_STRINGS) != 0;
-            if (strings && es != 1) continue;
-            if (!strings && (is->size % es) != 0) continue;
+        if (nouts == capouts) {
+            capouts = capouts ? capouts * 2 : 64;
+            outs = xrealloc(outs, capouts * sizeof(MergeScanOut));
+        }
+        outs[nouts].f = f;
+        outs[nouts].cands = NULL;
+        outs[nouts].n = 0;
+        nouts++;
+    }
+    if (nouts) pool_parallel(merge_scan_task, outs, nouts);
+    for (size_t k = 0; k < nouts; k++) {
+        MergeCand *cands = outs[k].cands;
+        for (size_t ci = 0; ci < outs[k].n; ci++) {
+            InputSection *is = cands[ci].is;
+            uint32_t es = cands[ci].es;
+            int strings = cands[ci].strings;
             MergeGroup *g = find_group(&groups, &ngroups, is, strings, es);
             int gi = (int)(g - groups);
             if (!is->merge) is->merge = xcalloc(1, sizeof(MergeInfo));
@@ -302,7 +343,9 @@ void merge_sections(Link *l) {
             items[nitems++] = (MergeItem){ .is = is, .gi = gi, .strings = strings,
                                            .es = es };
         }
+        free(cands);
     }
+    free(outs);
     if (nitems) {
         if (nitems == 1)
             merge_prep_task(items, 0);
@@ -347,5 +390,4 @@ void merge_sections(Link *l) {
         free(g->slots);
     }
     free(groups);
-    free(rel_targets);
 }
