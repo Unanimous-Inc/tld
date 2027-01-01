@@ -1149,7 +1149,7 @@ static void apply_rela_task(RelaTask *t) {
             if (type != R_X86_64_GOTPCREL && relax_on && (gv & 1)) {
                 const uint8_t *p = in_data ? in_data + off : NULL;
                 int rk = 0;
-                if (p && off >= 3 && off + 4 <= target_size) {
+                if (p && off >= 3 && target_size >= 4 && off <= target_size - 4) {
                     if (type == R_X86_64_REX_GOTPCRELX) {
                         if ((p[-3] & 0xf8) == 0x48 && p[-2] == 0x8b &&
                             (p[-1] & 0xc7) == 0x05)
