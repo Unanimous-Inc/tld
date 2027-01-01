@@ -296,6 +296,66 @@ static uint64_t rel_fixed(const InputFile *f, const Elf64_Rela *r, uint32_t *key
     return h;
 }
 
+typedef struct {
+    IcfSec *secs;
+    size_t n, per;
+} IcfBaseArg;
+
+static void icf_base_task(void *arg, size_t ci) {
+    IcfBaseArg *a = arg;
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > a->n) end = a->n;
+    for (size_t i = start; i < end; i++) compute_base_digest(&a->secs[i]);
+}
+
+typedef struct {
+    IcfSec *secs;
+    uint64_t *rfast;
+    uint32_t *rkey;
+    size_t n, per;
+} IcfRelArg;
+
+static void icf_rel_task(void *arg, size_t ci) {
+    IcfRelArg *a = arg;
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > a->n) end = a->n;
+    for (size_t i = start; i < end; i++) {
+        IcfSec *s = &a->secs[i];
+        InputFile *sf = s->is->file;
+        for (size_t j = 0; j < s->nrels; j++)
+            a->rfast[s->rel_off + j] =
+                rel_fixed(sf, &s->rels[j], &a->rkey[s->rel_off + j]);
+    }
+}
+
+typedef struct {
+    const IcfSec *secs;
+    const uint64_t *cls;
+    const uint64_t *rfast;
+    const uint32_t *rkey;
+    Digest *dig;
+    size_t n, per;
+} IcfDigArg;
+
+static void icf_dig_task(void *arg, size_t ci) {
+    IcfDigArg *a = arg;
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > a->n) end = a->n;
+    for (size_t i = start; i < end; i++)
+        compute_digest_fast(&a->secs[i], a->cls, a->rfast, a->rkey, &a->dig[i]);
+}
+
+static size_t icf_chunk_per(size_t n) {
+    size_t nchunks = (size_t)pool_workers() * 64;
+    if (nchunks < 1) nchunks = 1;
+    if (nchunks > n) nchunks = n ? n : 1;
+    size_t per = (n + nchunks - 1) / nchunks;
+    return per ? per : 1;
+}
+
 static int target_equiv(const Target *a, const Target *b, const uint64_t *cls) {
     if (a->kind != b->kind) return 0;
     if (a->kind == 0) return a->value == b->value;
@@ -444,12 +504,18 @@ void icf_fold(Link *l) {
             s->is = is;
             s->rels = rbyidx[i];
             s->nrels = nrelbyidx[i];
-            compute_base_digest(s);
         }
     }
     free(rbyidx);
     free(nrelbyidx);
     if (n < 2) { free(secs); return; }
+
+    size_t per = icf_chunk_per(n);
+    size_t nchunks = (n + per - 1) / per;
+    {
+        IcfBaseArg ba = { .secs = secs, .n = n, .per = per };
+        pool_parallel(icf_base_task, &ba, nchunks);
+    }
 
     Digest *dig = xmalloc(n * sizeof(Digest));
     uint64_t *cls = xcalloc(n, sizeof(uint64_t));
@@ -463,18 +529,22 @@ void icf_fold(Link *l) {
     uint32_t *rkey = xmalloc((rtotal ? rtotal : 1) * sizeof(uint32_t));
     size_t roff = 0;
     for (size_t i = 0; i < n; i++) {
-        IcfSec *s = &secs[i];
-        s->rel_off = roff;
-        InputFile *sf = s->is->file;
-        for (size_t j = 0; j < s->nrels; j++)
-            rfast[roff + j] = rel_fixed(sf, &s->rels[j], &rkey[roff + j]);
-        roff += s->nrels;
+        secs[i].rel_off = roff;
+        roff += secs[i].nrels;
+    }
+    {
+        IcfRelArg rarg = { .secs = secs, .rfast = rfast, .rkey = rkey,
+                           .n = n, .per = per };
+        pool_parallel(icf_rel_task, &rarg, nchunks);
     }
 
-    for (size_t i = 0; i < n; i++) compute_digest_fast(&secs[i], cls, rfast, rkey, &dig[i]);
+    IcfDigArg darg = { .secs = secs, .cls = cls, .rfast = rfast, .rkey = rkey,
+                       .dig = dig, .n = n, .per = per };
+    pool_parallel(icf_dig_task, &darg, nchunks);
     size_t nclasses = compress_classes(dig, n, cls, pairs, ptmp);
     for (int round = 0; round < 64; round++) {
-        for (size_t i = 0; i < n; i++) compute_digest_fast(&secs[i], cls, rfast, rkey, &dig[i]);
+        darg.cls = cls;
+        pool_parallel(icf_dig_task, &darg, nchunks);
         size_t nn = compress_classes(dig, n, ncls, pairs, ptmp);
         if (nn == nclasses) break;
         nclasses = nn;
