@@ -1,4 +1,11 @@
 #include "tld.h"
+
+SymVer *sym_ver_get(Symbol *s) {
+    if (!s->ver) {
+        s->ver = xcalloc(1, sizeof(SymVer));
+    }
+    return s->ver;
+}
 #include <fnmatch.h>
 #include <pthread.h>
 
@@ -1488,13 +1495,14 @@ void sym_finalize(Link *l) {
                 int vh_hidden = 0;
                 dso_sym_version(dso, hit.sym_idx, &vn, &vh, &vh_hidden);
                 if (vn) {
-                    s->dso_ver_name = vn;
-                    s->dso_ver_hash = vh;
+                    SymVer *sv = sym_ver_get(s);
+                    sv->dso_name = vn;
+                    sv->hash = vh;
                     s->dso_ver_hidden = vh_hidden;
                 }
             }
-            if (at_name && !s->ver_base)
-                s->ver_base = xstrndup(s->name, lookup_len);
+            if (at_name && !(s->ver && s->ver->base))
+                sym_ver_get(s)->base = xstrndup(s->name, lookup_len);
                 } else if (s->binding != STB_WEAK && !l->opt.undefined_ok) {
             if (l->opt.noinhibit_exec) {
                 if (tld_warnings_enabled()) {
