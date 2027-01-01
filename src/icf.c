@@ -411,7 +411,15 @@ static int cmp_sort_digest(const void *pa, const void *pb) {
     return 0;
 }
 
-static void radix_sort_keys(SortKey *a, SortKey *tmp, size_t n) {
+static size_t icf_sort_parts(size_t n) {
+    size_t p = (size_t)pool_workers();
+    if (p < 1) p = 1;
+    if (p > 16) p = 16;
+    if (p > n) p = n ? n : 1;
+    return p;
+}
+
+static void radix_sort_keys_serial(SortKey *a, SortKey *tmp, size_t n) {
     size_t *cnt = xmalloc(65536 * sizeof(size_t));
     SortKey *src = a, *dst = tmp;
     for (int pass = 0; pass < 4; pass++) {
@@ -430,6 +438,83 @@ static void radix_sort_keys(SortKey *a, SortKey *tmp, size_t n) {
     }
     if (src != a) memcpy(a, src, n * sizeof(SortKey));
     free(cnt);
+}
+
+typedef struct {
+    SortKey *a, *tmp;
+    size_t n, per;
+} RadixChunkArg;
+
+static void radix_chunk(void *arg, size_t ci) {
+    RadixChunkArg *a = arg;
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > a->n) end = a->n;
+    radix_sort_keys_serial(a->a + start, a->tmp + start, end - start);
+}
+
+typedef struct {
+    SortKey *src, *dst;
+    const size_t *bounds;
+    size_t nruns;
+} RadixMergeArg;
+
+static void radix_merge_chunk(void *arg, size_t j) {
+    RadixMergeArg *m = arg;
+    size_t li = 2 * j;
+    size_t l0 = m->bounds[li], l1 = m->bounds[li + 1];
+    size_t ri = li + 1;
+    if (ri >= m->nruns) {
+        memcpy(m->dst + l0, m->src + l0, (l1 - l0) * sizeof(SortKey));
+        return;
+    }
+    size_t r1 = m->bounds[ri + 1];
+    size_t i = l0, k = l1, o = l0;
+    while (i < l1 && k < r1) {
+        if (m->src[k].key < m->src[i].key)
+            m->dst[o++] = m->src[k++];
+        else
+            m->dst[o++] = m->src[i++];
+    }
+    while (i < l1) m->dst[o++] = m->src[i++];
+    while (k < r1) m->dst[o++] = m->src[k++];
+}
+
+static void radix_sort_keys(SortKey *a, SortKey *tmp, size_t n) {
+    size_t p = icf_sort_parts(n);
+    if (n < 16384 || p < 2) {
+        radix_sort_keys_serial(a, tmp, n);
+        return;
+    }
+    size_t per = (n + p - 1) / p;
+    p = (n + per - 1) / per;
+    RadixChunkArg ca = { .a = a, .tmp = tmp, .n = n, .per = per };
+    pool_parallel(radix_chunk, &ca, p);
+    size_t *b = xmalloc((p + 1) * sizeof(size_t));
+    size_t *nb = xmalloc((p + 1) * sizeof(size_t));
+    b[0] = 0;
+    for (size_t k = 1; k <= p; k++) {
+        size_t v = k * per;
+        b[k] = v > n ? n : v;
+    }
+    size_t nruns = p;
+    SortKey *src = a, *dst = tmp;
+    while (nruns > 1) {
+        size_t npairs = (nruns + 1) / 2;
+        nb[0] = 0;
+        for (size_t j = 0; j < npairs; j++) {
+            size_t right = 2 * j + 1 < nruns ? b[2 * j + 2] : b[2 * j + 1];
+            nb[j + 1] = right;
+        }
+        RadixMergeArg ma = { .src = src, .dst = dst, .bounds = b, .nruns = nruns };
+        pool_parallel(radix_merge_chunk, &ma, npairs);
+        SortKey *t = src; src = dst; dst = t;
+        size_t *bt = b; b = nb; nb = bt;
+        nruns = npairs;
+    }
+    free(b);
+    free(nb);
+    if (src != a) memcpy(a, src, n * sizeof(SortKey));
 }
 
 static size_t compress_classes(const Digest *dig, size_t n, uint64_t *cls,
