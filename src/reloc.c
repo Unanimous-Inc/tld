@@ -387,6 +387,8 @@ typedef struct {
     size_t nlocal_plts, caplocal_plts;
     Symbol **local_gs_got;
     size_t nlocal_gs_got, caplocal_gs_got;
+    Symbol **ensures;
+    size_t nensures, capensures;
 } PrescanOut;
 
 typedef struct {
@@ -570,7 +572,8 @@ static void prescan_task(void *arg, size_t idx) {
                         dr.d.off = r->r_offset;
                         dr.d.addend = (uint64_t)r->r_addend;
                         dr.ensure = gs;
-                        { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr); }
+                        { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr);
+                          sym_ptr_add(&o->ensures, &o->nensures, &o->capensures, gs); }
                     } else if (gs->state == 1 || gs->state == 3 ||
                                (gs->state == 5 && gs->start_stop)) {
                         DynRec dr;
@@ -690,6 +693,28 @@ static void alloc_global_got_slot(Link *l, Symbol *gs) {
 }
 
 /* Phase 2 replays every recorded request in task, then relocation, order. */
+typedef struct {
+    Link *l;
+    PrescanOut **outs;
+    size_t *offs;
+    size_t ntasks;
+    size_t nchunks;
+} DynFillCtx;
+
+#define DYN_FILL_CHUNKS 256
+
+static void dyn_fill_task(void *arg, size_t cidx) {
+    DynFillCtx *c = arg;
+    size_t a = (c->ntasks * cidx) / c->nchunks;
+    size_t b = (c->ntasks * (cidx + 1)) / c->nchunks;
+    for (size_t ti = a; ti < b; ti++) {
+        PrescanOut *o = c->outs[ti];
+        if (!o || !o->ndyn) continue;
+        DynReloc *dst = c->l->dynrels + c->offs[ti];
+        for (size_t k = 0; k < o->ndyn; k++) dst[k] = o->dyn[k].d;
+    }
+}
+
 static void prescan_serial(Link *l, PrescanCtx *cx, size_t ntasks) {
     int any_copy = 0;
     for (size_t si = 0; si < l->nsym_all; si++) {
@@ -762,14 +787,40 @@ static void prescan_serial(Link *l, PrescanCtx *cx, size_t ntasks) {
                               sr.is_local, sr.is_abs, sr.is_zero, sr.weak_undef);
         }
     }
-    for (size_t ti = 0; ti < ntasks; ti++) {
-        PrescanOut *o = cx->outs[ti];
-        if (!o) continue;
-        for (size_t k = 0; k < o->ndyn; k++) {
-            DynRec *dr = &o->dyn[k];
-            if (dr->ensure) sym_ensure_dynsym(l, dr->ensure);
-            DynReloc *d = add_dynrel(l, 0);
-            *d = dr->d;
+    {
+        /* Promote the ensured symbols in task order, then fill the dynrel
+           array in parallel at the same offsets: both keep the sequential
+           loop's order (task index, record index). */
+        size_t total = 0;
+        for (size_t ti = 0; ti < ntasks; ti++) {
+            PrescanOut *o = cx->outs[ti];
+            if (!o) continue;
+            total += o->ndyn;
+            for (size_t k = 0; k < o->nensures; k++)
+                sym_ensure_dynsym(l, o->ensures[k]);
+        }
+        if (total) {
+            size_t need = l->ndynrels + total;
+            if (need > l->cap_dynrels) {
+                size_t nc = l->cap_dynrels ? l->cap_dynrels : 64;
+                while (nc < need) nc *= 2;
+                l->dynrels = xrealloc(l->dynrels, nc * sizeof(DynReloc));
+                l->cap_dynrels = nc;
+            }
+            size_t *offs = xmalloc(ntasks * sizeof(size_t));
+            size_t at = l->ndynrels;
+            for (size_t ti = 0; ti < ntasks; ti++) {
+                offs[ti] = at;
+                if (cx->outs[ti]) at += cx->outs[ti]->ndyn;
+            }
+            size_t nchunks = ntasks < DYN_FILL_CHUNKS ? ntasks : DYN_FILL_CHUNKS;
+            DynFillCtx fc = { .l = l, .outs = cx->outs, .offs = offs,
+                              .ntasks = ntasks, .nchunks = nchunks };
+            if (nchunks > 16) pool_parallel(dyn_fill_task, &fc, nchunks);
+            else
+                for (size_t ci = 0; ci < nchunks; ci++) dyn_fill_task(&fc, ci);
+            l->ndynrels = need;
+            free(offs);
         }
     }
 }
@@ -837,6 +888,7 @@ void reloc_prescan(Link *l) {
             free(o->dyn);
             free(o->local_plts);
             free(o->local_gs_got);
+            free(o->ensures);
             free(o);
         }
         free(outs);
