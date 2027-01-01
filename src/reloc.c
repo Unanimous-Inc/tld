@@ -1089,7 +1089,7 @@ static const uint8_t apply_kind[256] = {
    symbol again for every relocation.  The references that dominate release
    links are section symbols into a merged string section: resolve them here
    straight from the symtab entry and the merge map. */
-static int __attribute__((noinline)) apply_rela_merge_local(Link *l, InputFile *f,
+static inline int apply_rela_merge_local(Link *l, InputFile *f,
     InputSection *target, const Elf64_Rela *r, uint64_t out_vaddr, uint8_t *out_base,
     uint64_t target_size, uint32_t type, uint32_t symidx) {
     if (symidx >= f->nsyms) return 0;
