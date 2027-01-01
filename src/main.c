@@ -871,13 +871,24 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
         }
         int common = (shndx == SHN_COMMON);
         int added;
-        /* The global table's view decides nothing here: a definition is
-           recorded as defined whether or not the table already carries it, so
-           the lookup it used to take is skipped. */
+        /* A plain definition is recorded as defined whether or not the global
+           table already carries it, which is all a later demand reads from
+           the entry, so the lookup that used to precede it is gone.  A common
+           one still asks: a strong definition the table already holds wins
+           over it and needs no demand. */
         ShadowEnt *e = shadow_find_or_add(sh, name, (uint32_t)len, h, &added);
         if (added) {
-            e->state = common ? 3 : 1;
-            if (e->state == 3) shadow_demand_add(sh, e);
+            if (!common) {
+                e->state = 1;
+                continue;
+            }
+            Symbol *s = sym_find_hashed(name, len, h);
+            if (s && s->state != 0) {
+                e->state = 1;
+                continue;
+            }
+            e->state = 3;
+            shadow_demand_add(sh, e);
             continue;
         }
         if (e->state == 1) continue;
