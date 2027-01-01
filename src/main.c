@@ -1004,6 +1004,8 @@ static int process_archive_once(Link *l, Archive *ar) {
             size_t seen_bytes = ((size_t)ar->nmembers + 7) / 8;
             unsigned char *seen = xcalloc(seen_bytes ? seen_bytes : 1, 1);
             for (size_t j = 0; j < ar->nsyms; j++) {
+                if (j + 8 < ar->nsyms && !gcache[j + 8])
+                    sym_prefetch_hash(ar->sym_hashes[j + 8]);
                 int mi = ar->sym_member[j];
                 if (mi < 0) continue;
                 ArchiveMember *m = &ar->members[mi];
@@ -1028,6 +1030,8 @@ static int process_archive_once(Link *l, Archive *ar) {
             free(cand);
         }
         for (size_t j = 0; j < ar->nsyms; j++) {
+            if (j + 8 < ar->nsyms && !gcache[j + 8])
+                sym_prefetch_hash(ar->sym_hashes[j + 8]);
             int mi = ar->sym_member[j];
             if (mi < 0) continue;
             ArchiveMember *m = &ar->members[mi];
