@@ -1861,6 +1861,7 @@ static void overlap_task(void *arg, size_t idx) {
     size_t q = (size_t)l->file_size / BUILD_ID_TREE_PARTS;
     if (!q || it->hi <= it->lo) return;
     size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
+    if (c0 >= BUILD_ID_TREE_PARTS) c0 = BUILD_ID_TREE_PARTS - 1;
     if (c1 >= BUILD_ID_TREE_PARTS) c1 = BUILD_ID_TREE_PARTS - 1;
     for (size_t ch = c0; ch <= c1; ch++)
         if (atomic_fetch_sub_explicit(&c->pending[ch], 1, memory_order_acq_rel) == 1)
@@ -2147,6 +2148,7 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
                 FuseItem *it = &items[order2[p]];
                 if (!q || it->hi <= it->lo) continue;
                 size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
+                if (c0 >= BUILD_ID_TREE_PARTS) c0 = BUILD_ID_TREE_PARTS - 1;
                 if (c1 >= BUILD_ID_TREE_PARTS) c1 = BUILD_ID_TREE_PARTS - 1;
                 for (size_t ch = c0; ch <= c1; ch++) ctx.pending[ch]++;
             }

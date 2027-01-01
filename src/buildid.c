@@ -76,16 +76,15 @@ static void fast_hash_20(const uint8_t *p, size_t len, uint8_t out[20]) {
 }
 
 static void fast_tree_hash(const uint8_t *data, size_t len, uint8_t out[20]) {
-    uint8_t parts[4][20];
-    size_t chunk = len / 4;
-    for (int i = 0; i < 4; i++) {
+    uint8_t parts[BUILD_ID_TREE_PARTS][20];
+    size_t chunk = len / BUILD_ID_TREE_PARTS;
+    for (int i = 0; i < BUILD_ID_TREE_PARTS; i++) {
         size_t start = chunk * (size_t)i;
-        size_t plen = i == 3 ? len - start : chunk;
+        size_t plen = i == BUILD_ID_TREE_PARTS - 1
+                          ? len - start : chunk;
         fast_hash_20(data + start, plen, parts[i]);
     }
-    uint8_t joined[80];
-    for (int i = 0; i < 4; i++) memcpy(joined + 20 * i, parts[i], 20);
-    fast_hash_20(joined, sizeof(joined), out);
+    build_id_tree_combine(parts, out);
 }
 
 void build_id_prepare(Link *l) {
