@@ -484,8 +484,9 @@ static void prescan_task(void *arg, size_t idx) {
     for (size_t ri = 0; ri < n; ri++) {
         if (ri + 1 < n) __builtin_prefetch(&rels[ri + 1], 0, 1);
         const Elf64_Rela *r = &rels[ri];
-        uint32_t type = ELF64_R_TYPE(r->r_info);
-        uint32_t symidx = ELF64_R_SYM(r->r_info);
+        uint64_t rinfo = r->r_info;
+        uint32_t type = (uint32_t)rinfo;
+        uint32_t symidx = (uint32_t)(rinfo >> 32);
         if (type == R_X86_64_NONE) continue;
         if (tls_reloc_type(type)) {
             if (!l->opt.shared &&
@@ -496,6 +497,32 @@ static void prescan_task(void *arg, size_t idx) {
                 PrescanOut *o = prescan_row(oslot);
                 reloc_rec_add(&o->tls, &o->ntls, &o->captls,
                               (RelocRec){ .f = f, .target = target, .r = r });
+            }
+            continue;
+        }
+        if (type == R_X86_64_PLT32 || type == R_X86_64_PC32) {
+            /* A local symbol records nothing for either type, and most
+               relocations of an object call its own code; skip the symbol
+               table read for those. */
+            if (symidx != 0 && symidx < f->nsyms &&
+                !(f->symmap && f->symmap[symidx]) && !f->has_local_ifunc)
+                continue;
+            SymRef sr;
+            get_symref(f, symidx, &sr);
+            if (sr.is_local) continue;
+            Symbol *gs = sr.gs;
+            if (type == R_X86_64_PLT32) {
+                if (gs->state == 2 ||
+                    (gs->state == 1 && (gs->preemptible || gs->type == STT_GNU_IFUNC)))
+                    mark_plt(oslot, gs);
+            } else if (gs->state == 2 || (gs->state == 1 && gs->preemptible)) {
+                if (gs->type == STT_FUNC || gs->type == STT_NOTYPE ||
+                    gs->type == STT_GNU_IFUNC)
+                    mark_plt(oslot, gs);
+                else
+                    __atomic_store_n(&gs->needs_copy, 1, __ATOMIC_RELAXED);
+            } else if (gs->state == 1 && gs->type == STT_GNU_IFUNC) {
+                mark_plt(oslot, gs);
             }
             continue;
         }
@@ -525,27 +552,6 @@ static void prescan_task(void *arg, size_t idx) {
             continue;
         }
         switch (type) {
-        case R_X86_64_PLT32:
-            if (!sr.is_local && (sr.gs->state == 2 ||
-                                 (sr.gs->state == 1 && sr.gs->preemptible)))
-                mark_plt(oslot, sr.gs);
-            else if (!sr.is_local && sr.gs && sr.gs->state == 1 &&
-                     sr.gs->type == STT_GNU_IFUNC)
-                mark_plt(oslot, sr.gs);
-            break;
-        case R_X86_64_PC32:
-            if (!sr.is_local && (sr.gs->state == 2 ||
-                                 (sr.gs->state == 1 && sr.gs->preemptible))) {
-                if (sr.gs->type == STT_FUNC || sr.gs->type == STT_NOTYPE ||
-                    sr.gs->type == STT_GNU_IFUNC)
-                    mark_plt(oslot, sr.gs);
-                else
-                    __atomic_store_n(&sr.gs->needs_copy, 1, __ATOMIC_RELAXED);
-            } else if (!sr.is_local && sr.gs && sr.gs->state == 1 &&
-                       sr.gs->type == STT_GNU_IFUNC) {
-                mark_plt(oslot, sr.gs);
-            }
-            break;
         case R_X86_64_64:
             if (dynamic) {
                 if (sr.is_local) {

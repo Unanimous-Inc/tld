@@ -342,6 +342,7 @@ struct InputFile {
     int64_t map_mtime_ns;
     int loaded;           /* ordered into link */
     int comdat_done;
+    int has_local_ifunc;  /* an STT_GNU_IFUNC symbol with local binding */
     ComdatGroup *comdat_groups;
     int ncomdat_groups;
     Elf64_Ehdr *ehdr;
