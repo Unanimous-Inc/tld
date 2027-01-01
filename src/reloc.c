@@ -1195,7 +1195,6 @@ static void apply_rela_task(RelaTask *t) {
         uint64_t info = r->r_info;
         uint32_t type = (uint32_t)info;
         uint32_t symidx = (uint32_t)(info >> 32);
-        if (type == R_X86_64_NONE) continue;
         uint32_t prev_type = last_type;
         last_type = type;
         if (__builtin_expect(type >= 256, 0)) goto slow;
