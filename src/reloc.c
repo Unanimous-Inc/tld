@@ -372,8 +372,15 @@ typedef struct {
 } RelocRec;
 
 typedef struct {
-    DynReloc d;
+    InputSection *isec;
+    InputSection *local_isec;
+    Symbol *sym;
     Symbol *ensure;
+    uint64_t off;
+    uint64_t addend;
+    uint64_t local_value;
+    uint32_t type;
+    int is_local;
 } DynRec;
 
 typedef struct {
@@ -558,13 +565,13 @@ static void prescan_task(void *arg, size_t idx) {
                     if (!sr.is_abs) {
                         DynRec dr;
                         memset(&dr, 0, sizeof(dr));
-                        dr.d.type = R_X86_64_RELATIVE;
-                        dr.d.is_local = 1;
-                        dr.d.local_isec = sr.isec;
-                        dr.d.local_value = sr.value;
-                        dr.d.isec = target;
-                        dr.d.off = r->r_offset;
-                        dr.d.addend = (uint64_t)r->r_addend;
+                        dr.type = R_X86_64_RELATIVE;
+                        dr.is_local = 1;
+                        dr.local_isec = sr.isec;
+                        dr.local_value = sr.value;
+                        dr.isec = target;
+                        dr.off = r->r_offset;
+                        dr.addend = (uint64_t)r->r_addend;
                         { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr); }
                     }
                 } else {
@@ -572,11 +579,11 @@ static void prescan_task(void *arg, size_t idx) {
                     if (gs->state == 2 || (gs->state == 1 && gs->preemptible)) {
                         DynRec dr;
                         memset(&dr, 0, sizeof(dr));
-                        dr.d.type = R_X86_64_64;
-                        dr.d.sym = gs;
-                        dr.d.isec = target;
-                        dr.d.off = r->r_offset;
-                        dr.d.addend = (uint64_t)r->r_addend;
+                        dr.type = R_X86_64_64;
+                        dr.sym = gs;
+                        dr.isec = target;
+                        dr.off = r->r_offset;
+                        dr.addend = (uint64_t)r->r_addend;
                         dr.ensure = gs;
                         { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr);
                           sym_ptr_add(&o->ensures, &o->nensures, &o->capensures, gs); }
@@ -584,13 +591,13 @@ static void prescan_task(void *arg, size_t idx) {
                                (gs->state == 5 && gs->start_stop)) {
                         DynRec dr;
                         memset(&dr, 0, sizeof(dr));
-                        dr.d.type = (gs->type == STT_GNU_IFUNC)
+                        dr.type = (gs->type == STT_GNU_IFUNC)
                             ? ((l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE)
                             : R_X86_64_RELATIVE;
-                        dr.d.sym = gs;
-                        dr.d.isec = target;
-                        dr.d.off = r->r_offset;
-                        dr.d.addend = (uint64_t)r->r_addend;
+                        dr.sym = gs;
+                        dr.isec = target;
+                        dr.off = r->r_offset;
+                        dr.addend = (uint64_t)r->r_addend;
                         { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr); }
                     }
                 }
@@ -599,11 +606,11 @@ static void prescan_task(void *arg, size_t idx) {
                 if (gs && gs->state == 1 && gs->type == STT_GNU_IFUNC) {
                     DynRec dr;
                     memset(&dr, 0, sizeof(dr));
-                    dr.d.type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
-                    dr.d.sym = gs;
-                    dr.d.isec = target;
-                    dr.d.off = r->r_offset;
-                    dr.d.addend = (uint64_t)r->r_addend;
+                    dr.type = (l->machine == EM_AARCH64) ? R_AARCH64_IRELATIVE : R_X86_64_IRELATIVE;
+                    dr.sym = gs;
+                    dr.isec = target;
+                    dr.off = r->r_offset;
+                    dr.addend = (uint64_t)r->r_addend;
                     { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr); }
                 } else if (gs->state == 2) {
                     if (gs->type == STT_FUNC || gs->type == STT_GNU_IFUNC)
@@ -717,7 +724,19 @@ static void dyn_fill_task(void *arg, size_t cidx) {
         PrescanOut *o = c->outs[ti];
         if (!o || !o->ndyn) continue;
         DynReloc *dst = c->l->dynrels + c->offs[ti];
-        for (size_t k = 0; k < o->ndyn; k++) dst[k] = o->dyn[k].d;
+        for (size_t k = 0; k < o->ndyn; k++) {
+            const DynRec *r = &o->dyn[k];
+            DynReloc *d = &dst[k];
+            memset(d, 0, sizeof(*d));
+            d->type = r->type;
+            d->is_local = r->is_local;
+            d->local_isec = r->local_isec;
+            d->local_value = r->local_value;
+            d->isec = r->isec;
+            d->off = r->off;
+            d->addend = r->addend;
+            d->sym = r->sym;
+        }
     }
 }
 
