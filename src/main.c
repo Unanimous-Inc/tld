@@ -1028,6 +1028,64 @@ static void batch_add(InputFile ***batch, size_t *n, size_t *cap, InputFile *f) 
     (*batch)[(*n)++] = f;
 }
 
+typedef struct {
+    int32_t *a;
+    size_t n, cap;
+} JHeap;
+
+static void jheap_push(JHeap *h, int32_t v) {
+    if (h->n == h->cap) {
+        h->cap = h->cap ? h->cap * 2 : 64;
+        h->a = xrealloc(h->a, h->cap * sizeof(int32_t));
+    }
+    size_t i = h->n++;
+    h->a[i] = v;
+    while (i) {
+        size_t pr = (i - 1) / 2;
+        if (h->a[pr] <= h->a[i]) break;
+        int32_t t = h->a[pr]; h->a[pr] = h->a[i]; h->a[i] = t;
+        i = pr;
+    }
+}
+
+static int32_t jheap_pop(JHeap *h) {
+    int32_t top = h->a[0];
+    h->a[0] = h->a[--h->n];
+    size_t i = 0;
+    for (;;) {
+        size_t l = 2 * i + 1, r = l + 1, m = i;
+        if (l < h->n && h->a[l] < h->a[m]) m = l;
+        if (r < h->n && h->a[r] < h->a[m]) m = r;
+        if (m == i) break;
+        int32_t t = h->a[m]; h->a[m] = h->a[i]; h->a[i] = t;
+        i = m;
+    }
+    return top;
+}
+
+/* Push every index entry that matches a demanding shadow entry (a strong
+   undefined reference or a common definition) for names in sh[e0..sh->n - 1].
+   Entries with j > last_j go to cur; ones already passed go to nxt so the
+   next pass picks them up, which keeps every pass in ascending index order. */
+static void archive_push_demands(Archive *ar, ShadowTable *sh, size_t *expanded,
+                                 int32_t *map_buckets, int32_t *map_next, size_t map_nb,
+                                 JHeap *cur, JHeap *nxt, int32_t last_j) {
+    for (; *expanded < sh->n; (*expanded)++) {
+        ShadowEnt *se = &sh->ents[*expanded];
+        if (!(se->state == 3 || (se->state == 0 && se->strong))) continue;
+        size_t b = (size_t)se->hash & (map_nb - 1);
+        for (int32_t v = map_buckets[b]; v; v = map_next[v - 1]) {
+            size_t j = (size_t)(v - 1);
+            if (ar->sym_hashes[j] != se->hash) continue;
+            if (ar->sym_lens[j] != se->len) continue;
+            const char *nm = ar->sym_names[j];
+            if (!nm || memcmp(nm, se->name, se->len) != 0) continue;
+            if ((int32_t)j <= last_j) jheap_push(nxt, (int32_t)j);
+            else jheap_push(cur, (int32_t)j);
+        }
+    }
+}
+
 static int process_archive_once(Link *l, Archive *ar) {
     if (ar->scanned && ar->last_scan_epoch == l->sym_epoch) return 0;
     ar->scanned = 1;
@@ -1142,11 +1200,76 @@ static int process_archive_once(Link *l, Archive *ar) {
             pulled = 1;
         }
         free(live);
+        int any_pulled = pulled;
         flush_registered(l, batch, nbatch);
+        nbatch = 0;
+        /* A rescan only needs index entries whose name a pulled member made
+           demanding: the shadow table already carries every symbol the flush
+           put in the global table, so every other entry's answer is unchanged.
+           Later passes walk those entries in ascending index order through a
+           min-heap, which keeps the order members become visible identical to
+           a full rescan. */
+        int32_t *map_buckets = NULL, *map_next = NULL;
+        size_t map_nb = 0;
+        JHeap cur = {0}, nxt = {0};
+        size_t expanded = 0;
+        while (pulled) {
+            if (!map_buckets) {
+                map_nb = 16;
+                while (map_nb < ar->nsyms * 2) map_nb <<= 1;
+                map_buckets = xcalloc(map_nb, sizeof(int32_t));
+                map_next = xmalloc(ar->nsyms * sizeof(int32_t));
+                for (size_t j = 0; j < ar->nsyms; j++) {
+                    size_t b = (size_t)ar->sym_hashes[j] & (map_nb - 1);
+                    map_next[j] = map_buckets[b];
+                    map_buckets[b] = (int32_t)(j + 1);
+                }
+            }
+            archive_push_demands(ar, &sh, &expanded, map_buckets, map_next, map_nb,
+                                 &cur, &nxt, -1);
+            while (nxt.n) jheap_push(&cur, jheap_pop(&nxt));
+            int pass_pulled = 0;
+            int32_t last_j = -1;
+            while (cur.n) {
+                int32_t j32 = jheap_pop(&cur);
+                if (j32 <= last_j) continue;
+                last_j = j32;
+                size_t j = (size_t)j32;
+                int mi = ar->sym_member[j];
+                if (mi < 0) continue;
+                ArchiveMember *m = &ar->members[mi];
+                if (m->pulled) continue;
+                const char *nm = ar->sym_names[j];
+                if (!nm || !*nm) continue;
+                Symbol *gs = sym_find_hashed(nm, ar->sym_lens[j], ar->sym_hashes[j]);
+                if (!archive_shadow_need(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
+                InputFile *mf = archive_member_file(ar, m);
+                if (!mf) continue;
+                if (archive_shadow_common(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j]) &&
+                    !object_needed_shadow(mf, &sh)) continue;
+                if (getenv("TLD_DEBUG")) fprintf(stderr, "pull %s from %s\n", m->name, ar->path);
+                m->pulled = 1;
+                select_registered(l, mf);
+                object_shadow_add(l, mf, &sh);
+                archive_push_demands(ar, &sh, &expanded, map_buckets, map_next, map_nb,
+                                     &cur, &nxt, last_j);
+                batch_add(&batch, &nbatch, &capbatch, mf);
+                pass_pulled = 1;
+            }
+            pulled = pass_pulled;
+            if (pass_pulled) any_pulled = 1;
+            flush_registered(l, batch, nbatch);
+            nbatch = 0;
+        }
+        ar->last_scan_epoch = l->sym_epoch;
+        free(cur.a);
+        free(nxt.a);
+        free(map_buckets);
+        free(map_next);
         free(batch);
         free(gcache);
         shadow_free(&sh);
-        return pulled;
+        return any_pulled;
     }
     for (int i = 0; i < ar->nmembers; i++) {
         ArchiveMember *m = &ar->members[i];
