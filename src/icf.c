@@ -384,7 +384,12 @@ static size_t compress_classes(const Digest *dig, size_t n, uint64_t *cls,
     for (size_t i = 0; i < n; ) {
         size_t j = i + 1;
         while (j < n && keys[j].key == keys[i].key) j++;
-        if (j - i > 1) qsort(keys + i, j - i, sizeof(SortKey), cmp_sort_digest);
+        if (j - i > 1) {
+            int mixed = 0;
+            for (size_t k = i + 1; k < j; k++)
+                if (!digest_eq(&dig[keys[k].idx], &dig[keys[i].idx])) { mixed = 1; break; }
+            if (mixed) qsort(keys + i, j - i, sizeof(SortKey), cmp_sort_digest);
+        }
         for (size_t k = i; k < j; k++) {
             if (k == i || !digest_eq(&dig[keys[k].idx], &dig[keys[k - 1].idx]))
                 nclasses++;
