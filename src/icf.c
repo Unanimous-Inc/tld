@@ -556,12 +556,6 @@ typedef struct {
     IcfScanOut *out;
 } IcfScanArg;
 
-static _Thread_local const Elf64_Rela **icf_tl_rel;
-static _Thread_local size_t *icf_tl_nrel;
-static _Thread_local size_t icf_tl_rel_cap;
-static _Thread_local IcfSec *icf_tl_secs;
-static _Thread_local size_t icf_tl_secs_cap;
-
 static void icf_scan_task(void *arg, size_t idx) {
     IcfScanArg *a = arg;
     Link *l = a->l;
@@ -569,46 +563,40 @@ static void icf_scan_task(void *arg, size_t idx) {
     InputFile *f = o->f;
     o->secs = NULL;
     o->n = 0;
-    if ((size_t)f->nisec > icf_tl_rel_cap) {
-        icf_tl_rel_cap = (size_t)f->nisec;
-        icf_tl_rel = xrealloc(icf_tl_rel, icf_tl_rel_cap * sizeof(*icf_tl_rel));
-        icf_tl_nrel = xrealloc(icf_tl_nrel, icf_tl_rel_cap * sizeof(*icf_tl_nrel));
-    }
+    const Elf64_Rela **rbyidx = NULL;
+    size_t *nrelbyidx = NULL;
     if (f->nisec > 0) {
-        memset(icf_tl_rel, 0, (size_t)f->nisec * sizeof(*icf_tl_rel));
-        memset(icf_tl_nrel, 0, (size_t)f->nisec * sizeof(*icf_tl_nrel));
+        rbyidx = xcalloc((size_t)f->nisec, sizeof(*rbyidx));
+        nrelbyidx = xcalloc((size_t)f->nisec, sizeof(*nrelbyidx));
     }
     if (f->shdrs) {
         for (int si = 0; si < f->nisec; si++) {
             Elf64_Shdr *sh = &f->shdrs[si];
             if (sh->sh_type != SHT_RELA || sh->sh_entsize != sizeof(Elf64_Rela)) continue;
             uint32_t ti = sh->sh_info;
-            if (ti >= (uint32_t)f->nisec || icf_tl_rel[ti]) continue;
-            icf_tl_rel[ti] = (const Elf64_Rela *)(f->data + sh->sh_offset);
-            icf_tl_nrel[ti] = sh->sh_size / sizeof(Elf64_Rela);
+            if (ti >= (uint32_t)f->nisec || rbyidx[ti]) continue;
+            rbyidx[ti] = (const Elf64_Rela *)(f->data + sh->sh_offset);
+            nrelbyidx[ti] = sh->sh_size / sizeof(Elf64_Rela);
         }
     }
-    size_t n = 0;
+    size_t cap = 0;
     for (int i = 0; i < f->nisec; i++) {
         InputSection *is = &f->isecs[i];
         is->folded = 0;
         is->folded_into = NULL;
         is->icf_idx = -1;
         if (!icf_eligible(l, is)) continue;
-        if (n == icf_tl_secs_cap) {
-            icf_tl_secs_cap = icf_tl_secs_cap ? icf_tl_secs_cap * 2 : 16;
-            icf_tl_secs = xrealloc(icf_tl_secs, icf_tl_secs_cap * sizeof(IcfSec));
+        if (o->n == cap) {
+            cap = cap ? cap * 2 : 16;
+            o->secs = xrealloc(o->secs, cap * sizeof(IcfSec));
         }
-        IcfSec *s = &icf_tl_secs[n++];
+        IcfSec *s = &o->secs[o->n++];
         s->is = is;
-        s->rels = icf_tl_rel[i];
-        s->nrels = icf_tl_nrel[i];
+        s->rels = rbyidx[i];
+        s->nrels = nrelbyidx[i];
     }
-    if (n) {
-        o->secs = xmalloc(n * sizeof(IcfSec));
-        memcpy(o->secs, icf_tl_secs, n * sizeof(IcfSec));
-        o->n = n;
-    }
+    free(rbyidx);
+    free(nrelbyidx);
 }
 
 typedef struct {
