@@ -102,15 +102,18 @@ static void radix_scatter_task(void *arg, size_t ci) {
 static void sort_name_hashes(NameSort *a, size_t n) {
     NameSort *b = xmalloc(n * sizeof(NameSort));
     NameSort *src = a, *dst = b;
+    /* Each chunk pays a 64K histogram and 64K serial prefix entries per
+       pass, so a chunk is only worth its own histogram once it has a
+       histogram's worth of keys. */
     size_t nch = (size_t)pool_workers() * 2;
+    if (nch > 1 && nch > n / 65536) nch = n / 65536;
     if (nch < 1) nch = 1;
-    if (nch > n) nch = n ? n : 1;
     size_t per = (n + nch - 1) / nch;
     if (!per) per = 1;
     nch = (n + per - 1) / per;
     size_t *count = nch > 1 ? xmalloc(nch * 65536 * sizeof(size_t)) : NULL;
     for (int shift = 0; shift < 32; shift += 16) {
-        if (nch > 1 && n >= 4096) {
+        if (nch > 1) {
             RadixArg ra = { .src = src, .dst = dst, .count = count,
                             .n = n, .per = per, .nch = nch, .shift = shift };
             pool_parallel(radix_count_task, &ra, nch);
