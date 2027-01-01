@@ -861,13 +861,6 @@ static void outbuf_open(Link *l) {
         else if (mode && strcmp(mode, "fallback") == 0) {
             writing = 0;
             force_mmap_fail = 1;
-        } else {
-            /* Dirtying the output through a shared mapping pays a page fault
-               per 4 KiB on btrfs; buffering it and issuing one parallel
-               write costs less system time for every output size measured. */
-            struct statfs sfs;
-            if (fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BTRFS_SUPER_MAGIC)
-                writing = 1;
         }
         if (l->file_size == 0) writing = 1;
         struct stat ost;
