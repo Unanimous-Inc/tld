@@ -959,12 +959,37 @@ static void preparse_indexless_archive(Archive *ar) {
     free(arr);
 }
 
-static void preparse_group_indexless(PendingGroup *g) {
+static void gather_indexless(PendingGroup *g, WholeMember **arr, size_t *n, size_t *cap) {
     for (size_t i = 0; i < g->n; i++) {
         Pending *p = &g->items[i];
-        if (p->grp) { preparse_group_indexless(p->grp); continue; }
-        if (p->kind == 1 && p->ar) preparse_indexless_archive(p->ar);
+        if (p->grp) { gather_indexless(p->grp, arr, n, cap); continue; }
+        if (p->kind != 1 || !p->ar) continue;
+        Archive *ar = p->ar;
+        if (ar->whole || (ar->nsyms && ar->sym_names) || !ar->nmembers) continue;
+        if (!ar->thin)
+            archive_member_aliases_output(ar, &ar->members[0]);
+        for (int j = 0; j < ar->nmembers; j++) {
+            ArchiveMember *m = &ar->members[j];
+            if (m->parsed) continue;
+            if (*n == *cap) {
+                *cap = *cap ? *cap * 2 : 64;
+                *arr = xrealloc(*arr, *cap * sizeof(WholeMember));
+            }
+            (*arr)[(*n)++] = (WholeMember){ .ar = ar, .m = m };
+        }
     }
+}
+
+static void preparse_group_indexless(PendingGroup *g) {
+    WholeMember *arr = NULL;
+    size_t n = 0, cap = 0;
+    gather_indexless(g, &arr, &n, &cap);
+    if (n <= 8) {
+        for (size_t k = 0; k < n; k++) preparse_member_task(arr, k);
+    } else if (n) {
+        pool_parallel(preparse_member_task, arr, n);
+    }
+    free(arr);
 }
 
 static void preparse_whole_archives(PendingList *pl) {
