@@ -44,9 +44,20 @@ typedef struct {
     uint32_t idx;
 } NameSort;
 
-static void name_hash_task(void *arg, size_t i) {
-    NameEnt *e = &((NameEnt *)arg)[i];
-    e->hash = e->len ? (uint32_t)hash_bytes(e->name, e->len) : 0;
+typedef struct {
+    NameEnt *ents;
+    size_t n, chunk;
+} NameHashArg;
+
+static void name_hash_task(void *arg, size_t ci) {
+    NameHashArg *a = arg;
+    size_t start = ci * a->chunk;
+    size_t end = start + a->chunk;
+    if (end > a->n) end = a->n;
+    for (size_t i = start; i < end; i++) {
+        NameEnt *e = &a->ents[i];
+        e->hash = e->len ? (uint32_t)hash_bytes(e->name, e->len) : 0;
+    }
 }
 
 static NameEnt *name_sort_cmp_base;
@@ -147,15 +158,21 @@ typedef struct {
     char *data;
     NameEnt *ents;
     uint32_t *canon;
+    size_t n, chunk;
 } NameCopyArg;
 
-static void name_copy_task(void *arg, size_t i) {
+static void name_copy_task(void *arg, size_t ci) {
     NameCopyArg *ca = arg;
-    if (ca->canon[i] != (uint32_t)i) return;
-    NameEnt *e = &ca->ents[i];
-    if (!e->len) return;
-    memcpy(ca->data + e->off, e->name, e->len);
-    ca->data[(size_t)e->off + e->len] = 0;
+    size_t start = ci * ca->chunk;
+    size_t end = start + ca->chunk;
+    if (end > ca->n) end = ca->n;
+    for (size_t i = start; i < end; i++) {
+        if (ca->canon[i] != (uint32_t)i) continue;
+        NameEnt *e = &ca->ents[i];
+        if (!e->len) continue;
+        memcpy(ca->data + e->off, e->name, e->len);
+        ca->data[(size_t)e->off + e->len] = 0;
+    }
 }
 
 static void name_push(NameEnt **ents, size_t *n, size_t *cap,
@@ -191,6 +208,16 @@ static void local_gather_task(void *arg, size_t ci) {
     size_t start = ci * la->per;
     size_t end = start + la->per;
     if (end > l->nordered) end = l->nordered;
+    size_t bound = 0;
+    for (size_t oi = start; oi < end; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->syms || !f->strtab) continue;
+        size_t nlocal = f->nsyms - f->nglobal_entries;
+        if (nlocal > 1) bound += nlocal - 1;
+    }
+    if (!bound) return;
+    c->los = xmalloc(bound * sizeof(LocalSymOut));
+    c->ents = xmalloc(bound * sizeof(NameEnt));
     for (size_t oi = start; oi < end; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->syms || !f->strtab) continue;
@@ -213,24 +240,26 @@ static void local_gather_task(void *arg, size_t ci) {
                 is = &f->isecs[shndx];
                 if (is->discarded || is->outsec < 0) continue;
             }
-            if (c->n == c->cap) {
-                c->cap = c->cap ? c->cap * 2 : 64;
-                c->los = xrealloc(c->los, c->cap * sizeof(LocalSymOut));
-            }
             LocalSymOut *lo = &c->los[c->n++];
-            memset(lo, 0, sizeof(*lo));
             lo->name = name;
             lo->name_len = (uint32_t)nlen;
+            lo->symtab_off = 0;
             lo->file = f;
             lo->isec = is;
             lo->value = es->st_value;
             lo->size = es->st_size;
             lo->type = type;
             lo->other = es->st_other;
-            lo->is_abs = input_sym_shndx(f, es) == SHN_ABS;
-            name_push(&c->ents, &c->ne, &c->cape, name, (uint32_t)nlen);
+            lo->is_abs = shndx == SHN_ABS;
+            NameEnt *e = &c->ents[c->ne++];
+            e->name = name;
+            e->len = (uint32_t)nlen;
+            e->off = 0;
+            e->hash = 0;
         }
     }
+    c->cap = c->n;
+    c->cape = c->ne;
 }
 
 void symtab_prepare(Link *l) {
@@ -275,17 +304,13 @@ void symtab_prepare(Link *l) {
         if (total_loc) {
             size_t need = l->nlocal_out_syms + total_loc;
             if (need > l->cap_local_out_syms) {
-                size_t cap = l->cap_local_out_syms ? l->cap_local_out_syms : 128;
-                while (cap < need) cap *= 2;
-                l->local_out_syms = xrealloc(l->local_out_syms, cap * sizeof(LocalSymOut));
-                l->cap_local_out_syms = cap;
+                l->local_out_syms = xrealloc(l->local_out_syms, need * sizeof(LocalSymOut));
+                l->cap_local_out_syms = need;
             }
         }
         if (nents + total_ent > capents) {
-            size_t cap = capents ? capents : 1024;
-            while (cap < nents + total_ent) cap *= 2;
-            ents = xrealloc(ents, cap * sizeof(NameEnt));
-            capents = cap;
+            capents = nents + total_ent;
+            ents = xrealloc(ents, capents * sizeof(NameEnt));
         }
         size_t loc_at = l->nlocal_out_syms;
         size_t ent_at = nents;
@@ -311,7 +336,11 @@ void symtab_prepare(Link *l) {
 
     size_t buflen = 1;
     if (nents) {
-        pool_parallel(name_hash_task, ents, nents);
+        {
+            size_t chunk = 4096;
+            NameHashArg ha = { .ents = ents, .n = nents, .chunk = chunk };
+            pool_parallel(name_hash_task, &ha, (nents + chunk - 1) / chunk);
+        }
         uint32_t *canon = xmalloc(nents * sizeof(uint32_t));
         name_assign_canon(ents, nents, canon);
         for (size_t i = 0; i < nents; i++) {
@@ -329,8 +358,12 @@ void symtab_prepare(Link *l) {
         }
         char *data = xmalloc(buflen);
         data[0] = 0;
-        NameCopyArg ca = { .data = data, .ents = ents, .canon = canon };
-        pool_parallel(name_copy_task, &ca, nents);
+        {
+            size_t chunk = 4096;
+            NameCopyArg ca = { .data = data, .ents = ents, .canon = canon,
+                               .n = nents, .chunk = chunk };
+            pool_parallel(name_copy_task, &ca, (nents + chunk - 1) / chunk);
+        }
         Buf b = { .p = (uint8_t *)data, .len = buflen, .cap = buflen };
         l->os[OS_STRTAB].gen = b;
         l->os[OS_STRTAB].size = buflen;
