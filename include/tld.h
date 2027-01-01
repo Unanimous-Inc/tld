@@ -821,6 +821,7 @@ typedef struct CopyTask {
 } CopyTask;
 
 void copy_task_exec(Link *l, const CopyTask *t);
+void layout_open_outbuf(Link *l);
 void build_outbuf(Link *l);
 void build_outbuf_and_reloc(Link *l);
 void flush_outbuf(Link *l);
