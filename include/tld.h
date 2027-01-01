@@ -514,6 +514,7 @@ typedef struct OutSection {
     InputSection **ins;
     size_t nins;
     size_t capins;
+    uint64_t copy_total;
 } OutSection;
 
 typedef struct EmitRelSec {
