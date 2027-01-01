@@ -239,13 +239,56 @@ static void order_sections(Link *l, OutSection *o, int id) {
     }
 }
 
-static void size_inputs(Link *l) {
-    OutSection *os = l->os;
-    int order_opts = l->opt.sort_section || l->opt.reverse_sections ||
-                     l->opt.shuffle_sections;
-    InputSection **folded = NULL;
-    size_t nfolded = 0, capfolded = 0;
-    for (size_t oi = 0; oi < l->nordered; oi++) {
+
+/* The per-section collection in size_inputs is independent per input file, so
+   it runs across the pool: each chunk appends into its own per-section bucket
+   and the buckets are concatenated in chunk order, which keeps the section
+   order of the serial loop. The rare unique-pattern and .text.*-prefix
+   options still take the serial loop, which can create output sections. */
+typedef struct {
+    InputSection **v;
+    size_t n, cap;
+} InsecVec;
+
+typedef struct {
+    Link *l;
+    size_t nos;
+    size_t nchunks;
+    InsecVec *buckets;
+    InputSection ***folded;
+    size_t *nfold;
+} SizeCollect;
+
+static void insec_push(InsecVec *b, InputSection *is) {
+    if (b->n == b->cap) {
+        b->cap = b->cap ? b->cap * 2 : 16;
+        b->v = xrealloc(b->v, b->cap * sizeof(*b->v));
+    }
+    b->v[b->n++] = is;
+}
+
+static size_t size_lo(size_t n, size_t nchunks, size_t ci) {
+    return n * ci / nchunks;
+}
+
+static int size_collect_eligible(InputSection *is) {
+    if (is->outsec < 0) return 0;
+    if (is->folded) return 0;
+    if (is->discarded) return 0;
+    if (is->outsec == OS_COMMENT || is->outsec == OS_SYMTAB) return 0;
+    if (is->merge && is->merge->carrier != is) return 0;
+    return 1;
+}
+
+static void size_collect_task(void *arg, size_t ci) {
+    SizeCollect *c = arg;
+    Link *l = c->l;
+    size_t lo = size_lo(l->nordered, c->nchunks, ci);
+    size_t hi = size_lo(l->nordered, c->nchunks, ci + 1);
+    InsecVec *b = c->buckets + ci * c->nos;
+    InputSection **fold = NULL;
+    size_t nfold = 0, capfold = 0;
+    for (size_t oi = lo; oi < hi; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
         for (int i = 0; i < f->nisec; i++) {
@@ -253,24 +296,114 @@ static void size_inputs(Link *l) {
             if (is->outsec < 0) continue;
             if (is->folded) {
                 if (!is->folded_into) continue;
-                if (nfolded == capfolded) {
-                    capfolded = capfolded ? capfolded * 2 : 64;
-                    folded = xrealloc(folded, capfolded * sizeof(*folded));
+                if (nfold == capfold) {
+                    capfold = capfold ? capfold * 2 : 64;
+                    fold = xrealloc(fold, capfold * sizeof(*fold));
                 }
-                folded[nfolded++] = is;
+                fold[nfold++] = is;
                 continue;
             }
-            if (is->discarded) continue;
-            if (is->outsec == OS_COMMENT || is->outsec == OS_SYMTAB) continue;
-            if (is->merge && is->merge->carrier != is) continue;
-            if (l->nunique_patterns && unique_matches(l, is->name))
-                is->outsec = add_unique_outsec(l, is);
-            if (l->opt.keep_text_section_prefix && is->outsec == OS_TEXT &&
-                strncmp(is->name, ".text.", 6) == 0) {
-                is->outsec = text_prefix_section(l, is->name);
+            if (!size_collect_eligible(is)) continue;
+            insec_push(&b[is->outsec], is);
+        }
+    }
+    c->folded[ci] = fold;
+    c->nfold[ci] = nfold;
+}
+
+static void collect_sections_parallel(Link *l, OutSection *os, size_t nos,
+                                      InputSection ***folded_out,
+                                      size_t *nfolded_out) {
+    size_t nchunks = (size_t)pool_workers() * 4;
+    if (nchunks < 1) nchunks = 1;
+    if (nchunks > l->nordered) nchunks = l->nordered;
+    if (!nchunks) { *folded_out = NULL; *nfolded_out = 0; return; }
+    SizeCollect c = {0};
+    c.l = l;
+    c.nos = nos;
+    c.nchunks = nchunks;
+    c.buckets = xcalloc(nchunks * nos, sizeof(InsecVec));
+    c.folded = xcalloc(nchunks, sizeof(*c.folded));
+    c.nfold = xcalloc(nchunks, sizeof(size_t));
+    pool_parallel(size_collect_task, &c, nchunks);
+
+    for (size_t id = 0; id < nos; id++) {
+        size_t add = 0;
+        for (size_t ci = 0; ci < nchunks; ci++)
+            add += c.buckets[ci * nos + id].n;
+        if (!add) continue;
+        OutSection *o = &os[id];
+        size_t need = o->nins + add;
+        if (need > o->capins) {
+            o->ins = xrealloc(o->ins, need * sizeof(InputSection *));
+            o->capins = need;
+        }
+        for (size_t ci = 0; ci < nchunks; ci++) {
+            InsecVec *b = &c.buckets[ci * nos + id];
+            if (!b->n) continue;
+            memcpy(o->ins + o->nins, b->v, b->n * sizeof(*b->v));
+            o->nins += b->n;
+        }
+    }
+    for (size_t i = 0; i < nchunks * nos; i++) free(c.buckets[i].v);
+    free(c.buckets);
+
+    size_t nfolded = 0;
+    for (size_t ci = 0; ci < nchunks; ci++) nfolded += c.nfold[ci];
+    InputSection **folded = NULL;
+    if (nfolded) {
+        folded = xmalloc(nfolded * sizeof(*folded));
+        size_t at = 0;
+        for (size_t ci = 0; ci < nchunks; ci++) {
+            if (c.nfold[ci]) {
+                memcpy(folded + at, c.folded[ci], c.nfold[ci] * sizeof(*folded));
+                at += c.nfold[ci];
             }
-            os = l->os;
-            add_insec(&os[is->outsec], is);
+        }
+    }
+    for (size_t ci = 0; ci < nchunks; ci++) free(c.folded[ci]);
+    free(c.folded);
+    free(c.nfold);
+    *folded_out = folded;
+    *nfolded_out = nfolded;
+}
+
+static void size_inputs(Link *l) {
+    OutSection *os = l->os;
+    int order_opts = l->opt.sort_section || l->opt.reverse_sections ||
+                     l->opt.shuffle_sections;
+    InputSection **folded = NULL;
+    size_t nfolded = 0, capfolded = 0;
+    if (!l->nunique_patterns && !l->opt.keep_text_section_prefix) {
+        collect_sections_parallel(l, os, (size_t)l->nos, &folded, &nfolded);
+    } else {
+        for (size_t oi = 0; oi < l->nordered; oi++) {
+            InputFile *f = l->ordered[oi];
+            if (!f->is_obj || !f->isecs) continue;
+            for (int i = 0; i < f->nisec; i++) {
+                InputSection *is = &f->isecs[i];
+                if (is->outsec < 0) continue;
+                if (is->folded) {
+                    if (!is->folded_into) continue;
+                    if (nfolded == capfolded) {
+                        capfolded = capfolded ? capfolded * 2 : 64;
+                        folded = xrealloc(folded, capfolded * sizeof(*folded));
+                    }
+                    folded[nfolded++] = is;
+                    continue;
+                }
+                if (is->discarded) continue;
+                if (is->outsec == OS_COMMENT || is->outsec == OS_SYMTAB) continue;
+                if (is->merge && is->merge->carrier != is) continue;
+                if (l->nunique_patterns && unique_matches(l, is->name))
+                    is->outsec = add_unique_outsec(l, is);
+                if (l->opt.keep_text_section_prefix && is->outsec == OS_TEXT &&
+                    strncmp(is->name, ".text.", 6) == 0) {
+                    is->outsec = text_prefix_section(l, is->name);
+                }
+                os = l->os;
+                add_insec(&os[is->outsec], is);
+            }
         }
     }
     for (int id = 0; id < l->nos; id++) {
