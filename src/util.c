@@ -355,7 +355,7 @@ void *huge_alloc(size_t n) {
     madvise((void *)aligned, len, MADV_HUGEPAGE);
 #ifdef MADV_POPULATE_READ
     if (huge_pages_enabled())
-        madvise((void *)aligned, len, MADV_POPULATE_READ);
+        madvise((void *)aligned, n ? n : 1, MADV_POPULATE_READ);
 #endif
     return (void *)aligned;
 }
