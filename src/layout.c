@@ -1055,7 +1055,7 @@ static size_t build_outbuf_tasks(Link *l, CopyTask **out_tasks) {
         if (o->nins > 0) {
             size_t total = (size_t)o->copy_total;
             if (total > 0) {
-                size_t target = total / (workers * 2);
+                size_t target = total / (workers * 4);
                 if (target < 32768) target = 32768;
                 size_t start = 0, acc = 0;
                 for (size_t i = 0; i < o->nins; i++) {
