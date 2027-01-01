@@ -708,11 +708,10 @@ static void shadow_grow(ShadowTable *t) {
     t->nslots = ns;
 }
 
-static ShadowEnt *shadow_put(ShadowTable *t, const char *name, uint32_t len, uint64_t h) {
+/* Record a name the caller already found absent from the table. */
+static ShadowEnt *shadow_put_new(ShadowTable *t, const char *name, uint32_t len, uint64_t h) {
     if (!t->nslots) shadow_init(t);
     if ((t->n + 1) * 4 >= t->nslots * 3) shadow_grow(t);
-    ShadowEnt *e = shadow_lookup(t, name, len, h);
-    if (e) return e;
     if (t->n == t->cap) {
         t->cap = t->cap ? t->cap * 2 : 256;
         t->ents = xrealloc(t->ents, t->cap * sizeof(ShadowEnt));
@@ -725,6 +724,39 @@ static ShadowEnt *shadow_put(ShadowTable *t, const char *name, uint32_t len, uin
     t->slots[j] = (uint32_t)(t->n + 1);
     t->n++;
     return ne;
+}
+
+/* Find a name's entry, probing once and inserting a blank one when it is not
+   there.  *added says which happened. */
+static ShadowEnt *shadow_find_or_add(ShadowTable *t, const char *name, uint32_t len,
+                                     uint64_t h, int *added) {
+    if (!t->nslots) shadow_init(t);
+    for (;;) {
+        size_t j = h & (t->nslots - 1);
+        while (t->slots[j]) {
+            ShadowEnt *e = &t->ents[t->slots[j] - 1];
+            if (e->hash == h && e->len == len && memcmp(e->name, name, len) == 0) {
+                *added = 0;
+                return e;
+            }
+            j = (j + 1) & (t->nslots - 1);
+        }
+        if ((t->n + 1) * 4 >= t->nslots * 3) {
+            shadow_grow(t);
+            continue;
+        }
+        if (t->n == t->cap) {
+            t->cap = t->cap ? t->cap * 2 : 256;
+            t->ents = xrealloc(t->ents, t->cap * sizeof(ShadowEnt));
+        }
+        ShadowEnt *ne = &t->ents[t->n];
+        ne->name = name; ne->len = len; ne->hash = h;
+        ne->state = 0; ne->strong = 0;
+        t->slots[j] = (uint32_t)(t->n + 1);
+        t->n++;
+        *added = 1;
+        return ne;
+    }
 }
 
 static int object_needed_shadow(InputFile *mf, ShadowTable *sh) {
@@ -817,7 +849,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
             }
             Symbol *s = sym_find_hashed(name, len, h);
             if (s && s->state != 0) continue;
-            e = shadow_put(sh, name, (uint32_t)len, h);
+            e = shadow_put_new(sh, name, (uint32_t)len, h);
             e->state = 0;
             e->strong = (bind == STB_GLOBAL) ||
                         (s && s->binding != STB_WEAK);
@@ -838,27 +870,25 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
             h = hash_bytes(name, len);
         }
         int common = (shndx == SHN_COMMON);
-        ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
-        if (e) {
-            if (e->state == 1) continue;
-            if (common) {
-                if (e->state != 3) {
-                    e->state = 3;
-                    shadow_demand_add(sh, e);
-                }
-                continue;
-            }
-            e->state = 1;
+        int added;
+        /* The global table's view decides nothing here: a definition is
+           recorded as defined whether or not the table already carries it, so
+           the lookup it used to take is skipped. */
+        ShadowEnt *e = shadow_find_or_add(sh, name, (uint32_t)len, h, &added);
+        if (added) {
+            e->state = common ? 3 : 1;
+            if (e->state == 3) shadow_demand_add(sh, e);
             continue;
         }
-        Symbol *s = sym_find_hashed(name, len, h);
-        int gstate = s ? s->state : 0;
-        if (gstate == 1) continue;
-        e = shadow_put(sh, name, (uint32_t)len, h);
-        e->state = (common || gstate == 3) ? 3 : 1;
-        if (common) e->state = 3;
-        if (gstate == 3 && !common) e->state = 1;
-        if (e->state == 3) shadow_demand_add(sh, e);
+        if (e->state == 1) continue;
+        if (common) {
+            if (e->state != 3) {
+                e->state = 3;
+                shadow_demand_add(sh, e);
+            }
+            continue;
+        }
+        e->state = 1;
     }
 }
 
