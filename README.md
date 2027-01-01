@@ -18,13 +18,17 @@ static `libz.a` and `libzstd.a` archives installed, because `-static` restricts
 the `-lz`/`-lzstd` search to those archives.
 
 The default release build uses `-O3` and profile-guided optimization: it
-builds an instrumented linker, runs `tests/run.sh` with it to collect the
-profile, then rebuilds with `-fprofile-use`. With GCC the profile is native
-`.gcda` data; with Clang (`CC=clang`) the raw profiles are merged by
-`llvm-profdata`. Because training runs `tests/run.sh`, the default build also
-needs everything the test suite uses: GCC, Clang with the cross-target
-backends, binutils, and Python 3. Pass `PGO=0` to skip training and those
-dependencies (for example `make PGO=0`).
+builds an instrumented linker into a freshly cleaned `build/pgo`, runs
+`tests/run.sh` single-threaded (`TLD_WORKERS=1`) with it to collect the
+profile, then rebuilds with `-fprofile-use`. Single-threaded training avoids
+GCC's non-thread-safe value-profile counters; if the profile is still rejected
+or missing the build logs a warning and rebuilds without PGO. With GCC the
+profile is native `.gcda` data; with Clang (`CC=clang`) the raw profiles are
+merged by `llvm-profdata`. Because training runs `tests/run.sh`, the default
+build also needs everything the test suite uses: GCC, Clang with the
+cross-target backends, binutils, and Python 3. Pass `PGO=0` to skip training
+and those dependencies (for example `make PGO=0`). The pipeline is described in
+`docs/pgo.md`.
 
 The training step is `PGO_TRAIN`, which defaults to `bash tests/run.sh`. A
 release build can train the profile on real link workloads instead, through

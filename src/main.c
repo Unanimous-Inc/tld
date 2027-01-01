@@ -1615,11 +1615,6 @@ int main(int argc, char **argv) {
     if (arm32_target_requested(argc, argv)) return arm32_main(argc, argv);
     Link *l = xcalloc(1, sizeof(Link));
     int req_threads = 0;
-    const char *tw = getenv("TLD_WORKERS");
-    if (tw && *tw) {
-        req_threads = atoi(tw);
-        if (req_threads < 1) req_threads = 1;
-    }
     sym_init(l);
     outsec_init(l);
     l->opt.output = "a.out";
@@ -2431,6 +2426,12 @@ int main(int argc, char **argv) {
     tld_fatal_warnings = l->opt.fatal_warnings;
     tld_no_warnings = l->opt.no_warnings;
     if (l->opt.thread_count > 0) req_threads = l->opt.thread_count;
+    const char *tw = getenv("TLD_WORKERS");
+    if (tw && *tw) {
+        int cap = atoi(tw);
+        if (cap < 1) cap = 1;
+        if (req_threads == 0 || req_threads > cap) req_threads = cap;
+    }
     if (l->opt.fork) {
         fflush(NULL);
         pid_t pid = fork();
