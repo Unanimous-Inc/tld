@@ -373,13 +373,28 @@ static void pending_add_any(PendingList *pl, PendingGroup *grp, Pending p) {
     else pl_add(pl, p);
 }
 
-static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, const char *path,
-                               uint8_t *data, size_t size, int whole, int as_needed,
-                               MapItem *ident) {
+/* An archive's symbol index or an object's InputFile, built off the pending
+   list so the per-file work can run across the pool; the list itself is
+   filled in input order afterwards. */
+typedef struct {
+    int kind;                 /* 1 = archive, 2 = object, 0 = serial path */
+    Archive *ar;
+    InputFile *f;
+    char *path;
+} PendingPrep;
+
+typedef struct {
+    MapItem *mi;
+    LtoItem *litems;
+    PendingPrep *res;
+} PendingPrepCtx;
+
+static void pending_prep_item(PendingPrep *r, const char *path, uint8_t *data,
+                              size_t size, int whole, MapItem *ident) {
+    r->path = arena_strdup(path);
     if (archive_magic(data, size)) {
-        Archive *ar = archive_load_data(path, data, size, whole);
-        Pending p = { .kind = 1, .ar = ar, .path = arena_strdup(path), .as_needed = as_needed };
-        pending_add_any(pl, grp, p);
+        r->kind = 1;
+        r->ar = archive_load_data(path, data, size, whole);
     } else if (size >= 4 && memcmp(data, ELFMAG, 4) == 0) {
         InputFile *f = arena_calloc(1, sizeof(InputFile));
         f->path = arena_strdup(path);
@@ -392,7 +407,27 @@ static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, cons
             f->map_mtime_ns = ident->map_mtime_ns;
             f->map_shared = ident->map_shared;
         }
-        Pending p = { .kind = 0, .f = f, .path = arena_strdup(path), .as_needed = as_needed };
+        r->kind = 2;
+        r->f = f;
+    }
+}
+
+static void pending_prep_task(void *arg, size_t idx) {
+    PendingPrepCtx *c = arg;
+    if (c->litems[idx].drop || c->litems[idx].replacement) return;
+    MapItem *mi = &c->mi[idx];
+    if (!mi->path) return;
+    pending_prep_item(&c->res[idx], mi->path, mi->data, mi->size, mi->whole, mi);
+}
+
+static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, const char *path,
+                               uint8_t *data, size_t size, int whole, int as_needed,
+                               MapItem *ident) {
+    PendingPrep r = {0};
+    pending_prep_item(&r, path, data, size, whole, ident);
+    if (r.kind) {
+        Pending p = { .kind = r.kind == 1 ? 1 : 0, .ar = r.ar, .f = r.f,
+                      .path = r.path, .as_needed = as_needed };
         pending_add_any(pl, grp, p);
     } else {
         PendingList sub = {0};
@@ -3004,6 +3039,11 @@ int main(int argc, char **argv) {
     size_t nlto_extra = 0;
     lto_process(l, litems, nspecs, &lto_extra, &nlto_extra);
     int lto_extra_done = 0;
+    PendingPrep *prep = xcalloc(nspecs ? nspecs : 1, sizeof(PendingPrep));
+    {
+        PendingPrepCtx pc = { .mi = mapitems, .litems = litems, .res = prep };
+        pool_parallel(pending_prep_task, &pc, nspecs);
+    }
     PendingGroup *gstack[64];
     int gkind[64];
     int gsp = 0;
@@ -3037,10 +3077,17 @@ int main(int argc, char **argv) {
             mapitems[i].data = nd;
             mapitems[i].size = nsz;
         }
-        add_mapped_pending(l, &pl, gsp > 0 ? gstack[gsp - 1] : NULL,
-                           mapitems[i].path, mapitems[i].data,
-                           mapitems[i].size, mapitems[i].whole, specs[i].as_needed,
-                           litems[i].replacement ? NULL : &mapitems[i]);
+        if (prep[i].kind) {
+            Pending p = { .kind = prep[i].kind == 1 ? 1 : 0, .ar = prep[i].ar,
+                          .f = prep[i].f, .path = prep[i].path,
+                          .as_needed = specs[i].as_needed };
+            pending_add_any(&pl, gsp > 0 ? gstack[gsp - 1] : NULL, p);
+        } else {
+            add_mapped_pending(l, &pl, gsp > 0 ? gstack[gsp - 1] : NULL,
+                               mapitems[i].path, mapitems[i].data,
+                               mapitems[i].size, mapitems[i].whole, specs[i].as_needed,
+                               litems[i].replacement ? NULL : &mapitems[i]);
+        }
         if (litems[i].replacement && !lto_extra_done) {
             lto_extra_done = 1;
             for (size_t k = 0; k < nlto_extra; k++) {
@@ -3055,6 +3102,7 @@ int main(int argc, char **argv) {
         }
     }
     free(litems);
+    free(prep);
     if (l->opt.dependency_file) {
         for (size_t i = 0; i < pl.n; i++) dep_add_file(l, pl.items[i].path);
     }
