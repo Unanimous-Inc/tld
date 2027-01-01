@@ -5,9 +5,16 @@
 #define SYM_CHUNK 4096
 
 typedef struct {
-    _Atomic uint64_t meta;
-    _Atomic(Symbol *) ptr;
+    _Atomic uint64_t v;
 } SymSlot;
+
+#define SYM_PTR_MASK 0x0000ffffffffffffULL
+static inline uint64_t sym_pack(Symbol *s, uint32_t h) {
+    return ((uintptr_t)s & SYM_PTR_MASK) | ((uint64_t)(h >> 16) << 48);
+}
+static inline Symbol *sym_unpack(uint64_t v) {
+    return (Symbol *)(uintptr_t)(v & SYM_PTR_MASK);
+}
 
 static SymSlot *sym_slots;
 static size_t sym_cap;
@@ -102,11 +109,17 @@ static void tls_flush_new_syms(void) {
     tls_new_syms = 0;
 }
 
+static void sym_check_ptr(void *p) {
+    if ((uintptr_t)p > SYM_PTR_MASK)
+        die("symbol address %p does not fit in the 48-bit slot encoding", p);
+}
+
 static Symbol *sym_alloc(void) {
     if (!tls_sym_left) {
         size_t start = __atomic_fetch_add(&sym_arena_used, sym_block, __ATOMIC_RELAXED);
         if (start + sym_block <= sym_arena_cap) {
             tls_sym_ptr = &sym_arena[start];
+            sym_check_ptr(tls_sym_ptr);
             tls_sym_left = sym_block;
         } else {
             pthread_mutex_lock(&sym_overflow_mu);
@@ -119,6 +132,7 @@ static Symbol *sym_alloc(void) {
             sym_overflow_used += sym_block;
             tls_sym_left = sym_block;
             pthread_mutex_unlock(&sym_overflow_mu);
+            sym_check_ptr(tls_sym_ptr);
         }
     }
     Symbol *s = tls_sym_ptr++;
@@ -211,14 +225,13 @@ static void sym_rehash_to(size_t cap) {
     sym_slots = fresh;
     sym_cap = cap;
     for (size_t j = 0; j < oldcap; j++) {
-        uint64_t h = old[j].meta;
-        if (!h) continue;
-        Symbol *s = old[j].ptr;
-        if (!s) continue;
+        uint64_t v = old[j].v;
+        if (!v) continue;
+        Symbol *s = sym_unpack(v);
+        uint32_t h = s->hash ? s->hash : 1;
         size_t i = h & (cap - 1);
-        while (sym_slots[i].meta) i = (i + 1) & (cap - 1);
-        sym_slots[i].meta = h;
-        sym_slots[i].ptr = s;
+        while (sym_slots[i].v) i = (i + 1) & (cap - 1);
+        sym_slots[i].v = sym_pack(s, h);
     }
     (void)old;
     table_ready = 1;
@@ -276,8 +289,9 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint64_t h, int create
     }
     if (create && sym_serial_mode && (nsyms_total + tls_new_syms + 1) * 10 >= sym_cap * 7)
         sym_rehash_to(sym_cap * 2);
-    if (h == 0) h = 1;
-    size_t i = h & (sym_cap - 1);
+    uint32_t h32 = (uint32_t)h;
+    if (h32 == 0) h32 = 1;
+    size_t i = h32 & (sym_cap - 1);
     size_t probes = 0;
     if (sym_stats_on) __atomic_fetch_add(&st_lookups, 1, __ATOMIC_RELAXED);
     for (;;) {
@@ -285,35 +299,30 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint64_t h, int create
             die("symbol table full (cap=%zu); too many symbols in one object", sym_cap);
         if (sym_stats_on) __atomic_fetch_add(&st_probes, 1, __ATOMIC_RELAXED);
         SymSlot *sl = &sym_slots[i];
-        uint64_t m = __atomic_load_n(&sl->meta, __ATOMIC_ACQUIRE);
-        if (m == 0) {
+        uint64_t v = __atomic_load_n(&sl->v, __ATOMIC_ACQUIRE);
+        if (v == 0) {
             if (!create) return NULL;
             Symbol *s = sym_alloc();
-            s->name = NULL;
+            s->name = name;
             s->name_len = (uint32_t)len;
-            s->hash = h;
+            s->hash = h32;
             s->state = 0;
             s->sym_lock = 0;
             uint64_t zero = 0;
-            if (__atomic_compare_exchange_n(&sl->meta, &zero, h, 0,
+            if (__atomic_compare_exchange_n(&sl->v, &zero, sym_pack(s, h32), 0,
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                s->name = name;
-                __atomic_store_n(&sl->ptr, s, __ATOMIC_RELEASE);
                 tls_new_syms++;
                 if (sym_stats_on) __atomic_fetch_add(&st_creates, 1, __ATOMIC_RELAXED);
                 return s;
             }
             continue;
         }
-        if (m == h) {
-            Symbol *s = __atomic_load_n(&sl->ptr, __ATOMIC_ACQUIRE);
-            while (!s) {
-                __builtin_ia32_pause();
-                s = __atomic_load_n(&sl->ptr, __ATOMIC_ACQUIRE);
-            }
+        if ((uint16_t)(v >> 48) == (uint16_t)(h32 >> 16)) {
+            Symbol *s = sym_unpack(v);
             if (s->name_len == len && memcmp(s->name, name, len) == 0)
                 return s;
-            if (sym_stats_on) __atomic_fetch_add(&st_hash_collisions, 1, __ATOMIC_RELAXED);
+            if (sym_stats_on && s->hash == h32)
+                __atomic_fetch_add(&st_hash_collisions, 1, __ATOMIC_RELAXED);
         }
         i = (i + 1) & (sym_cap - 1);
     }
@@ -1341,8 +1350,9 @@ void sym_finalize(Link *l) {
         }
         size_t nmarked = n;
         for (size_t i = 0; i < sym_cap; i++) {
-            if (!sym_slots[i].meta) continue;
-            Symbol *s = sym_slots[i].ptr;
+            uint64_t v = sym_slots[i].v;
+            if (!v) continue;
+            Symbol *s = sym_unpack(v);
             if (!s || s->list_mark) continue;
             all[n++] = s;
         }
