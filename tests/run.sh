@@ -315,6 +315,27 @@ readelf --dyn-syms -W "$OUT/gc_ver" > "$OUT/check.out"
 grep -q gc_ver_exported "$OUT/check.out"
 check gc_version_script_export_dynsym 0 $?
 
+# 18c. -export-dynamic must not root a symbol the version script makes local
+cat > "$OUT/gc_ver_exp.c" <<'CEOF'
+__attribute__((noinline)) int gc_ver_kept(void) { return 9; }
+__attribute__((noinline)) int gc_ver_other(void) { return 11; }
+int main(void) { return gc_ver_kept() == 9 ? 0 : 1; }
+CEOF
+cat > "$OUT/gc_ver_exp.map" <<'CEOF'
+{
+  global:
+    gc_ver_kept;
+  local:
+    *;
+};
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/gc_ver_exp.c" -o "$OUT/gc_ver_exp.o"
+"$TLD" -pie -export-dynamic --dynamic-linker "$DL" --version-script="$OUT/gc_ver_exp.map" --gc-sections \
+    -o "$OUT/gc_ver_exp" "${CRT_PIE[@]}" "$OUT/gc_ver_exp.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/gc_ver_exp"; check gc_ver_local_not_rooted_run 0 $?
+readelf -sW "$OUT/gc_ver_exp" > "$OUT/check.out"
+if grep -q 'gc_ver_other' "$OUT/check.out"; then check gc_ver_local_dropped 0 1; else check gc_ver_local_dropped 0 0; fi
+
 # 19. --entry-symbol is a GC root
 "$TLD" -pie --gc-sections --entry-symbol gc_unused_func --dynamic-linker "$DL" -o "$OUT/gc_entry" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
 readelf -sW "$OUT/gc_entry" > "$OUT/check.out"

@@ -507,7 +507,10 @@ static void crel_expand(InputFile *f) {
         int ffd = open(f->path, O_RDONLY | O_CLOEXEC);
         if (ffd >= 0) {
             struct stat st;
-            if (fstat(ffd, &st) == 0 && (size_t)st.st_size == f->size) {
+            if (fstat(ffd, &st) == 0 && (size_t)st.st_size == f->size &&
+                (uint64_t)st.st_dev == f->map_dev && (uint64_t)st.st_ino == f->map_ino &&
+                (int64_t)st.st_mtim.tv_sec * 1000000000 + (int64_t)st.st_mtim.tv_nsec ==
+                    f->map_mtime_ns) {
                 void *m = mmap(buf, f->size, PROT_READ | PROT_WRITE,
                                MAP_PRIVATE | MAP_FIXED, ffd, 0);
                 if (m != MAP_FAILED) file_backed = 1;
