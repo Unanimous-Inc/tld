@@ -392,12 +392,19 @@ typedef struct {
 typedef struct {
     Link *l;
     RelaWork *tasks;
-    PrescanOut *outs;
+    PrescanOut **outs;
 } PrescanCtx;
+
+/* Most relocation sections produce no prescan records, so their row is
+   allocated only when the first record lands in it. */
+static PrescanOut *prescan_row(PrescanOut **slot) {
+    if (!*slot) *slot = xcalloc(1, sizeof(PrescanOut));
+    return *slot;
+}
 
 static void reloc_rec_add(RelocRec **arr, size_t *n, size_t *cap, RelocRec v) {
     if (*n == *cap) {
-        *cap = *cap ? *cap * 2 : 8;
+        *cap = *cap ? *cap * 2 : 2;
         *arr = xrealloc(*arr, *cap * sizeof(RelocRec));
     }
     (*arr)[(*n)++] = v;
@@ -405,14 +412,15 @@ static void reloc_rec_add(RelocRec **arr, size_t *n, size_t *cap, RelocRec v) {
 
 static void sym_ptr_add(Symbol ***arr, size_t *n, size_t *cap, Symbol *s) {
     if (*n == *cap) {
-        *cap = *cap ? *cap * 2 : 8;
+        *cap = *cap ? *cap * 2 : 2;
         *arr = xrealloc(*arr, *cap * sizeof(Symbol *));
     }
     (*arr)[(*n)++] = s;
 }
 
-static void mark_plt(PrescanOut *out, Symbol *gs) {
+static void mark_plt(PrescanOut **slot, Symbol *gs) {
     if (gs->binding == STB_LOCAL) {
+        PrescanOut *out = prescan_row(slot);
         sym_ptr_add(&out->local_plts, &out->nlocal_plts, &out->caplocal_plts, gs);
         return;
     }
@@ -421,7 +429,7 @@ static void mark_plt(PrescanOut *out, Symbol *gs) {
 
 static void dyn_rec_add(DynRec **arr, size_t *n, size_t *cap, const DynRec *v) {
     if (*n == *cap) {
-        *cap = *cap ? *cap * 2 : 8;
+        *cap = *cap ? *cap * 2 : 2;
         *arr = xrealloc(*arr, *cap * sizeof(DynRec));
     }
     (*arr)[(*n)++] = *v;
@@ -463,7 +471,7 @@ static void prescan_task(void *arg, size_t idx) {
     RelaWork *t = &cx->tasks[idx];
     Link *l = cx->l;
     InputFile *f = t->f;
-    PrescanOut *out = &cx->outs[idx];
+    PrescanOut **oslot = &cx->outs[idx];
     const InputRela *ir = t->rel;
     InputSection *target = ir->target;
     if (target->discarded || target->outsec < 0) return;
@@ -482,8 +490,11 @@ static void prescan_task(void *arg, size_t idx) {
                 (type == R_X86_64_TLSGD || type == R_X86_64_TLSLD) &&
                 (r->r_offset < 4 || r->r_offset + 12 > target->size))
                 __atomic_store_n(&l->tls_window_cross, 1, __ATOMIC_RELAXED);
-            reloc_rec_add(&out->tls, &out->ntls, &out->captls,
-                          (RelocRec){ .f = f, .target = target, .r = r });
+            {
+                PrescanOut *o = prescan_row(oslot);
+                reloc_rec_add(&o->tls, &o->ntls, &o->captls,
+                              (RelocRec){ .f = f, .target = target, .r = r });
+            }
             continue;
         }
         SymRef sr;
@@ -491,15 +502,21 @@ static void prescan_task(void *arg, size_t idx) {
 
         if (is_got_reloc(type)) {
             if (relax_candidate(l, target, r, &sr)) {
-                reloc_rec_add(&out->relaxes, &out->nrelaxes, &out->caprelaxes,
-                              (RelocRec){ .f = f, .target = target, .r = r });
+                {
+                    PrescanOut *o = prescan_row(oslot);
+                    reloc_rec_add(&o->relaxes, &o->nrelaxes, &o->caprelaxes,
+                                  (RelocRec){ .f = f, .target = target, .r = r });
+                }
                 continue;
             }
             if (sr.is_local) {
                 if (f->local_got[symidx] < 0) f->local_got[symidx] = -2;
             } else if (sr.gs && sr.gs->binding == STB_LOCAL) {
-                sym_ptr_add(&out->local_gs_got, &out->nlocal_gs_got,
-                            &out->caplocal_gs_got, sr.gs);
+                {
+                    PrescanOut *o = prescan_row(oslot);
+                    sym_ptr_add(&o->local_gs_got, &o->nlocal_gs_got,
+                                &o->caplocal_gs_got, sr.gs);
+                }
             } else if (sr.gs && sr.gs->got_idx < 0) {
                 __atomic_store_n(&sr.gs->got_idx, -2, __ATOMIC_RELAXED);
             }
@@ -509,22 +526,22 @@ static void prescan_task(void *arg, size_t idx) {
         case R_X86_64_PLT32:
             if (!sr.is_local && (sr.gs->state == 2 ||
                                  (sr.gs->state == 1 && sr.gs->preemptible)))
-                mark_plt(out, sr.gs);
+                mark_plt(oslot, sr.gs);
             else if (!sr.is_local && sr.gs && sr.gs->state == 1 &&
                      sr.gs->type == STT_GNU_IFUNC)
-                mark_plt(out, sr.gs);
+                mark_plt(oslot, sr.gs);
             break;
         case R_X86_64_PC32:
             if (!sr.is_local && (sr.gs->state == 2 ||
                                  (sr.gs->state == 1 && sr.gs->preemptible))) {
                 if (sr.gs->type == STT_FUNC || sr.gs->type == STT_NOTYPE ||
                     sr.gs->type == STT_GNU_IFUNC)
-                    mark_plt(out, sr.gs);
+                    mark_plt(oslot, sr.gs);
                 else
                     __atomic_store_n(&sr.gs->needs_copy, 1, __ATOMIC_RELAXED);
             } else if (!sr.is_local && sr.gs && sr.gs->state == 1 &&
                        sr.gs->type == STT_GNU_IFUNC) {
-                mark_plt(out, sr.gs);
+                mark_plt(oslot, sr.gs);
             }
             break;
         case R_X86_64_64:
@@ -540,7 +557,7 @@ static void prescan_task(void *arg, size_t idx) {
                         dr.d.isec = target;
                         dr.d.off = r->r_offset;
                         dr.d.addend = (uint64_t)r->r_addend;
-                        dyn_rec_add(&out->dyn, &out->ndyn, &out->capdyn, &dr);
+                        { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr); }
                     }
                 } else {
                     Symbol *gs = sr.gs;
@@ -553,7 +570,7 @@ static void prescan_task(void *arg, size_t idx) {
                         dr.d.off = r->r_offset;
                         dr.d.addend = (uint64_t)r->r_addend;
                         dr.ensure = gs;
-                        dyn_rec_add(&out->dyn, &out->ndyn, &out->capdyn, &dr);
+                        { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr); }
                     } else if (gs->state == 1 || gs->state == 3 ||
                                (gs->state == 5 && gs->start_stop)) {
                         DynRec dr;
@@ -565,7 +582,7 @@ static void prescan_task(void *arg, size_t idx) {
                         dr.d.isec = target;
                         dr.d.off = r->r_offset;
                         dr.d.addend = (uint64_t)r->r_addend;
-                        dyn_rec_add(&out->dyn, &out->ndyn, &out->capdyn, &dr);
+                        { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr); }
                     }
                 }
             } else if (!sr.is_local && !sr.is_zero && !sr.weak_undef) {
@@ -578,10 +595,10 @@ static void prescan_task(void *arg, size_t idx) {
                     dr.d.isec = target;
                     dr.d.off = r->r_offset;
                     dr.d.addend = (uint64_t)r->r_addend;
-                    dyn_rec_add(&out->dyn, &out->ndyn, &out->capdyn, &dr);
+                    { PrescanOut *o = prescan_row(oslot); dyn_rec_add(&o->dyn, &o->ndyn, &o->capdyn, &dr); }
                 } else if (gs->state == 2) {
                     if (gs->type == STT_FUNC || gs->type == STT_GNU_IFUNC)
-                        mark_plt(out, gs);
+                        mark_plt(oslot, gs);
                     else
                         __atomic_store_n(&gs->needs_copy, 1, __ATOMIC_RELAXED);
                 }
@@ -701,7 +718,8 @@ static void prescan_serial(Link *l, PrescanCtx *cx, size_t ntasks) {
         if (gs->got_idx == -2) alloc_global_got_slot(l, gs);
     }
     for (size_t ti = 0; ti < ntasks; ti++) {
-        PrescanOut *o = &cx->outs[ti];
+        PrescanOut *o = cx->outs[ti];
+        if (!o) continue;
         for (size_t k = 0; k < o->nlocal_gs_got; k++)
             alloc_global_got_slot(l, o->local_gs_got[k]);
     }
@@ -711,7 +729,8 @@ static void prescan_serial(Link *l, PrescanCtx *cx, size_t ntasks) {
         alloc_plt_entry(l, gs);
     }
     for (size_t ti = 0; ti < ntasks; ti++) {
-        PrescanOut *o = &cx->outs[ti];
+        PrescanOut *o = cx->outs[ti];
+        if (!o) continue;
         for (size_t k = 0; k < o->nlocal_plts; k++) {
             Symbol *gs = o->local_plts[k];
             if (gs->is_copy || gs->plt_idx >= 0) continue;
@@ -719,7 +738,8 @@ static void prescan_serial(Link *l, PrescanCtx *cx, size_t ntasks) {
         }
     }
     for (size_t ti = 0; ti < ntasks; ti++) {
-        PrescanOut *o = &cx->outs[ti];
+        PrescanOut *o = cx->outs[ti];
+        if (!o) continue;
         for (size_t k = 0; k < o->nrelaxes; k++) {
             RelocRec *rc = &o->relaxes[k];
             uint32_t symidx = ELF64_R_SYM(rc->r->r_info);
@@ -731,7 +751,8 @@ static void prescan_serial(Link *l, PrescanCtx *cx, size_t ntasks) {
         }
     }
     for (size_t ti = 0; ti < ntasks; ti++) {
-        PrescanOut *o = &cx->outs[ti];
+        PrescanOut *o = cx->outs[ti];
+        if (!o) continue;
         for (size_t k = 0; k < o->ntls; k++) {
             RelocRec *rc = &o->tls[k];
             uint32_t symidx = ELF64_R_SYM(rc->r->r_info);
@@ -742,7 +763,8 @@ static void prescan_serial(Link *l, PrescanCtx *cx, size_t ntasks) {
         }
     }
     for (size_t ti = 0; ti < ntasks; ti++) {
-        PrescanOut *o = &cx->outs[ti];
+        PrescanOut *o = cx->outs[ti];
+        if (!o) continue;
         for (size_t k = 0; k < o->ndyn; k++) {
             DynRec *dr = &o->dyn[k];
             if (dr->ensure) sym_ensure_dynsym(l, dr->ensure);
@@ -803,16 +825,19 @@ void reloc_prescan(Link *l) {
     l->rela_work = tasks;
     l->nrela_work = ntasks;
     if (ntasks) {
-        PrescanOut *outs = xcalloc(ntasks, sizeof(PrescanOut));
+        PrescanOut **outs = xcalloc(ntasks, sizeof(PrescanOut *));
         PrescanCtx cx = { .l = l, .tasks = tasks, .outs = outs };
         pool_parallel(prescan_task, &cx, ntasks);
         prescan_serial(l, &cx, ntasks);
         for (size_t i = 0; i < ntasks; i++) {
-            free(outs[i].relaxes);
-            free(outs[i].tls);
-            free(outs[i].dyn);
-            free(outs[i].local_plts);
-            free(outs[i].local_gs_got);
+            PrescanOut *o = outs[i];
+            if (!o) continue;
+            free(o->relaxes);
+            free(o->tls);
+            free(o->dyn);
+            free(o->local_plts);
+            free(o->local_gs_got);
+            free(o);
         }
         free(outs);
     }
