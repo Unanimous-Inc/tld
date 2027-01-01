@@ -928,15 +928,24 @@ static RelaWork *sort_rela_work(Link *l, size_t *n_out) {
 
 static Symbol *apply_tls_call_sym;
 
+/* Per-symbol apply table: three words per symtab index.
+   [0] S for PC32/PLT32 (PLT entry for a preemptible definition)
+   [1] S for absolute and relaxed relocations
+   [2] GOT slot address, bit 0 set when the symbol can be relaxed, or
+       UINT64_MAX when the symbol has to take the slow path. */
+#define APPLY_UNRESOLVED UINT64_MAX
+
 static void apply_prep_task(void *arg, size_t idx) {
     InputFile *f = ((InputFile **)arg)[idx];
     if (!f->is_obj || !f->syms || !f->nsyms) return;
     size_t n = f->nsyms;
-    uint64_t *tab = xmalloc(n * 2 * sizeof(uint64_t));
+    uint64_t *tab = xmalloc(n * 3 * sizeof(uint64_t));
     f->apply_syms = tab;
     tab[0] = 0;
     tab[1] = 0;
+    tab[2] = APPLY_UNRESOLVED;
     uint64_t plt_base = L->os[OS_PLT].vaddr;
+    uint64_t got_base = L->os[OS_GOT].vaddr;
     for (size_t i = 1; i < n; i++) {
         if (i + 24 < n) {
             size_t j = i + 24;
@@ -955,7 +964,8 @@ static void apply_prep_task(void *arg, size_t idx) {
                 }
             }
         }
-        uint64_t s32 = UINT64_MAX, s64 = UINT64_MAX;
+        uint64_t s32 = APPLY_UNRESOLVED, s64 = APPLY_UNRESOLVED;
+        uint64_t gval = APPLY_UNRESOLVED;
         Symbol *gs = f->symmap ? f->symmap[i] : NULL;
         if (gs) {
             if (gs != apply_tls_call_sym) {
@@ -966,6 +976,14 @@ static void apply_prep_task(void *arg, size_t idx) {
                     s64 = gs->final_addr;
                     s32 = (gs->state == 1 && gs->plt_idx >= 0)
                         ? plt_base + 16 * (uint64_t)(gs->plt_idx + 1) : s64;
+                }
+                if (gs->got_idx >= 0) {
+                    int relaxable = (gs->state == 1 || gs->state == 3) &&
+                        !gs->is_copy &&
+                        (!L->opt.shared || gs->binding == STB_LOCAL ||
+                         gs->visibility == STV_HIDDEN ||
+                         gs->visibility == STV_PROTECTED);
+                    gval = (got_base + 8 * (uint64_t)gs->got_idx) | (uint64_t)relaxable;
                 }
             }
         } else {
@@ -982,17 +1000,20 @@ static void apply_prep_task(void *arg, size_t idx) {
                         (isec->discarded || isec->outsec >= 0)) {
                         s32 = s64 = isec->discarded ? 0
                             : L->os[isec->outsec].vaddr + isec->out_off + es->st_value;
+                        if (f->local_got && f->local_got[i] >= 0)
+                            gval = (got_base + 8 * (uint64_t)f->local_got[i]) | 1;
                     }
                 }
             }
         }
-        tab[i * 2] = s32;
-        tab[i * 2 + 1] = s64;
+        tab[i * 3] = s32;
+        tab[i * 3 + 1] = s64;
+        tab[i * 3 + 2] = gval;
     }
 }
 
 static inline void prefetch_rela_sym(uint64_t *tab, size_t nsyms, uint32_t sn) {
-    if (sn < nsyms) __builtin_prefetch(tab + (size_t)sn * 2, 0, 3);
+    if (sn < nsyms) __builtin_prefetch(tab + (size_t)sn * 3, 0, 3);
 }
 
 typedef struct {
@@ -1033,6 +1054,28 @@ static void __attribute__((noinline)) apply_rela_slow(Link *l, InputFile *f, Inp
     const Elf64_Rela *r, uint64_t out_vaddr, uint8_t *out_base, uint64_t target_size,
     uint64_t got_base);
 
+enum {
+    APPLY_SLOW = 0,
+    APPLY_ABS64,
+    APPLY_PCREL32,
+    APPLY_GOTPCREL,
+    APPLY_ABS32,
+    APPLY_ABS32S,
+    APPLY_PCREL64,
+};
+
+static const uint8_t apply_kind[256] = {
+    [R_X86_64_64] = APPLY_ABS64,
+    [R_X86_64_PC32] = APPLY_PCREL32,
+    [R_X86_64_PLT32] = APPLY_PCREL32,
+    [R_X86_64_GOTPCREL] = APPLY_GOTPCREL,
+    [R_X86_64_GOTPCRELX] = APPLY_GOTPCREL,
+    [R_X86_64_REX_GOTPCRELX] = APPLY_GOTPCREL,
+    [R_X86_64_32] = APPLY_ABS32,
+    [R_X86_64_32S] = APPLY_ABS32S,
+    [R_X86_64_PC64] = APPLY_PCREL64,
+};
+
 static void apply_rela_task(RelaTask *t) {
     Link *l = t->l;
     InputFile *f = t->f;
@@ -1050,6 +1093,8 @@ static void apply_rela_task(RelaTask *t) {
     uint8_t *out_base = l->outbuf + sec_off;
     size_t nsyms = f->nsyms;
     uint64_t *tab = f->apply_syms;
+    int relax_on = l->opt.relax;
+    const uint8_t *in_data = target->data;
     for (size_t k = 0, warm = n < 32 ? n : 32; k < warm; k++) {
         const Elf64_Rela *rk = &rels[k];
         prefetch_rela_sym(tab, nsyms, ELF64_R_SYM(rk->r_info));
@@ -1069,33 +1114,109 @@ static void apply_rela_task(RelaTask *t) {
         if (type == R_X86_64_NONE) continue;
         uint32_t prev_type = last_type;
         last_type = type;
-        if ((type == R_X86_64_PC32 || type == R_X86_64_PLT32 || type == R_X86_64_64) &&
-            symidx < nsyms && prev_type != R_X86_64_TLSGD && prev_type != R_X86_64_TLSLD) {
-            uint64_t S = tab[(size_t)symidx * 2 + (type == R_X86_64_64)];
-            if (__builtin_expect(S != UINT64_MAX, 1)) {
-                int64_t A = r->r_addend;
-                if (type == R_X86_64_64) {
-                    if (__builtin_expect(target_size < 8 || r->r_offset > target_size - 8, 0))
-                        die("%s: relocation offset %llu outside section %s (size %llu)",
-                            f->path, (unsigned long long)r->r_offset, target->name,
-                            (unsigned long long)target_size);
-                    write_u64(out_base + r->r_offset, S + (uint64_t)A);
-                } else {
-                    if (__builtin_expect(target_size < 4 || r->r_offset > target_size - 4, 0))
-                        die("%s: relocation offset %llu outside section %s (size %llu)",
-                            f->path, (unsigned long long)r->r_offset, target->name,
-                            (unsigned long long)target_size);
-                    uint64_t P0 = out_vaddr + r->r_offset;
-                    int64_t sval = (int64_t)(S + (uint64_t)A - P0);
-                    if (__builtin_expect(sval < INT32_MIN || sval > INT32_MAX, 0))
-                        die("%s: relocation %s out of range at %s (value %lld)",
-                            f->path, type == R_X86_64_PLT32 ? "PLT32" : "PC32",
-                            target->name, (long long)sval);
-                    write_u32(out_base + r->r_offset, (uint32_t)(int32_t)sval);
+        if (__builtin_expect(type >= 256, 0)) goto slow;
+        uint8_t kind = apply_kind[type];
+        if (kind == APPLY_SLOW || symidx >= nsyms ||
+            prev_type == R_X86_64_TLSGD || prev_type == R_X86_64_TLSLD)
+            goto slow;
+        const uint64_t *e = tab + (size_t)symidx * 3;
+        int64_t A = r->r_addend;
+        uint64_t off = r->r_offset;
+        uint64_t P = out_vaddr + off;
+        int64_t sval;
+        switch (kind) {
+        case APPLY_ABS64:
+            if (__builtin_expect(e[1] == APPLY_UNRESOLVED, 0)) goto slow;
+            if (__builtin_expect(target_size < 8 || off > target_size - 8, 0))
+                goto out_of_range;
+            write_u64(out_base + off, e[1] + (uint64_t)A);
+            continue;
+        case APPLY_PCREL32:
+            if (__builtin_expect(e[0] == APPLY_UNRESOLVED, 0)) goto slow;
+            if (__builtin_expect(target_size < 4 || off > target_size - 4, 0))
+                goto out_of_range;
+            sval = (int64_t)(e[0] + (uint64_t)A - P);
+            if (__builtin_expect(sval < INT32_MIN || sval > INT32_MAX, 0))
+                die("%s: relocation %s out of range at %s (value %lld)",
+                    f->path, type == R_X86_64_PLT32 ? "PLT32" : "PC32",
+                    target->name, (long long)sval);
+            write_u32(out_base + off, (uint32_t)(int32_t)sval);
+            continue;
+        case APPLY_GOTPCREL: {
+            uint64_t gv = e[2];
+            if (__builtin_expect(gv == APPLY_UNRESOLVED, 0)) goto slow;
+            if (type != R_X86_64_GOTPCREL && relax_on && (gv & 1)) {
+                const uint8_t *p = in_data ? in_data + off : NULL;
+                int rk = 0;
+                if (p && off >= 3 && off + 4 <= target_size) {
+                    if (type == R_X86_64_REX_GOTPCRELX) {
+                        if ((p[-3] & 0xf8) == 0x48 && p[-2] == 0x8b &&
+                            (p[-1] & 0xc7) == 0x05)
+                            rk = 1;
+                    } else if (p[-2] == 0xff && p[-1] == 0x15) {
+                        rk = 2;
+                    }
                 }
-                continue;
+                if (rk == 1) {
+                    sval = (int64_t)(e[1] + (uint64_t)A - P);
+                    if (__builtin_expect(sval < INT32_MIN || sval > INT32_MAX, 0))
+                        die("%s: relaxed LEA out of range", f->path);
+                    write_u8(out_base + off - 2, 0x8d);
+                    write_u32(out_base + off, (uint32_t)(int32_t)sval);
+                    continue;
+                }
+                if (rk == 2) {
+                    sval = (int64_t)(e[1] + (uint64_t)A - P) + 1;
+                    if (__builtin_expect(sval < INT32_MIN || sval > INT32_MAX, 0))
+                        die("%s: relaxed CALL out of range", f->path);
+                    write_u8(out_base + off - 2, 0xe8);
+                    write_u32(out_base + off - 1, (uint32_t)(int32_t)sval);
+                    write_u8(out_base + off + 3, 0x90);
+                    continue;
+                }
             }
+            if (__builtin_expect(target_size < 4 || off > target_size - 4, 0))
+                goto out_of_range;
+            sval = (int64_t)((gv & ~(uint64_t)1) + (uint64_t)A - P);
+            if (__builtin_expect(sval < INT32_MIN || sval > INT32_MAX, 0))
+                die("%s: GOTPCREL out of range", f->path);
+            write_u32(out_base + off, (uint32_t)(int32_t)sval);
+            continue;
         }
+        case APPLY_ABS32:
+            if (__builtin_expect(e[1] == APPLY_UNRESOLVED, 0)) goto slow;
+            if (__builtin_expect(target_size < 4 || off > target_size - 4, 0))
+                goto out_of_range;
+            {
+                uint64_t val = e[1] + (uint64_t)A;
+                if (__builtin_expect(val > UINT32_MAX, 0))
+                    die("%s: R_X86_64_32 overflow", f->path);
+                write_u32(out_base + off, (uint32_t)val);
+            }
+            continue;
+        case APPLY_ABS32S:
+            if (__builtin_expect(e[1] == APPLY_UNRESOLVED, 0)) goto slow;
+            if (__builtin_expect(target_size < 4 || off > target_size - 4, 0))
+                goto out_of_range;
+            sval = (int64_t)(e[1] + (uint64_t)A);
+            if (__builtin_expect(sval < INT32_MIN || sval > INT32_MAX, 0))
+                die("%s: R_X86_64_32S overflow", f->path);
+            write_u32(out_base + off, (uint32_t)(int32_t)sval);
+            continue;
+        case APPLY_PCREL64:
+            if (__builtin_expect(e[1] == APPLY_UNRESOLVED, 0)) goto slow;
+            if (__builtin_expect(target_size < 8 || off > target_size - 8, 0))
+                goto out_of_range;
+            write_u64(out_base + off, e[1] + (uint64_t)A - P);
+            continue;
+        default:
+            goto slow;
+        }
+    out_of_range:
+        die("%s: relocation offset %llu outside section %s (size %llu)",
+            f->path, (unsigned long long)off, target->name,
+            (unsigned long long)target_size);
+    slow:
         apply_rela_slow(l, f, target, r, out_vaddr, out_base, target_size, got_base);
     }
 }
