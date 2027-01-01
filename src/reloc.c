@@ -1084,6 +1084,57 @@ static const uint8_t apply_kind[256] = {
     [R_X86_64_PC64] = APPLY_PCREL64,
 };
 
+/* Local symbols in a SHF_MERGE section have no fixed target address, so the
+   prep table leaves them unresolved and the generic slow path resolves the
+   symbol again for every relocation.  The references that dominate release
+   links are section symbols into a merged string section: resolve them here
+   straight from the symtab entry and the merge map. */
+static int __attribute__((noinline)) apply_rela_merge_local(Link *l, InputFile *f,
+    InputSection *target, const Elf64_Rela *r, uint64_t out_vaddr, uint8_t *out_base,
+    uint64_t target_size, uint32_t type, uint32_t symidx) {
+    if (symidx >= f->nsyms) return 0;
+    const Elf64_Sym *es = &f->syms[symidx];
+    uint8_t info = es->st_info;
+    if (ELF64_ST_BIND(info) != STB_LOCAL ||
+        ELF64_ST_TYPE(info) == STT_GNU_IFUNC)
+        return 0;
+    uint32_t shndx = es->st_shndx == SHN_XINDEX
+        ? input_sym_shndx(f, es) : es->st_shndx;
+    if (shndx == SHN_ABS || shndx == SHN_UNDEF || shndx >= (uint32_t)f->nisec)
+        return 0;
+    InputSection *isec = &f->isecs[shndx];
+    if (!isec->merge_map) return 0;
+    int64_t A = r->r_addend;
+    uint64_t S;
+    if (A >= 0) {
+        S = merged_addr_cached(l, isec, es->st_value + (uint64_t)A);
+        A = 0;
+    } else {
+        S = local_addr(isec, es->st_value);
+    }
+    uint64_t P = out_vaddr + r->r_offset;
+    uint8_t *wp = out_base + r->r_offset;
+    if (type == R_X86_64_64) {
+        if (target_size < 8 || r->r_offset > target_size - 8)
+            die("%s: relocation offset %llu outside section %s (size %llu)",
+                f->path, (unsigned long long)r->r_offset, target->name,
+                (unsigned long long)target_size);
+        write_u64(wp, S + (uint64_t)A);
+        return 1;
+    }
+    if (target_size < 4 || r->r_offset > target_size - 4)
+        die("%s: relocation offset %llu outside section %s (size %llu)",
+            f->path, (unsigned long long)r->r_offset, target->name,
+            (unsigned long long)target_size);
+    int64_t sval = (int64_t)(S + (uint64_t)A - P);
+    if (sval < INT32_MIN || sval > INT32_MAX)
+        die("%s: relocation %s out of range at %s (value %lld)",
+            f->path, type == R_X86_64_PLT32 ? "PLT32" : "PC32",
+            target->name, (long long)sval);
+    write_u32(wp, (uint32_t)(int32_t)sval);
+    return 1;
+}
+
 static void apply_rela_task(RelaTask *t) {
     Link *l = t->l;
     InputFile *f = t->f;
@@ -1134,13 +1185,23 @@ static void apply_rela_task(RelaTask *t) {
         int64_t sval;
         switch (kind) {
         case APPLY_ABS64:
-            if (__builtin_expect(e[1] == APPLY_UNRESOLVED, 0)) goto slow;
+            if (__builtin_expect(e[1] == APPLY_UNRESOLVED, 0)) {
+                if (apply_rela_merge_local(l, f, target, r, out_vaddr, out_base,
+                                           target_size, type, symidx))
+                    continue;
+                goto slow;
+            }
             if (__builtin_expect(target_size < 8 || off > target_size - 8, 0))
                 goto out_of_range;
             write_u64(out_base + off, e[1] + (uint64_t)A);
             continue;
         case APPLY_PCREL32:
-            if (__builtin_expect(e[0] == APPLY_UNRESOLVED, 0)) goto slow;
+            if (__builtin_expect(e[0] == APPLY_UNRESOLVED, 0)) {
+                if (apply_rela_merge_local(l, f, target, r, out_vaddr, out_base,
+                                           target_size, type, symidx))
+                    continue;
+                goto slow;
+            }
             if (__builtin_expect(target_size < 4 || off > target_size - 4, 0))
                 goto out_of_range;
             sval = (int64_t)(e[0] + (uint64_t)A - P);
