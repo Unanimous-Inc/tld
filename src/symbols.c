@@ -1594,136 +1594,163 @@ void sym_finalize(Link *l) {
     free(cand);
 }
 
-void sym_finalize_addrs(Link *l) {
-    if (!ss_ready) start_stop_collect(l);
-    start_stop_ranges(l);
-    for (size_t ai = 0; ai < l->nsym_all; ai++) {
-        Symbol *s = l->sym_all[ai];
-        {
-            switch (s->state) {
-            case 1:
-                if (s->is_abs) {
-                    s->final_addr = s->value;
-                    s->resolver_addr = s->value;
-                    s->final_sec = -1;
-                } else if (s->isec) {
-                    uint64_t addr = isec_addr(l, s->isec, s->value);
-                    int fsec = s->isec->merge && s->isec->merge->carrier
-                                   ? s->isec->merge->carrier->outsec
-                                   : s->isec->outsec;
-                    if (s->type == STT_GNU_IFUNC) {
-                        s->resolver_addr = addr;
-                        if (s->plt_idx >= 0) {
-                            if (l->machine == EM_AARCH64)
-                                s->final_addr = aarch64_plt_entry_addr(l, s->plt_idx);
-                            else if (l->machine == EM_SPARCV9)
-                                s->final_addr = sparc64_plt_entry_addr(l, s->plt_idx);
-                            else
-                                s->final_addr = l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
-                            s->final_sec = OS_PLT;
-                        } else {
-                            s->final_addr = addr;
-                            s->final_sec = fsec;
-                        }
-                    } else {
-                        s->final_addr = addr;
-                        s->final_sec = fsec;
-                    }
-                }
-                break;
-            case 3:
-                s->final_addr = l->os[OS_BSS].vaddr + s->common_off;
-                s->final_sec = OS_BSS;
-                break;
-            case 4:
-                s->final_addr = l->os[OS_BSS].vaddr + s->common_off;
-                s->final_sec = OS_BSS;
-                break;
-            case 2:
-                if (s->is_copy) {
-                    s->final_addr = l->os[OS_BSS].vaddr + s->common_off;
-                    s->final_sec = OS_BSS;
-                } else if (s->plt_idx >= 0) {
+static void sym_finalize_one_addr(Link *l, Symbol *s) {
+    switch (s->state) {
+    case 1:
+        if (s->is_abs) {
+            s->final_addr = s->value;
+            s->resolver_addr = s->value;
+            s->final_sec = -1;
+        } else if (s->isec) {
+            uint64_t addr = isec_addr(l, s->isec, s->value);
+            int fsec = s->isec->merge && s->isec->merge->carrier
+                           ? s->isec->merge->carrier->outsec
+                           : s->isec->outsec;
+            if (s->type == STT_GNU_IFUNC) {
+                s->resolver_addr = addr;
+                if (s->plt_idx >= 0) {
                     if (l->machine == EM_AARCH64)
                         s->final_addr = aarch64_plt_entry_addr(l, s->plt_idx);
-                    else if (l->machine == EM_S390)
-                        s->final_addr = s390x_plt_entry_addr(l, s->plt_idx);
-                    else if (l->machine == EM_RISCV)
-                        s->final_addr = riscv_plt_entry_addr(l, s->plt_idx);
-                    else if (l->machine == EM_PPC64)
-                        s->final_addr = ppc64_plt_entry_addr(l, s->plt_idx);
-                    else if (l->machine == EM_LOONGARCH)
-                        s->final_addr = loongarch_plt_entry_addr(l, s->plt_idx);
                     else if (l->machine == EM_SPARCV9)
                         s->final_addr = sparc64_plt_entry_addr(l, s->plt_idx);
                     else
                         s->final_addr = l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
                     s->final_sec = OS_PLT;
                 } else {
-                    s->final_addr = 0;
-                    s->final_sec = -1;
+                    s->final_addr = addr;
+                    s->final_sec = fsec;
                 }
-                break;
-            case 6:
-                s->final_addr = 0;
-                s->final_sec = -1;
-                break;
-            case 5: {
-                if (s->start_stop) {
-                    const char *ss_name = s->name + (s->start_stop == 1 ? 8 : 7);
-                    StartStopRange *r = start_stop_find(ss_name);
-                    if (r && r->found) {
-                        s->final_addr = s->start_stop == 1 ? r->lo : r->hi;
-                        s->final_sec = r->outsec;
-                    } else {
-                        s->final_addr = 0;
-                        s->final_sec = -1;
-                    }
-                    break;
-                }
-                uint64_t gotbase = l->os[OS_GOT_PLT].present ? l->os[OS_GOT_PLT].vaddr
-                                                               : l->os[OS_GOT].vaddr;
-                if ((l->machine == EM_AARCH64 || l->machine == EM_LOONGARCH ||
-                     l->machine == EM_S390 || l->machine == EM_RISCV ||
-                     l->machine == EM_PPC64 || l->machine == EM_SPARCV9) &&
-                    l->os[OS_GOT].present)
-                    gotbase = l->os[OS_GOT].vaddr;
-                if (strcmp(s->name, "_GLOBAL_OFFSET_TABLE_") == 0) s->final_addr = gotbase;
-                else if (strcmp(s->name, ".TOC.") == 0) s->final_addr = l->os[OS_GOT].vaddr;
-                else if (strcmp(s->name, "_DYNAMIC") == 0) s->final_addr = l->os[OS_DYNAMIC].vaddr;
-                else if (strcmp(s->name, "__bss_start") == 0 || strcmp(s->name, "_edata") == 0 ||
-                         strcmp(s->name, "edata") == 0 || strcmp(s->name, "data_start") == 0 ||
-                         strcmp(s->name, "__data_start") == 0)
-                    s->final_addr = l->os[OS_BSS].vaddr;
-                else if (strcmp(s->name, "_end") == 0 || strcmp(s->name, "end") == 0)
-                    s->final_addr = l->os[OS_BSS].vaddr + l->os[OS_BSS].size;
-                else if (strcmp(s->name, "__executable_start") == 0)
-                    s->final_addr = l->base_addr;
-                else if (strcmp(s->name, "_etext") == 0 || strcmp(s->name, "etext") == 0)
-                    s->final_addr = l->os[OS_TEXT].vaddr + l->os[OS_TEXT].size;
-                else if (strcmp(s->name, "__init_array_start") == 0)
-                    s->final_addr = l->os[OS_INIT_ARRAY].vaddr;
-                else if (strcmp(s->name, "__init_array_end") == 0)
-                    s->final_addr = l->os[OS_INIT_ARRAY].vaddr + l->os[OS_INIT_ARRAY].size;
-                else if (strcmp(s->name, "__fini_array_start") == 0)
-                    s->final_addr = l->os[OS_FINI_ARRAY].vaddr;
-                else if (strcmp(s->name, "__fini_array_end") == 0)
-                    s->final_addr = l->os[OS_FINI_ARRAY].vaddr + l->os[OS_FINI_ARRAY].size;
-                else if (strcmp(s->name, "__preinit_array_start") == 0)
-                    s->final_addr = l->os[OS_PREINIT_ARRAY].vaddr;
-                else if (strcmp(s->name, "__preinit_array_end") == 0)
-                    s->final_addr = l->os[OS_PREINIT_ARRAY].vaddr + l->os[OS_PREINIT_ARRAY].size;
-                else if (strcmp(s->name, "__ehdr_start") == 0)
-                    s->final_addr = l->base_addr;
-                else
-                    s->final_addr = 0;
-                break;
-            }
-            default:
-                s->final_addr = 0;
-                break;
+            } else {
+                s->final_addr = addr;
+                s->final_sec = fsec;
             }
         }
+        break;
+    case 3:
+        s->final_addr = l->os[OS_BSS].vaddr + s->common_off;
+        s->final_sec = OS_BSS;
+        break;
+    case 4:
+        s->final_addr = l->os[OS_BSS].vaddr + s->common_off;
+        s->final_sec = OS_BSS;
+        break;
+    case 2:
+        if (s->is_copy) {
+            s->final_addr = l->os[OS_BSS].vaddr + s->common_off;
+            s->final_sec = OS_BSS;
+        } else if (s->plt_idx >= 0) {
+            if (l->machine == EM_AARCH64)
+                s->final_addr = aarch64_plt_entry_addr(l, s->plt_idx);
+            else if (l->machine == EM_S390)
+                s->final_addr = s390x_plt_entry_addr(l, s->plt_idx);
+            else if (l->machine == EM_RISCV)
+                s->final_addr = riscv_plt_entry_addr(l, s->plt_idx);
+            else if (l->machine == EM_PPC64)
+                s->final_addr = ppc64_plt_entry_addr(l, s->plt_idx);
+            else if (l->machine == EM_LOONGARCH)
+                s->final_addr = loongarch_plt_entry_addr(l, s->plt_idx);
+            else if (l->machine == EM_SPARCV9)
+                s->final_addr = sparc64_plt_entry_addr(l, s->plt_idx);
+            else
+                s->final_addr = l->os[OS_PLT].vaddr + 16 * (uint64_t)(s->plt_idx + 1);
+            s->final_sec = OS_PLT;
+        } else {
+            s->final_addr = 0;
+            s->final_sec = -1;
+        }
+        break;
+    case 6:
+        s->final_addr = 0;
+        s->final_sec = -1;
+        break;
+    case 5: {
+        if (s->start_stop) {
+            const char *ss_name = s->name + (s->start_stop == 1 ? 8 : 7);
+            StartStopRange *r = start_stop_find(ss_name);
+            if (r && r->found) {
+                s->final_addr = s->start_stop == 1 ? r->lo : r->hi;
+                s->final_sec = r->outsec;
+            } else {
+                s->final_addr = 0;
+                s->final_sec = -1;
+            }
+            break;
+        }
+        uint64_t gotbase = l->os[OS_GOT_PLT].present ? l->os[OS_GOT_PLT].vaddr
+                                                       : l->os[OS_GOT].vaddr;
+        if ((l->machine == EM_AARCH64 || l->machine == EM_LOONGARCH ||
+             l->machine == EM_S390 || l->machine == EM_RISCV ||
+             l->machine == EM_PPC64 || l->machine == EM_SPARCV9) &&
+            l->os[OS_GOT].present)
+            gotbase = l->os[OS_GOT].vaddr;
+        if (strcmp(s->name, "_GLOBAL_OFFSET_TABLE_") == 0) s->final_addr = gotbase;
+        else if (strcmp(s->name, ".TOC.") == 0) s->final_addr = l->os[OS_GOT].vaddr;
+        else if (strcmp(s->name, "_DYNAMIC") == 0) s->final_addr = l->os[OS_DYNAMIC].vaddr;
+        else if (strcmp(s->name, "__bss_start") == 0 || strcmp(s->name, "_edata") == 0 ||
+                 strcmp(s->name, "edata") == 0 || strcmp(s->name, "data_start") == 0 ||
+                 strcmp(s->name, "__data_start") == 0)
+            s->final_addr = l->os[OS_BSS].vaddr;
+        else if (strcmp(s->name, "_end") == 0 || strcmp(s->name, "end") == 0)
+            s->final_addr = l->os[OS_BSS].vaddr + l->os[OS_BSS].size;
+        else if (strcmp(s->name, "__executable_start") == 0)
+            s->final_addr = l->base_addr;
+        else if (strcmp(s->name, "_etext") == 0 || strcmp(s->name, "etext") == 0)
+            s->final_addr = l->os[OS_TEXT].vaddr + l->os[OS_TEXT].size;
+        else if (strcmp(s->name, "__init_array_start") == 0)
+            s->final_addr = l->os[OS_INIT_ARRAY].vaddr;
+        else if (strcmp(s->name, "__init_array_end") == 0)
+            s->final_addr = l->os[OS_INIT_ARRAY].vaddr + l->os[OS_INIT_ARRAY].size;
+        else if (strcmp(s->name, "__fini_array_start") == 0)
+            s->final_addr = l->os[OS_FINI_ARRAY].vaddr;
+        else if (strcmp(s->name, "__fini_array_end") == 0)
+            s->final_addr = l->os[OS_FINI_ARRAY].vaddr + l->os[OS_FINI_ARRAY].size;
+        else if (strcmp(s->name, "__preinit_array_start") == 0)
+            s->final_addr = l->os[OS_PREINIT_ARRAY].vaddr;
+        else if (strcmp(s->name, "__preinit_array_end") == 0)
+            s->final_addr = l->os[OS_PREINIT_ARRAY].vaddr + l->os[OS_PREINIT_ARRAY].size;
+        else if (strcmp(s->name, "__ehdr_start") == 0)
+            s->final_addr = l->base_addr;
+        else
+            s->final_addr = 0;
+        break;
+    }
+    default:
+        s->final_addr = 0;
+        break;
+    }
+}
+
+typedef struct {
+    Link *l;
+    size_t per;
+} SymAddrArg;
+
+static void symaddr_task(void *arg, size_t ci) {
+    SymAddrArg *a = arg;
+    Link *l = a->l;
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > l->nsym_all) end = l->nsym_all;
+    for (size_t ai = start; ai < end; ai++)
+        sym_finalize_one_addr(l, l->sym_all[ai]);
+}
+
+void sym_finalize_addrs(Link *l) {
+    if (!ss_ready) start_stop_collect(l);
+    start_stop_ranges(l);
+    size_t n = l->nsym_all;
+    size_t nchunks = (size_t)pool_workers() * 4;
+    if (nchunks < 1) nchunks = 1;
+    if (nchunks > n) nchunks = n ? n : 1;
+    size_t per = (n + nchunks - 1) / nchunks;
+    if (!per) per = 1;
+    nchunks = (n + per - 1) / per;
+    if (nchunks > 1 && n >= 2048) {
+        SymAddrArg a = { .l = l, .per = per };
+        pool_parallel(symaddr_task, &a, nchunks);
+    } else {
+        for (size_t ai = 0; ai < n; ai++)
+            sym_finalize_one_addr(l, l->sym_all[ai]);
     }
     for (size_t i = 0; i < l->nxifuncs; i++) {
         Symbol *s = l->xifuncs[i];
