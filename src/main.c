@@ -602,11 +602,27 @@ typedef struct {
     ShadowEnt *ents;
     uint32_t *slots;
     size_t n, nslots, cap;
+    /* Indexes of entries that are or became demanding (a strong undefined
+       reference or a common definition). An entry can become demanding
+       without being appended: a later object may strengthen a weak
+       reference already recorded, so demands are tracked here rather than
+       inferred from the append cursor. */
+    uint32_t *dem;
+    size_t ndem, capdem;
 } ShadowTable;
+
+static void shadow_demand_add(ShadowTable *t, ShadowEnt *e) {
+    if (t->ndem == t->capdem) {
+        t->capdem = t->capdem ? t->capdem * 2 : 256;
+        t->dem = xrealloc(t->dem, t->capdem * sizeof(uint32_t));
+    }
+    t->dem[t->ndem++] = (uint32_t)(e - t->ents);
+}
 
 static void shadow_reset(ShadowTable *t) {
     if (t->slots) memset(t->slots, 0, t->nslots * sizeof(uint32_t));
     t->n = 0;
+    t->ndem = 0;
 }
 
 static void shadow_init(ShadowTable *t) {
@@ -615,14 +631,20 @@ static void shadow_init(ShadowTable *t) {
     t->ents = NULL;
     t->n = 0;
     t->cap = 0;
+    t->dem = NULL;
+    t->ndem = 0;
+    t->capdem = 0;
 }
 
 static void shadow_free(ShadowTable *t) {
     free(t->slots);
     free(t->ents);
+    free(t->dem);
     t->slots = NULL;
     t->ents = NULL;
+    t->dem = NULL;
     t->n = t->nslots = t->cap = 0;
+    t->ndem = t->capdem = 0;
 }
 
 static ShadowEnt *shadow_lookup(ShadowTable *t, const char *name, uint32_t len, uint64_t h) {
@@ -737,7 +759,10 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
             uint64_t h = hash_bytes(name, len);
             ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
             if (e) {
-                if (e->state == 0 && bind == STB_GLOBAL) e->strong = 1;
+                if (e->state == 0 && bind == STB_GLOBAL && !e->strong) {
+                    e->strong = 1;
+                    shadow_demand_add(sh, e);
+                }
                 continue;
             }
             Symbol *s = sym_find_hashed(name, len, h);
@@ -746,6 +771,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
             e->state = 0;
             e->strong = (bind == STB_GLOBAL) ||
                         (s && s->binding != STB_WEAK);
+            if (e->strong) shadow_demand_add(sh, e);
             continue;
         }
         if (shndx < (uint32_t)mf->nisec) {
@@ -759,6 +785,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
         if (e) {
             if (e->state == 1) continue;
             e->state = common ? 3 : 1;
+            if (common) shadow_demand_add(sh, e);
             continue;
         }
         Symbol *s = sym_find_hashed(name, len, h);
@@ -768,6 +795,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
         e->state = (common || gstate == 3) ? 3 : 1;
         if (common) e->state = 3;
         if (gstate == 3 && !common) e->state = 1;
+        if (e->state == 3) shadow_demand_add(sh, e);
     }
 }
 
@@ -1070,8 +1098,8 @@ static int32_t jheap_pop(JHeap *h) {
 static void archive_push_demands(Archive *ar, ShadowTable *sh, size_t *expanded,
                                  int32_t *map_buckets, int32_t *map_next, size_t map_nb,
                                  JHeap *cur, JHeap *nxt, int32_t last_j) {
-    for (; *expanded < sh->n; (*expanded)++) {
-        ShadowEnt *se = &sh->ents[*expanded];
+    for (; *expanded < sh->ndem; (*expanded)++) {
+        ShadowEnt *se = &sh->ents[sh->dem[*expanded]];
         if (!(se->state == 3 || (se->state == 0 && se->strong))) continue;
         size_t b = (size_t)se->hash & (map_nb - 1);
         for (int32_t v = map_buckets[b]; v; v = map_next[v - 1]) {

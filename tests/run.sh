@@ -2753,6 +2753,33 @@ if grep -q '\.gnu_debuglink' "$OUT/check.out"; then check dbg_no_sep_no_link 0 1
 check dbg_detach_run "$("$OUT/dbg_det")" "dbg 5"
 test -f "$OUT/detached.dbg"; check dbg_detach_file 0 $?
 
+# 46. an archive rescan must pull a member whose weak reference was strengthened
+#     by a member pulled later in the same pass (shadow entry updated in place)
+cat > "$OUT/arch_str_w.c" <<'CEOF'
+int w(void) { return 1; }
+CEOF
+cat > "$OUT/arch_str_a.c" <<'CEOF'
+extern int w(void) __attribute__((weak));
+int a(void) { return w ? w() : 0; }
+CEOF
+cat > "$OUT/arch_str_b.c" <<'CEOF'
+int w(void);
+int b(void) { return w(); }
+CEOF
+cat > "$OUT/arch_str_root.c" <<'CEOF'
+int a(void);
+int b(void);
+int root(void) { return a() + b(); }
+CEOF
+for f in w a b root; do
+    "$GCC" -c -fno-asynchronous-unwind-tables -o "$OUT/arch_str_$f.o" "$OUT/arch_str_$f.c"
+done
+ar rcs "$OUT/libarch_str.a" "$OUT/arch_str_w.o" "$OUT/arch_str_a.o" \
+    "$OUT/arch_str_b.o" "$OUT/arch_str_root.o"
+"$TLD" -r -u root "$OUT/libarch_str.a" -o "$OUT/arch_str.o"
+nm "$OUT/arch_str.o" > "$OUT/arch_str.nm"
+grep -q ' T w$' "$OUT/arch_str.nm"; check archive_strengthened_weak_pull 0 $?
+
 echo "$pass passed, $fail failed"
 # 40. --compact-debug deduplicates .debug_str and --gdb-index builds .gdb_index
 cat > "$OUT/dbg_second.c" <<'CEOF'
