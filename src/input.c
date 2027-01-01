@@ -692,21 +692,34 @@ int parse_elf_file(InputFile *f) {
 
     uint32_t shnum = eh->e_shnum;
     uint32_t shstrndx = eh->e_shstrndx;
-    if (eh->e_shoff != 0 && (shnum == 0 || shstrndx == SHN_XINDEX)) {
-        const Elf64_Shdr *sh0 = (const Elf64_Shdr *)(f->data + eh->e_shoff);
-        if (shnum == 0) shnum = (uint32_t)sh0->sh_size;
-        if (shstrndx == SHN_XINDEX) shstrndx = sh0->sh_link;
+    if (eh->e_shoff != 0) {
+        if (eh->e_shoff > f->size ||
+            f->size - eh->e_shoff < sizeof(Elf64_Shdr) ||
+            eh->e_shoff % 8 != 0)
+            die("%s: section header table out of range", f->path);
+        if (shnum == 0 || shstrndx == SHN_XINDEX) {
+            const Elf64_Shdr *sh0 = (const Elf64_Shdr *)(f->data + eh->e_shoff);
+            if (shnum == 0) shnum = (uint32_t)sh0->sh_size;
+            if (shstrndx == SHN_XINDEX) shstrndx = sh0->sh_link;
+        }
     }
     if (eh->e_shoff == 0 || shnum == 0) {
         if (f->is_dso) return 0;
         die("%s: object without section headers", f->path);
     }
+    if ((uint64_t)shnum > (f->size - eh->e_shoff) / sizeof(Elf64_Shdr) ||
+        shnum > INT32_MAX)
+        die("%s: section header table out of range", f->path);
     f->shdrs = (Elf64_Shdr *)(f->data + eh->e_shoff);
     f->nisec = (int)shnum;
-    if (shstrndx < shnum)
-        f->shstr = (const char *)(f->data + f->shdrs[shstrndx].sh_offset);
-    else
+    if (shstrndx < shnum) {
+        const Elf64_Shdr *ss = &f->shdrs[shstrndx];
+        if (ss->sh_offset > f->size || ss->sh_size > f->size - ss->sh_offset)
+            die("%s: section name table out of range", f->path);
+        f->shstr = (const char *)(f->data + ss->sh_offset);
+    } else {
         f->shstr = "";
+    }
 
     if (f->is_obj) {
         crel_expand(f);
