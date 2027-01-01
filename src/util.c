@@ -493,7 +493,8 @@ uint64_t hash_bytes(const char *s, size_t len) {
         h1 = (h1 ^ a) * M1;
         s += 8;
         len -= 8;
-    } else if (len >= 4) {
+    }
+    if (len >= 4) {
         uint32_t a, b;
         memcpy(&a, s, 4);
         memcpy(&b, s + len - 4, 4);
