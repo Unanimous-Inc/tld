@@ -245,6 +245,8 @@ static void order_sections(Link *l, OutSection *o, int id) {
    and the buckets are concatenated in chunk order, which keeps the section
    order of the serial loop. The rare unique-pattern and .text.*-prefix
    options still take the serial loop, which can create output sections. */
+#define SIZE_COLLECT_MAX_BUCKETS 8192
+
 typedef struct {
     InputSection **v;
     size_t n, cap;
@@ -311,13 +313,17 @@ static void size_collect_task(void *arg, size_t ci) {
     c->nfold[ci] = nfold;
 }
 
-static void collect_sections_parallel(Link *l, OutSection *os, size_t nos,
-                                      InputSection ***folded_out,
-                                      size_t *nfolded_out) {
+/* Returns 0 when the bucket table would be larger than a few hundred KiB,
+   which happens with many custom output sections; the caller then takes the
+   serial collector instead. */
+static int collect_sections_parallel(Link *l, OutSection *os, size_t nos,
+                                     InputSection ***folded_out,
+                                     size_t *nfolded_out) {
     size_t nchunks = (size_t)pool_workers() * 4;
     if (nchunks < 1) nchunks = 1;
     if (nchunks > l->nordered) nchunks = l->nordered;
-    if (!nchunks) { *folded_out = NULL; *nfolded_out = 0; return; }
+    if (!nchunks) { *folded_out = NULL; *nfolded_out = 0; return 0; }
+    if (nos && nchunks > SIZE_COLLECT_MAX_BUCKETS / nos) return 0;
     SizeCollect c = {0};
     c.l = l;
     c.nos = nos;
@@ -366,6 +372,7 @@ static void collect_sections_parallel(Link *l, OutSection *os, size_t nos,
     free(c.nfold);
     *folded_out = folded;
     *nfolded_out = nfolded;
+    return 1;
 }
 
 static void size_inputs(Link *l) {
@@ -374,8 +381,8 @@ static void size_inputs(Link *l) {
                      l->opt.shuffle_sections;
     InputSection **folded = NULL;
     size_t nfolded = 0, capfolded = 0;
-    if (!l->nunique_patterns && !l->opt.keep_text_section_prefix) {
-        collect_sections_parallel(l, os, (size_t)l->nos, &folded, &nfolded);
+    if (!l->nunique_patterns && !l->opt.keep_text_section_prefix &&
+        collect_sections_parallel(l, os, (size_t)l->nos, &folded, &nfolded)) {
     } else {
         for (size_t oi = 0; oi < l->nordered; oi++) {
             InputFile *f = l->ordered[oi];
