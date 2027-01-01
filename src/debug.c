@@ -180,6 +180,24 @@ typedef struct {
     InputSection *is;
 } DbgTask;
 
+/* Zero only the bytes the input sections do not copy into, instead of the
+   whole output section: the copies then fill every byte the inputs cover.
+   Returns 0 if the inputs are not in ascending offset order, in which case
+   the caller zeroes everything. */
+static int dbg_zero_gaps(uint8_t *dst, size_t dsize, OutSection *o) {
+    uint64_t at = 0;
+    for (size_t i = 0; i < o->nins; i++) {
+        InputSection *is = o->ins[i];
+        if (!is->data || !is->copy_size) continue;
+        if (is->out_off + is->copy_size > dsize) continue;
+        if (is->out_off < at) return 0;
+        if (is->out_off > at) memset(dst + at, 0, (size_t)(is->out_off - at));
+        at = is->out_off + is->copy_size;
+    }
+    if (at < dsize) memset(dst + at, 0, (size_t)(dsize - at));
+    return 1;
+}
+
 static void dbg_copy_task(void *arg, size_t idx) {
     DbgTask *t = &((DbgTask *)arg)[idx];
     InputSection *is = t->is;
@@ -239,11 +257,12 @@ void debug_finalize(Link *l) {
         size_t dsize = (size_t)o->size;
         if (direct) {
             dst = l->outbuf + o->offset;
-            if (dsize) memset(dst, 0, dsize);
         } else {
-            buf_zero(&b, dsize);
+            buf_reserve(&b, dsize);
+            b.len = dsize;
             dst = b.p;
         }
+        if (dsize && !dbg_zero_gaps(dst, dsize, o)) memset(dst, 0, dsize);
         if (o->nins) {
             DbgTask *tasks = xmalloc(o->nins * sizeof(DbgTask));
             for (size_t i = 0; i < o->nins; i++)
