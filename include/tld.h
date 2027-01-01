@@ -96,6 +96,7 @@ typedef struct {
 
 void str_intern_init(StrIntern *si);
 uint32_t str_intern_add(StrIntern *si, const char *s, size_t len);
+uint32_t str_intern_add_hashed(StrIntern *si, const char *s, size_t len, uint32_t h);
 
 /* ---------- options ---------- */
 typedef struct {

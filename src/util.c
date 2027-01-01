@@ -541,9 +541,8 @@ static void str_intern_grow(StrIntern *si) {
     si->cap = ncap;
 }
 
-uint32_t str_intern_add(StrIntern *si, const char *s, size_t len) {
+uint32_t str_intern_add_hashed(StrIntern *si, const char *s, size_t len, uint32_t h) {
     if (!len) return 0;
-    uint32_t h = hash_bytes(s, len);
     if (!si->cap || (si->n + 1) * 10 > si->cap * 7) str_intern_grow(si);
     size_t mask = si->cap - 1;
     size_t i = h & mask;
@@ -561,4 +560,9 @@ uint32_t str_intern_add(StrIntern *si, const char *s, size_t len) {
     si->ents[i].len = (uint32_t)len;
     si->n++;
     return off;
+}
+
+uint32_t str_intern_add(StrIntern *si, const char *s, size_t len) {
+    if (!len) return 0;
+    return str_intern_add_hashed(si, s, len, (uint32_t)hash_bytes(s, len));
 }
