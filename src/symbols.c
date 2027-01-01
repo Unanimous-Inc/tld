@@ -102,6 +102,11 @@ static Symbol *vdef_find(const char *name, size_t len) {
     return NULL;
 }
 
+/* Set when a symbol whose name can be a __start_/__stop_ marker is created,
+   so start_stop_collect can skip its walk of every symbol when there are
+   none. */
+static int ss_any;
+
 static Symbol *sym_arena;
 static size_t sym_arena_cap;
 static size_t sym_arena_used;
@@ -252,6 +257,7 @@ static void sym_rehash_to(size_t cap) {
 static void dso_ver_reset_state(void);
 void sym_reset(void) {
     if (sym_slots) memset(sym_slots, 0, sym_cap * sizeof(SymSlot));
+    ss_any = 0;
     nsyms_total = 0;
     sym_list_built = 0;
     table_ready = sym_slots != NULL;
@@ -316,6 +322,10 @@ static Symbol *sym_find_raw(const char *name, size_t len, uint64_t h, int create
             Symbol *s = sym_alloc();
             s->name = name;
             s->name_len = (uint32_t)len;
+            if (len > 8 && memcmp(name, "__start_", 8) == 0)
+                __atomic_store_n(&ss_any, 1, __ATOMIC_RELAXED);
+            else if (len > 7 && memcmp(name, "__stop_", 7) == 0)
+                __atomic_store_n(&ss_any, 1, __ATOMIC_RELAXED);
             s->hash = h32;
             s->state = 0;
             s->sym_lock = 0;
@@ -1114,6 +1124,7 @@ static size_t ss_nranges;
 static size_t *ss_slots;
 static size_t ss_slotcap;
 static int ss_ready;
+static uint64_t ss_first[4];
 
 static uint64_t ss_name_hash(const char *name, size_t len) {
     return hash_bytes(name, len);
@@ -1136,6 +1147,7 @@ static StartStopRange *start_stop_find(const char *name) {
 
 static void start_stop_slot_insert(size_t idx) {
     StartStopRange *r = &ss_ranges[idx];
+    ss_first[(unsigned char)r->name[0] >> 6] |= 1ULL << ((unsigned char)r->name[0] & 63);
     size_t slot = (size_t)r->hash & (ss_slotcap - 1);
     while (ss_slots[slot]) slot = (slot + 1) & (ss_slotcap - 1);
     ss_slots[slot] = idx + 1;
@@ -1157,7 +1169,9 @@ static void start_stop_collect(Link *l) {
     free(ss_slots);
     ss_slots = NULL;
     ss_slotcap = 0;
+    memset(ss_first, 0, sizeof(ss_first));
     ss_ready = 1;
+    if (!__atomic_load_n(&ss_any, __ATOMIC_RELAXED)) return;
     size_t cap = 0;
     for (size_t ai = 0; ai < l->nsym_all; ai++) {
         Symbol *s = l->sym_all[ai];
@@ -1188,6 +1202,8 @@ static void start_stop_collect(Link *l) {
         for (int i = 0; i < f->nisec; i++) {
             InputSection *is = &f->isecs[i];
             if (is->discarded || is->folded || is->outsec < 0) continue;
+            unsigned char c0 = (unsigned char)is->name[0];
+            if (!(ss_first[c0 >> 6] & (1ULL << (c0 & 63)))) continue;
             StartStopRange *r = start_stop_find(is->name);
             if (r) r->present = 1;
         }
