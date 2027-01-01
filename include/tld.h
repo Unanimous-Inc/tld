@@ -821,6 +821,7 @@ void gc_sections(Link *l);
 
 /* ehframe.c */
 void eh_frame_prepare(Link *l);
+void eh_frame_prune(Link *l);
 void eh_frame_finalize(Link *l);
 
 /* reloc.c */

@@ -336,6 +336,22 @@ CEOF
 readelf -sW "$OUT/gc_ver_exp" > "$OUT/check.out"
 if grep -q 'gc_ver_other' "$OUT/check.out"; then check gc_ver_local_dropped 0 1; else check gc_ver_local_dropped 0 0; fi
 
+# 18d. --gc-sections drops the FDEs of removed functions from .eh_frame
+cat > "$OUT/eh_gc_a.c" <<'CEOF'
+__attribute__((noinline)) int eh_gc_dead(void) { return 3; }
+int main(void) { return 0; }
+CEOF
+cat > "$OUT/eh_gc_b.c" <<'CEOF'
+int main(void) { return 0; }
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/eh_gc_a.c" -o "$OUT/eh_gc_a.o"
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/eh_gc_b.c" -o "$OUT/eh_gc_b.o"
+"$TLD" -pie --gc-sections --dynamic-linker "$DL" -o "$OUT/eh_gc_a" "${CRT_PIE[@]}" "$OUT/eh_gc_a.o" -lc "${CRT_PIE_END[@]}"
+"$TLD" -pie --gc-sections --dynamic-linker "$DL" -o "$OUT/eh_gc_b" "${CRT_PIE[@]}" "$OUT/eh_gc_b.o" -lc "${CRT_PIE_END[@]}"
+na=$(readelf --debug-dump=frames "$OUT/eh_gc_a" 2>/dev/null | grep -c 'FDE cie=')
+nb=$(readelf --debug-dump=frames "$OUT/eh_gc_b" 2>/dev/null | grep -c 'FDE cie=')
+if [ "$na" = "$nb" ]; then check gc_eh_frame_prunes_dead_fde 0 0; else check gc_eh_frame_prunes_dead_fde 0 1; fi
+
 # 19. --entry-symbol is a GC root
 "$TLD" -pie --gc-sections --entry-symbol gc_unused_func --dynamic-linker "$DL" -o "$OUT/gc_entry" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"
 readelf -sW "$OUT/gc_entry" > "$OUT/check.out"

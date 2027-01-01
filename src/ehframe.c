@@ -374,3 +374,176 @@ void eh_frame_finalize(Link *l) {
     free(ep.cies);
     free(ep.cie_map);
 }
+
+/* ---------- dead-FDE pruning for --gc-sections ---------- */
+
+typedef struct {
+    uint64_t off;
+    uint64_t len;
+    uint64_t cie_off;      /* FDE: offset of the CIE it belongs to */
+    int is_cie;
+    int live;
+} EhRaw;
+
+static InputSection *eh_rela_section(InputFile *f, uint32_t symidx) {
+    if (!f->syms || symidx >= f->nsyms) return NULL;
+    Elf64_Sym *es = &f->syms[symidx];
+    if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) {
+        uint32_t shndx = input_sym_shndx(f, es);
+        if (shndx == SHN_UNDEF || shndx == SHN_ABS) return NULL;
+        if (shndx >= (uint32_t)f->nisec) return NULL;
+        return &f->isecs[shndx];
+    }
+    Symbol *gs = f->symmap ? f->symmap[symidx] : NULL;
+    if (!gs && f->strtab) gs = sym_find(f->strtab + es->st_name);
+    if (!gs || gs->state != 1 || gs->is_abs) return NULL;
+    return gs->isec;
+}
+
+/* Relocations of one .eh_frame section sorted by offset for lookup. */
+typedef struct {
+    const Elf64_Rela *rels;
+    size_t n;
+} EhRelaIndex;
+
+static int eh_rela_idx_cmp(const void *a, const void *b) {
+    const Elf64_Rela *x = *(const Elf64_Rela *const *)a;
+    const Elf64_Rela *y = *(const Elf64_Rela *const *)b;
+    if (x->r_offset < y->r_offset) return -1;
+    if (x->r_offset > y->r_offset) return 1;
+    return 0;
+}
+
+static void eh_rela_index_build(EhRelaIndex *ix, const Elf64_Rela *rels, size_t n) {
+    const Elf64_Rela **p = xmalloc((n ? n : 1) * sizeof(*p));
+    for (size_t i = 0; i < n; i++) p[i] = &rels[i];
+    qsort(p, n, sizeof(*p), eh_rela_idx_cmp);
+    ix->rels = (const Elf64_Rela *)p;
+    ix->n = n;
+    /* store the pointer array; free it after the caller is done */
+}
+
+static const Elf64_Rela *eh_rela_at(const EhRelaIndex *ix, uint64_t off) {
+    const Elf64_Rela *const *p = (const Elf64_Rela *const *)ix->rels;
+    size_t lo = 0, hi = ix->n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (p[mid]->r_offset < off) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < ix->n && p[lo]->r_offset == off) return p[lo];
+    return NULL;
+}
+
+static void eh_prune_section(InputFile *f, InputSection *is) {
+    InputRela *ir = NULL;
+    for (int k = 0; k < f->nrela; k++)
+        if (f->relas[k].target == is) { ir = &f->relas[k]; break; }
+    if (!ir || !ir->rels || !ir->n) return;
+
+    EhRelaIndex ix;
+    eh_rela_index_build(&ix, ir->rels, ir->n);
+    const uint8_t *b = is->data;
+    size_t len = (size_t)is->size;
+    EhRaw *ents = NULL;
+    size_t nents = 0, cap = 0;
+    size_t p = 0;
+    int dropped = 0;
+    while (p + 4 <= len) {
+        uint32_t elen;
+        memcpy(&elen, b + p, 4);
+        if (elen == 0) break;
+        if (elen == 0xffffffffu || elen < 4) break;
+        size_t e = p + 4 + elen;
+        if (e > len) break;
+        uint32_t ident;
+        memcpy(&ident, b + p + 4, 4);
+        if (nents == cap) {
+            cap = cap ? cap * 2 : 64;
+            ents = xrealloc(ents, cap * sizeof(*ents));
+        }
+        EhRaw *en = &ents[nents++];
+        en->off = p;
+        en->len = 4 + elen;
+        en->is_cie = ident == 0;
+        en->cie_off = ident ? (uint64_t)(p + 4) - ident : 0;
+        en->live = 1;
+        if (!en->is_cie) {
+            const Elf64_Rela *r = eh_rela_at(&ix, p + 8);
+            if (r) {
+                InputSection *t = eh_rela_section(f, (uint32_t)ELF64_R_SYM(r->r_info));
+                if (t && t->discarded) { en->live = 0; dropped++; }
+            }
+        }
+        p = e;
+    }
+    if (!dropped) { free((void *)ix.rels); free(ents); return; }
+
+    /* Any CIE that still has a live FDE stays; CIEs are always kept so the
+       CIE pointer rewrite never has to drop a referenced entry. */
+    size_t *newoff = xcalloc(nents, sizeof(*newoff));
+    size_t out_len = 0;
+    for (size_t i = 0; i < nents; i++) {
+        if (!ents[i].live) { newoff[i] = SIZE_MAX; continue; }
+        newoff[i] = out_len;
+        out_len += ents[i].len;
+    }
+    uint8_t *nb = xmalloc(out_len ? out_len : 1);
+    for (size_t i = 0; i < nents; i++) {
+        if (!ents[i].live) continue;
+        memcpy(nb + newoff[i], b + ents[i].off, ents[i].len);
+        if (!ents[i].is_cie) {
+            /* find the CIE entry this FDE pointed at and rewrite the offset */
+            for (size_t c = 0; c < nents; c++) {
+                if (!ents[c].is_cie || ents[c].off != ents[i].cie_off) continue;
+                uint32_t v = (uint32_t)((newoff[i] + 4) - newoff[c]);
+                memcpy(nb + newoff[i] + 4, &v, 4);
+                break;
+            }
+        }
+    }
+
+    /* Rebuild the relocation array for the kept ranges. */
+    size_t nkeep = 0;
+    for (size_t i = 0; i < nents; i++) {
+        if (!ents[i].live) continue;
+        uint64_t a = ents[i].off, z = ents[i].off + ents[i].len;
+        for (size_t k = 0; k < ir->n; k++)
+            if (ir->rels[k].r_offset >= a && ir->rels[k].r_offset < z) nkeep++;
+    }
+    Elf64_Rela *nrels = xmalloc((nkeep ? nkeep : 1) * sizeof(Elf64_Rela));
+    size_t wn = 0;
+    for (size_t i = 0; i < nents; i++) {
+        if (!ents[i].live) continue;
+        uint64_t a = ents[i].off, z = ents[i].off + ents[i].len;
+        int64_t delta = (int64_t)newoff[i] - (int64_t)ents[i].off;
+        for (size_t k = 0; k < ir->n; k++) {
+            if (ir->rels[k].r_offset < a || ir->rels[k].r_offset >= z) continue;
+            nrels[wn] = ir->rels[k];
+            nrels[wn].r_offset = (uint64_t)((int64_t)nrels[wn].r_offset + delta);
+            wn++;
+        }
+    }
+    free(newoff);
+    free(ents);
+    free((void *)ix.rels);
+
+    is->data = nb;
+    is->size = out_len;
+    ir->rels = nrels;
+    ir->n = wn;
+}
+
+void eh_frame_prune(Link *l) {
+    if (!l->opt.gc_sections) return;
+    for (size_t oi = 0; oi < l->nordered; oi++) {
+        InputFile *f = l->ordered[oi];
+        if (!f->is_obj || !f->isecs || !f->nrela) continue;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (is->outsec != OS_EH_FRAME || !is->data || is->size < 8) continue;
+            if (is->discarded) continue;
+            eh_prune_section(f, is);
+        }
+    }
+}

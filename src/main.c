@@ -2755,6 +2755,7 @@ int main(int argc, char **argv) {
     }
     prof_mark("resolve");
     gc_sections(l);
+    eh_frame_prune(l);
     zero_to_bss_sections(l);
     sym_check_undefined(l);
     prof_mark("gc");
