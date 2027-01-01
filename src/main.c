@@ -915,6 +915,8 @@ static void preparse_indexless_archive(Archive *ar) {
         if (m->parsed) continue;
         arr[n++] = (WholeMember){ .ar = ar, .m = m };
     }
+    if (!ar->thin)
+        archive_member_aliases_output(ar, ar->nmembers > 0 ? &ar->members[0] : NULL);
     if (n <= 8) {
         for (size_t k = 0; k < n; k++) preparse_member_task(arr, k);
     } else if (n) {
@@ -1082,6 +1084,8 @@ static int process_archive_once(Link *l, Archive *ar) {
                 cand[ncand++] = (WholeMember){ .ar = ar, .m = m };
             }
             free(seen);
+            if (!ar->thin)
+                archive_member_aliases_output(ar, ar->nmembers > 0 ? &ar->members[0] : NULL);
             if (ncand <= 8) {
                 for (size_t k = 0; k < ncand; k++) preparse_member_task(cand, k);
             } else if (ncand) {
