@@ -85,19 +85,20 @@ static void write_separate_debug(Link *l) {
     if (sym_idx) secs[sym_idx].link = (uint32_t)str_idx;
     Buf shstr = {0};
     buf_append_u8(&shstr, 0);
+    int shstr_idx = n;
+    n++;
     uint32_t *nameoff = xcalloc((size_t)n, sizeof(uint32_t));
-    for (int i = 1; i < n; i++) {
+    for (int i = 1; i < shstr_idx; i++) {
         nameoff[i] = (uint32_t)shstr.len;
         buf_append_str(&shstr, secs[i].name);
         buf_append_u8(&shstr, 0);
     }
-    int shstr_idx = n;
-    secs[n].name = ".shstrtab";
-    secs[n].data = shstr.p;
-    secs[n].size = shstr.len;
-    secs[n].type = SHT_STRTAB;
-    secs[n].align = 1;
-    n++;
+    /* .shstrtab keeps name offset 0; naming it would change the emitted bytes. */
+    secs[shstr_idx].name = ".shstrtab";
+    secs[shstr_idx].data = shstr.p;
+    secs[shstr_idx].size = shstr.len;
+    secs[shstr_idx].type = SHT_STRTAB;
+    secs[shstr_idx].align = 1;
     int total = n + 1;
 
     Buf f = {0};
