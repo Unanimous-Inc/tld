@@ -304,6 +304,7 @@ typedef struct {
     int whole;
     int is_lto;
     int is_mmap;
+    int map_shared;
     uint64_t map_dev;
     uint64_t map_ino;
     int64_t map_mtime_ns;
@@ -389,6 +390,7 @@ static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, cons
             f->map_dev = ident->map_dev;
             f->map_ino = ident->map_ino;
             f->map_mtime_ns = ident->map_mtime_ns;
+            f->map_shared = ident->map_shared;
         }
         Pending p = { .kind = 0, .f = f, .path = arena_strdup(path), .as_needed = as_needed };
         pending_add_any(pl, grp, p);
@@ -2520,11 +2522,20 @@ int main(int argc, char **argv) {
             mapitems[i].size = u->size;
             mapitems[i].is_lto = u->is_lto;
             mapitems[i].is_mmap = u->is_mmap;
+            mapitems[i].map_shared = u->map_shared;
             mapitems[i].map_dev = u->map_dev;
             mapitems[i].map_ino = u->map_ino;
             mapitems[i].map_mtime_ns = u->map_mtime_ns;
             mapitems[i].ok = u->ok;
             mapitems[i].err = u->err;
+        }
+        /* repeated paths share one mapping; flag them so it is released only
+           after every input that still points at it has been expanded */
+        for (size_t k = 0; k < nspecs; k++) {
+            size_t c = canon[k], uses = 0;
+            for (size_t j = 0; j < nspecs; j++)
+                if (canon[j] == c) uses++;
+            if (uses > 1) mapitems[k].map_shared = 1;
         }
         free(canon);
         free(uitems);

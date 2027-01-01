@@ -325,6 +325,7 @@ struct InputFile {
     int is_dso;
     int is_archive_member;
     int data_mmap;        /* data is a private file mapping owned by this file */
+    int map_shared;       /* the mapping is also used by another input */
     uint64_t map_dev;     /* identity of the file the mapping came from */
     uint64_t map_ino;
     int64_t map_mtime_ns;

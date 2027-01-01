@@ -1,4 +1,5 @@
 #include "tld.h"
+#include <stdatomic.h>
 #include <pthread.h>
 #include <zlib.h>
 #include <zstd.h>
@@ -444,6 +445,13 @@ static uint8_t **old_maps;
 static size_t *old_map_sizes;
 static size_t n_old_maps, cap_old_maps;
 
+#define MAX_FILE_BACKED 16384
+static _Atomic size_t file_backed_count;
+static int file_backed_slots_available(void) {
+    size_t c = atomic_fetch_add(&file_backed_count, 1);
+    return c < MAX_FILE_BACKED;
+}
+
 static void input_defer_unmap(uint8_t *p, size_t n) {
     long pgsz_l = sysconf(_SC_PAGESIZE);
     size_t pgsz = pgsz_l > 0 ? (size_t)pgsz_l : 4096;
@@ -503,7 +511,11 @@ static void crel_expand(InputFile *f) {
     uint8_t *buf = mmap(NULL, map_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (buf == MAP_FAILED) die("mmap: %s", strerror(errno));
     int file_backed = 0;
-    if (f->data_mmap && !f->is_archive_member && !f->be) {
+    /* Each file-backed expansion costs two mappings; small objects and links
+       with tens of thousands of inputs stay on the copy path so the link
+       cannot run into vm.max_map_count. */
+    if (f->data_mmap && !f->is_archive_member && !f->be &&
+        f->size >= 32768u && file_backed_slots_available()) {
         int ffd = open(f->path, O_RDONLY | O_CLOEXEC);
         if (ffd >= 0) {
             struct stat st;
@@ -606,7 +618,10 @@ static void crel_expand(InputFile *f) {
     f->data = buf;
     f->size = shoff + shbytes;
     f->data_mmap = 0;
-    if (old_was_mmap && old_size) input_defer_unmap((uint8_t *)old_data, old_size);
+    if (old_was_mmap && old_size) {
+        if (f->map_shared) input_defer_unmap((uint8_t *)old_data, old_size);
+        else munmap((void *)old_data, old_size);
+    }
     f->shdrs = nsh;
     f->ehdr = (Elf64_Ehdr *)buf;
     if (shstr_in_data) f->shstr = (const char *)(buf + stroff);
