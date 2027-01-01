@@ -883,7 +883,7 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
                 continue;
             }
             Symbol *s = sym_find_hashed(name, len, h);
-            if (s && s->state != 0) {
+            if (s && s->state == 1) {
                 e->state = 1;
                 continue;
             }
