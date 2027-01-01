@@ -1851,6 +1851,38 @@ for i in $(seq 1 100); do
 done
 check deterministic_abs_definition 0 $((1 - detabs_ok))
 
+cat > "$OUT/detcm/wabs.s" <<'SEOF'
+.weak det_wabs_sym
+.set det_wabs_sym, 0x1234
+SEOF
+printf '__attribute__((weak)) int det_wabs_sym = 5;\n' > "$OUT/detcm/wdef.c"
+printf 'extern int det_wabs_sym;\nint main(void) { return det_wabs_sym == 5 ? 0 : 1; }\n' > "$OUT/detcm/wabs_main.c"
+"$GCC" -c "$OUT/detcm/wabs.s" -o "$OUT/detcm/wabs.o"
+"$GCC" -c -O1 "$OUT/detcm/wdef.c" -o "$OUT/detcm/wdef.o"
+"$GCC" -c -O1 "$OUT/detcm/wabs_main.c" -o "$OUT/detcm/wabs_main.o"
+detwabs_ok=1
+for oi in 1 2; do
+    if [ "$oi" -eq 1 ]; then
+        first="$OUT/detcm/wabs.o"; second="$OUT/detcm/wdef.o"
+    else
+        first="$OUT/detcm/wdef.o"; second="$OUT/detcm/wabs.o"
+    fi
+    if ! "$TLD" -static --threads 4 -o "$OUT/detcm/wabs_ref" "$OUT/detcm/start.o" \
+        "$OUT/detcm/wabs_main.o" "$first" "$second" "$OUT/detcm"/f*.o; then
+        detwabs_ok=0; break
+    fi
+    for i in $(seq 1 100); do
+        if ! "$TLD" -static --threads 4 -o "$OUT/detcm/wabs_out" "$OUT/detcm/start.o" \
+            "$OUT/detcm/wabs_main.o" "$first" "$second" "$OUT/detcm"/f*.o; then
+            detwabs_ok=0; break 2
+        fi
+        if ! cmp -s "$OUT/detcm/wabs_ref" "$OUT/detcm/wabs_out"; then
+            detwabs_ok=0; break 2
+        fi
+    done
+done
+check deterministic_weak_abs_order 0 $((1 - detwabs_ok))
+
 cat > "$OUT/detcm/v1.s" <<'SEOF'
 .section .text
 .globl det_ver_v1

@@ -491,7 +491,9 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
                 replace_abs = 1;
             } else if (!old_weak && new_weak) {
                 replace_abs = 0;
-            } else if (old_weak == new_weak) {
+            } else if (old_weak && new_weak) {
+                if (file_ord(f) < file_ord(s->file)) replace_abs = 1;
+            } else {
                 if (s->is_abs || L->opt.allow_multiple_defs) {
                     if (file_ord(f) < file_ord(s->file)) replace_abs = 1;
                 } else {
