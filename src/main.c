@@ -203,8 +203,12 @@ static void lib_dir_load(LibDir *d) {
     char *blob = NULL;
     size_t len = 0, cap = 0, nent = 0;
     for (;;) {
+        errno = 0;
         struct dirent *de = readdir(dp);
-        if (!de) break;
+        if (!de) {
+            if (errno) d->no_index = 1;
+            break;
+        }
         const char *nm = de->d_name;
         if (nm[0] == '.' && (nm[1] == '\0' || (nm[1] == '.' && nm[2] == '\0'))) continue;
         size_t l = strlen(nm) + 1;
@@ -240,9 +244,9 @@ static void lib_dir_load(LibDir *d) {
 static int lib_dir_has(LibDir *d, const char *name) {
     if (!d->loaded) lib_dir_load(d);
     if (d->no_index) return 1;
-    if (!d->slots) return 0;
     /* a candidate with a path separator is not a bare directory entry */
     if (strchr(name, '/')) return 1;
+    if (!d->slots) return 0;
     uint64_t h = hash_bytes(name, strlen(name));
     size_t mask = d->nslots - 1;
     for (size_t j = (size_t)h & mask; d->slots[j]; j = (j + 1) & mask)
