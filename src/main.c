@@ -243,13 +243,21 @@ static int lib_dir_has(LibDir *d, const char *name) {
     return 0;
 }
 
+static void lib_dir_add(size_t *cap, char *path) {
+    if (nlib_dirs == *cap) {
+        *cap = *cap ? *cap * 2 : 16;
+        lib_dirs = xrealloc(lib_dirs, *cap * sizeof(LibDir));
+    }
+    memset(&lib_dirs[nlib_dirs], 0, sizeof(LibDir));
+    lib_dirs[nlib_dirs++].path = path;
+}
+
 static void lib_dirs_build(Link *l) {
     if (lib_dirs) return;
-    size_t n = l->opt.nlibdirs + 16;
-    lib_dirs = xcalloc(n, sizeof(LibDir));
+    size_t cap = 0;
     for (size_t i = 0; i < l->opt.nlibdirs; i++) {
         char *sr = sysroot_prefix(l, l->opt.libdirs[i]);
-        lib_dirs[nlib_dirs++].path = sr ? sr : xstrdup(l->opt.libdirs[i]);
+        lib_dir_add(&cap, sr ? sr : xstrdup(l->opt.libdirs[i]));
     }
     const char *env = getenv("LIBRARY_PATH");
     if (env && *env) {
@@ -257,13 +265,13 @@ static void lib_dirs_build(Link *l) {
         char *save = NULL;
         for (char *tok = strtok_r(copy, ":", &save); tok; tok = strtok_r(NULL, ":", &save)) {
             if (!*tok) continue;
-            lib_dirs[nlib_dirs++].path = tok;
+            lib_dir_add(&cap, tok);
         }
     }
     static char *defdirs[] = { "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib" };
     for (size_t i = 0; i < ARRAY_SIZE(defdirs); i++) {
         char *sr = sysroot_prefix(l, defdirs[i]);
-        lib_dirs[nlib_dirs++].path = sr ? sr : (char *)defdirs[i];
+        lib_dir_add(&cap, sr ? sr : (char *)defdirs[i]);
     }
 }
 
