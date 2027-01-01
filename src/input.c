@@ -847,10 +847,13 @@ int parse_elf_file(InputFile *f) {
                 Elf64_Sym *es = &f->syms[i];
                 if (es->st_name == 0) continue;
                 if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
+                if (es->st_name >= f->strtab_size) continue;
                 const char *nm = f->strtab + es->st_name;
-                size_t len = strlen(nm);
-                f->sym_lens[i] = (uint32_t)len;
-                f->sym_hashes[i] = len ? hash_bytes(nm, len) : 0;
+                const char *end = memchr(nm, 0, f->strtab_size - es->st_name);
+                if (!end) continue;
+                size_t len = (size_t)(end - nm);
+                f->sym_lens[i] = (uint32_t)len + 1;
+                f->sym_hashes[i] = hash_bytes(nm, len);
             }
         }
         /* Collect GRP_COMDAT group signatures here, in the parallel parse, so
