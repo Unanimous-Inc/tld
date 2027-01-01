@@ -488,7 +488,8 @@ static void eh_prune_section(InputFile *f, InputSection *is) {
         newoff[i] = out_len;
         out_len += ents[i].len;
     }
-    uint8_t *nb = xmalloc(out_len ? out_len : 1);
+    uint8_t *nb = xmalloc(out_len + 4);
+    memset(nb + out_len, 0, 4);   /* keep the layout terminator trim exact */
     for (size_t i = 0; i < nents; i++) {
         if (!ents[i].live) continue;
         memcpy(nb + newoff[i], b + ents[i].off, ents[i].len);
@@ -529,7 +530,7 @@ static void eh_prune_section(InputFile *f, InputSection *is) {
     free((void *)ix.rels);
 
     is->data = nb;
-    is->size = out_len;
+    is->size = out_len + 4;
     ir->rels = nrels;
     ir->n = wn;
 }
