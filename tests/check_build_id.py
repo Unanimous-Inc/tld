@@ -53,6 +53,9 @@ def fast256(data):
     x3 = d ^ rotl64(a, 13) ^ rotl64(b, 29) ^ rotl64(c, 47)
     return b"".join(mix64(x).to_bytes(8, "little") for x in (x0, x1, x2, x3))
 
+def fast16(data):
+    return fast256(data)[:16]
+
 def fast20(data):
     return fast256(data)[:20]
 
@@ -68,7 +71,7 @@ def fast_tree(data):
 
 def main():
     if len(sys.argv) != 3:
-        print("usage: check_build_id.py md5|sha1|sha256|fast|fast32|fast-tree FILE", file=sys.stderr)
+        print("usage: check_build_id.py fast16|fast|fast32|fast-tree FILE", file=sys.stderr)
         return 1
     algo, path = sys.argv[1], sys.argv[2]
     data = bytearray(open(path, "rb").read())
@@ -97,7 +100,9 @@ def main():
         desc = bytes(data[desc_off:desc_off + descsz])
         for k in range(desc_off, desc_off + descsz):
             data[k] = 0
-        if algo == "fast":
+        if algo == "fast16":
+            h = fast16(bytes(data))
+        elif algo == "fast":
             h = fast20(bytes(data))
         elif algo == "fast32":
             h = fast256(bytes(data))

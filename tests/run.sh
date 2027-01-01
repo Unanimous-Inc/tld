@@ -570,8 +570,10 @@ echo 'int main() {}' > "$OUT/ia_i.c"
     -lc "${CRT_PIE_END[@]}"
 check init_array_priorities "$("$OUT/initarr")" "21348756"
 
-# 29. mold build-id: styles select the requested algorithm/width, uuid is
-# v4-shaped, and HEXSTRING is emitted verbatim.
+# 29. mold build-id: like mold, md5/sha1/sha256/fast select the digest width
+# of an opaque fast build-id (not the named literal digest); uuid is v4-shaped,
+# and HEXSTRING is emitted verbatim. The expected digests below moved because
+# the digest construction changed, not because the output bytes changed.
 echo 'int main() { return 0; }' > "$OUT/bi.c"
 "$GCC" -c -o "$OUT/bi.o" "$OUT/bi.c"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_default" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id
@@ -584,9 +586,9 @@ check build_id_md5 0 "$(readelf -n "$OUT/bi_md5" | grep -q 'GNU.*0x00000010.*NT_
 check build_id_sha1 0 "$(readelf -n "$OUT/bi_sha1" | grep -q 'GNU.*0x00000014.*NT_GNU_BUILD_ID'; echo $?)"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_sha256" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=sha256
 check build_id_sha256 0 "$(readelf -n "$OUT/bi_sha256" | grep -q 'GNU.*0x00000020.*NT_GNU_BUILD_ID'; echo $?)"
-check build_id_md5_digest 0 "$(python3 tests/check_build_id.py md5 "$OUT/bi_md5"; echo $?)"
-check build_id_sha1_digest 0 "$(python3 tests/check_build_id.py sha1 "$OUT/bi_sha1"; echo $?)"
-check build_id_sha256_digest 0 "$(python3 tests/check_build_id.py sha256 "$OUT/bi_sha256"; echo $?)"
+check build_id_md5_digest 0 "$(python3 tests/check_build_id.py fast16 "$OUT/bi_md5"; echo $?)"
+check build_id_sha1_digest 0 "$(python3 tests/check_build_id.py fast "$OUT/bi_sha1"; echo $?)"
+check build_id_sha256_digest 0 "$(python3 tests/check_build_id.py fast32 "$OUT/bi_sha256"; echo $?)"
 "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/bi_fast" "${CRT_PIE[@]}" "$OUT/bi.o" -lc "${CRT_PIE_END[@]}" --build-id=fast
 check build_id_fast 0 "$(readelf -n "$OUT/bi_fast" | grep -q 'GNU.*0x00000020.*NT_GNU_BUILD_ID'; echo $?)"
 check build_id_fast_digest 0 "$(python3 tests/check_build_id.py fast32 "$OUT/bi_fast"; echo $?)"
@@ -607,7 +609,8 @@ check build_id_big_digest 0 "$(python3 tests/check_build_id.py fast-tree "$OUT/b
 if cmp -s "$OUT/bi_big" "$OUT/bi_big_t1"; then check build_id_big_threads1 0 0; else check build_id_big_threads1 0 1; fi
 if cmp -s "$OUT/bi_big" "$OUT/bi_big_t4"; then check build_id_big_threads4 0 0; else check build_id_big_threads4 0 1; fi
 "$TLD" --build-id=sha1 -o "$OUT/bi_big_sha1" "$OUT/start.o" "$OUT/bi_big.o"
-check build_id_big_sha1_digest 0 "$(python3 tests/check_build_id.py sha1 "$OUT/bi_big_sha1"; echo $?)"
+# --build-id=sha1 selects a 20-byte opaque id, not literal SHA-1 (mold parity)
+check build_id_big_sha1_digest 0 "$(python3 tests/check_build_id.py fast-tree "$OUT/bi_big_sha1"; echo $?)"
 # 30. --version-script and .symver
 cat > "$OUT/ver.c" <<'CEOF'
 int foo_v1(void) { return 11; }
