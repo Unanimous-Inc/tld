@@ -4,7 +4,8 @@
    never returned to the system; arena_mark/arena_reset reclaim scratch
    allocations made since the mark on the same thread. */
 
-#define ARENA_CHUNK (1024u * 1024u)
+#define ARENA_CHUNK (2u * 1024u * 1024u)
+#define ARENA_PAGE (2u * 1024u * 1024u)
 
 typedef struct ArenaChunk {
     struct ArenaChunk *prev;
@@ -16,19 +17,26 @@ typedef struct ArenaChunk {
 
 static __thread ArenaChunk *arena_cur;
 
+/* Chunks are mapped on a 2 MiB boundary so THP can back them; a 1 MiB
+   chunk can never form a huge page and pays one minor fault per 4 KiB. */
 static ArenaChunk *arena_new_chunk(size_t need) {
     if (need > SIZE_MAX - sizeof(ArenaChunk)) die("out of memory allocating %zu bytes", need);
     size_t cap = need > ARENA_CHUNK ? need : ARENA_CHUNK;
-    size_t bytes = sizeof(ArenaChunk) + cap;
-    uint8_t *raw = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+    size_t keep = ALIGN_UP(sizeof(ArenaChunk) + cap, ARENA_PAGE);
+    uint8_t *raw = mmap(NULL, keep + ARENA_PAGE, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (raw == MAP_FAILED) die("mmap: %s", strerror(errno));
-    madvise(raw, bytes, MADV_HUGEPAGE);
-    ArenaChunk *c = (ArenaChunk *)raw;
+    uintptr_t base = (uintptr_t)raw;
+    uintptr_t aligned = ALIGN_UP(base, (uintptr_t)ARENA_PAGE);
+    if (aligned > base) munmap(raw, aligned - base);
+    if (base + keep + ARENA_PAGE > aligned + keep)
+        munmap((void *)(aligned + keep), base + keep + ARENA_PAGE - (aligned + keep));
+    madvise((void *)aligned, keep, MADV_HUGEPAGE);
+    ArenaChunk *c = (ArenaChunk *)aligned;
     c->prev = arena_cur;
-    c->cap = cap;
+    c->cap = keep - sizeof(ArenaChunk);
     c->used = 0;
-    c->map_len = bytes;
+    c->map_len = keep;
     arena_cur = c;
     return c;
 }
