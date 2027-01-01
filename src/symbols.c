@@ -129,10 +129,10 @@ static Symbol *sym_alloc(void) {
                 sym_overflow_used = 0;
             }
             tls_sym_ptr = &sym_overflow[sym_overflow_used];
-            sym_check_ptr(tls_sym_ptr);
             sym_overflow_used += sym_block;
             tls_sym_left = sym_block;
             pthread_mutex_unlock(&sym_overflow_mu);
+            sym_check_ptr(tls_sym_ptr);
         }
     }
     Symbol *s = tls_sym_ptr++;
