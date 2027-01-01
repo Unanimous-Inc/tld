@@ -109,11 +109,17 @@ static void tls_flush_new_syms(void) {
     tls_new_syms = 0;
 }
 
+static void sym_check_ptr(void *p) {
+    if ((uintptr_t)p > SYM_PTR_MASK)
+        die("symbol address %p does not fit in the 48-bit slot encoding", p);
+}
+
 static Symbol *sym_alloc(void) {
     if (!tls_sym_left) {
         size_t start = __atomic_fetch_add(&sym_arena_used, sym_block, __ATOMIC_RELAXED);
         if (start + sym_block <= sym_arena_cap) {
             tls_sym_ptr = &sym_arena[start];
+            sym_check_ptr(tls_sym_ptr);
             tls_sym_left = sym_block;
         } else {
             pthread_mutex_lock(&sym_overflow_mu);
@@ -123,6 +129,7 @@ static Symbol *sym_alloc(void) {
                 sym_overflow_used = 0;
             }
             tls_sym_ptr = &sym_overflow[sym_overflow_used];
+            sym_check_ptr(tls_sym_ptr);
             sym_overflow_used += sym_block;
             tls_sym_left = sym_block;
             pthread_mutex_unlock(&sym_overflow_mu);
