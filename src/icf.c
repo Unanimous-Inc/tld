@@ -154,7 +154,7 @@ static void compute_address_significance(Link *l) {
 
 static int icf_eligible(Link *l, InputSection *is) {
     if (!is || is->discarded || is->outsec < 0) return 0;
-    if (is->merge_map) return 0;
+    if (is->merge) return 0;
     if (is->size == 0 || is->type == SHT_NOBITS) return 0;
     if (!(is->flags & SHF_ALLOC)) return 0;
     if (is->outsec == OS_EH_FRAME || is->outsec == OS_EH_FRAME_HDR ||

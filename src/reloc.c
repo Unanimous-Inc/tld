@@ -136,7 +136,7 @@ uint64_t sym_addr(Symbol *s) {
 static inline uint64_t local_addr(InputSection *isec, uint64_t value) {
     if (!isec) return 0;
     if (isec->discarded) return 0;
-    if (__builtin_expect(!isec->merge_map, 1)) {
+    if (__builtin_expect(!isec->merge, 1)) {
         OutSection *os = &L->os[isec->outsec];
         return os->vaddr + isec->out_off + value;
     }
@@ -1077,7 +1077,7 @@ static void apply_prep_task(void *arg, size_t idx) {
                 if (shndx != SHN_ABS && shndx != SHN_UNDEF &&
                     shndx < (uint32_t)f->nisec) {
                     InputSection *isec = &f->isecs[shndx];
-                    if (!isec->merge_map &&
+                    if (!isec->merge &&
                         (isec->discarded || isec->outsec >= 0)) {
                         s32 = s64 = isec->discarded ? 0
                             : L->os[isec->outsec].vaddr + isec->out_off + es->st_value;
@@ -1109,30 +1109,30 @@ typedef struct {
 static __thread MergeCacheEnt merged_cache;
 
 static uint64_t merged_addr_cached(Link *l, InputSection *isec, uint64_t value) {
-    if (!isec->merge_orig) return isec_addr(l, isec, value);
-    InputSection *base = isec->merge_carrier ? isec->merge_carrier : isec;
+    MergeInfo *m = isec->merge;
+    if (!m->orig) return isec_addr(l, isec, value);
+    InputSection *base = m->carrier ? m->carrier : isec;
     OutSection *os = &l->os[base->outsec];
-    uint64_t n = isec->merge_n;
+    uint64_t n = m->n;
     uint64_t i;
     MergeCacheEnt *mc = &merged_cache;
     if (mc->isec == isec && mc->idx < n &&
-        isec->merge_orig[mc->idx] <= value &&
-        (mc->idx + 1 == n || value < isec->merge_orig[mc->idx + 1])) {
+        m->orig[mc->idx] <= value &&
+        (mc->idx + 1 == n || value < m->orig[mc->idx + 1])) {
         i = mc->idx;
     } else {
         uint64_t lo = 0, hi = n;
         while (lo < hi) {
             uint64_t mid = lo + (hi - lo) / 2;
-            if (isec->merge_orig[mid] <= value) lo = mid + 1;
+            if (m->orig[mid] <= value) lo = mid + 1;
             else hi = mid;
         }
-        if (lo == 0) return os->vaddr + base->out_off + (n ? isec->merge_map[0] : 0);
+        if (lo == 0) return os->vaddr + base->out_off + (n ? m->map[0] : 0);
         i = lo - 1;
         mc->isec = isec;
         mc->idx = (uint32_t)i;
     }
-    return os->vaddr + base->out_off + isec->merge_map[i] +
-           (value - isec->merge_orig[i]);
+    return os->vaddr + base->out_off + m->map[i] + (value - m->orig[i]);
 }
 
 static void __attribute__((noinline)) apply_rela_slow(Link *l, InputFile *f, InputSection *target,
@@ -1180,7 +1180,7 @@ static inline int apply_rela_merge_local(Link *l, InputFile *f,
     if (shndx == SHN_ABS || shndx == SHN_UNDEF || shndx >= (uint32_t)f->nisec)
         return 0;
     InputSection *isec = &f->isecs[shndx];
-    if (!isec->merge_map) return 0;
+    if (!isec->merge) return 0;
     int64_t A = r->r_addend;
     uint64_t S;
     if (A >= 0) {
@@ -1402,7 +1402,7 @@ apply_rela_slow(Link *l, InputFile *f, InputSection *target, const Elf64_Rela *r
 
     if (sr.is_local) {
         if (sr.is_abs) S = sr.value;
-        else if (sr.isec && sr.isec->merge_map && A >= 0) {
+        else if (sr.isec && sr.isec->merge && A >= 0) {
             S = merged_addr_cached(l, sr.isec, sr.value + (uint64_t)A);
             A = 0;
         } else S = local_addr(sr.isec, sr.value);
@@ -2052,7 +2052,7 @@ static int debug_reloc_fast_s(Link *l, InputFile *f, uint32_t symidx, uint64_t *
         return 0;
     InputSection *tsec = &f->isecs[es->st_shndx];
     if (tsec->discarded) { *S = 0; return 1; }
-    if (!tsec->merge_map) {
+    if (!tsec->merge) {
         *S = l->os[tsec->outsec].vaddr + tsec->out_off + es->st_value;
     } else {
         *S = isec_addr(l, tsec, es->st_value);
