@@ -445,11 +445,28 @@ static uint8_t **old_maps;
 static size_t *old_map_sizes;
 static size_t n_old_maps, cap_old_maps;
 
-#define MAX_FILE_BACKED 16384
+#define MAX_FILE_BACKED 65536
+static pthread_once_t file_backed_once = PTHREAD_ONCE_INIT;
+static size_t file_backed_cap;
+static void init_file_backed_cap(void) {
+    file_backed_cap = 16384;
+    FILE *f = fopen("/proc/sys/vm/max_map_count", "r");
+    if (f) {
+        long v = 0;
+        if (fscanf(f, "%ld", &v) == 1 && v > 0) {
+            size_t cap = (size_t)v / 4;
+            if (cap < 4096) cap = 4096;
+            if (cap > MAX_FILE_BACKED) cap = MAX_FILE_BACKED;
+            file_backed_cap = cap;
+        }
+        fclose(f);
+    }
+}
 static _Atomic size_t file_backed_count;
 static int file_backed_slots_available(void) {
+    pthread_once(&file_backed_once, init_file_backed_cap);
     size_t c = atomic_fetch_add(&file_backed_count, 1);
-    return c < MAX_FILE_BACKED;
+    return c < file_backed_cap;
 }
 
 static void input_defer_unmap(uint8_t *p, size_t n) {
@@ -514,9 +531,9 @@ static void crel_expand(InputFile *f) {
     /* Each file-backed expansion costs two mappings; small objects and links
        with tens of thousands of inputs stay on the copy path so the link
        cannot run into vm.max_map_count. */
-    if (f->data_mmap && !f->is_archive_member && !f->be &&
+    if (f->data_mmap && (!f->is_archive_member || f->map_path) && !f->be &&
         f->size >= 32768u && file_backed_slots_available()) {
-        int ffd = open(f->path, O_RDONLY | O_CLOEXEC);
+        int ffd = open(f->map_path ? f->map_path : f->path, O_RDONLY | O_CLOEXEC);
         if (ffd >= 0) {
             struct stat st;
             if (fstat(ffd, &st) == 0 && (size_t)st.st_size == f->size &&

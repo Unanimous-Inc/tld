@@ -326,6 +326,7 @@ typedef struct ComdatGroup {
 
 struct InputFile {
     char *path;
+    char *map_path;       /* backing file path when data is a private file map */
     int be;               /* input is big-endian */
     uint8_t *data;
     size_t size;
