@@ -2,6 +2,22 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
+static inline int tls_reloc_type_fast(uint32_t type) {
+    switch (type) {
+    case R_X86_64_GOTTPOFF:
+    case R_X86_64_TPOFF32:
+    case R_X86_64_TPOFF64:
+    case R_X86_64_DTPMOD64:
+    case R_X86_64_DTPOFF32:
+    case R_X86_64_DTPOFF64:
+    case R_X86_64_TLSGD:
+    case R_X86_64_TLSLD:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 typedef struct SymRef {
     Symbol *gs;
     InputSection *isec;
@@ -477,7 +493,7 @@ static void prescan_task(void *arg, size_t idx) {
         uint32_t type = ELF64_R_TYPE(r->r_info);
         uint32_t symidx = ELF64_R_SYM(r->r_info);
         if (type == R_X86_64_NONE) continue;
-        if (tls_reloc_type(type)) {
+        if (tls_reloc_type_fast(type)) {
             if (!l->opt.shared &&
                 (type == R_X86_64_TLSGD || type == R_X86_64_TLSLD) &&
                 (r->r_offset < 4 || r->r_offset + 12 > target->size))
