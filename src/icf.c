@@ -545,54 +545,117 @@ static size_t compress_classes(const Digest *dig, size_t n, uint64_t *cls,
     return nclasses;
 }
 
+typedef struct {
+    InputFile *f;
+    IcfSec *secs;
+    size_t n;
+} IcfScanOut;
+
+typedef struct {
+    Link *l;
+    IcfScanOut *out;
+} IcfScanArg;
+
+static void icf_scan_task(void *arg, size_t idx) {
+    IcfScanArg *a = arg;
+    Link *l = a->l;
+    IcfScanOut *o = &a->out[idx];
+    InputFile *f = o->f;
+    o->secs = NULL;
+    o->n = 0;
+    const Elf64_Rela **rbyidx = NULL;
+    size_t *nrelbyidx = NULL;
+    if (f->nisec > 0) {
+        rbyidx = xcalloc((size_t)f->nisec, sizeof(*rbyidx));
+        nrelbyidx = xcalloc((size_t)f->nisec, sizeof(*nrelbyidx));
+    }
+    if (f->shdrs) {
+        for (int si = 0; si < f->nisec; si++) {
+            Elf64_Shdr *sh = &f->shdrs[si];
+            if (sh->sh_type != SHT_RELA || sh->sh_entsize != sizeof(Elf64_Rela)) continue;
+            uint32_t ti = sh->sh_info;
+            if (ti >= (uint32_t)f->nisec || rbyidx[ti]) continue;
+            rbyidx[ti] = (const Elf64_Rela *)(f->data + sh->sh_offset);
+            nrelbyidx[ti] = sh->sh_size / sizeof(Elf64_Rela);
+        }
+    }
+    size_t cap = 0;
+    for (int i = 0; i < f->nisec; i++) {
+        InputSection *is = &f->isecs[i];
+        is->folded = 0;
+        is->folded_into = NULL;
+        is->icf_idx = -1;
+        if (!icf_eligible(l, is)) continue;
+        if (o->n == cap) {
+            cap = cap ? cap * 2 : 16;
+            o->secs = xrealloc(o->secs, cap * sizeof(IcfSec));
+        }
+        IcfSec *s = &o->secs[o->n++];
+        s->is = is;
+        s->rels = rbyidx[i];
+        s->nrels = nrelbyidx[i];
+    }
+    free(rbyidx);
+    free(nrelbyidx);
+}
+
+typedef struct {
+    IcfSec *secs;
+    const uint64_t *cls;
+    const size_t *leader;
+    size_t n, per;
+} IcfFoldArg;
+
+static void icf_fold_task(void *arg, size_t ci) {
+    IcfFoldArg *a = arg;
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > a->n) end = a->n;
+    for (size_t i = start; i < end; i++) {
+        size_t c = (size_t)a->cls[i];
+        if (a->leader[c] == i) continue;
+        IcfSec *s = &a->secs[i];
+        IcfSec *b = &a->secs[a->leader[c]];
+        if (!secs_equal(s, b, a->cls)) continue;
+        s->is->folded = 1;
+        s->is->folded_into = b->is;
+    }
+}
+
 void icf_fold(Link *l) {
     if (l->opt.icf == ICF_NONE) return;
     compute_address_significance(l);
 
-    size_t n = 0, cap = 0;
-    IcfSec *secs = NULL;
-    const Elf64_Rela **rbyidx = NULL;
-    size_t *nrelbyidx = NULL;
-    int rcap = 0;
+    IcfScanOut *outs = NULL;
+    size_t nouts = 0, capouts = 0;
     for (size_t oi = 0; oi < l->nordered; oi++) {
         InputFile *f = l->ordered[oi];
         if (!f->is_obj || !f->isecs) continue;
-        if (f->nisec > rcap) {
-            rcap = f->nisec;
-            rbyidx = xrealloc(rbyidx, (size_t)rcap * sizeof(*rbyidx));
-            nrelbyidx = xrealloc(nrelbyidx, (size_t)rcap * sizeof(*nrelbyidx));
+        if (nouts == capouts) {
+            capouts = capouts ? capouts * 2 : 64;
+            outs = xrealloc(outs, capouts * sizeof(IcfScanOut));
         }
-        memset(rbyidx, 0, (size_t)f->nisec * sizeof(*rbyidx));
-        memset(nrelbyidx, 0, (size_t)f->nisec * sizeof(*nrelbyidx));
-        if (f->shdrs) {
-            for (int si = 0; si < f->nisec; si++) {
-                Elf64_Shdr *sh = &f->shdrs[si];
-                if (sh->sh_type != SHT_RELA || sh->sh_entsize != sizeof(Elf64_Rela)) continue;
-                uint32_t ti = sh->sh_info;
-                if (ti >= (uint32_t)f->nisec || rbyidx[ti]) continue;
-                rbyidx[ti] = (const Elf64_Rela *)(f->data + sh->sh_offset);
-                nrelbyidx[ti] = sh->sh_size / sizeof(Elf64_Rela);
-            }
-        }
-        for (int i = 0; i < f->nisec; i++) {
-            InputSection *is = &f->isecs[i];
-            is->folded = 0;
-            is->folded_into = NULL;
-            is->icf_idx = -1;
-            if (!icf_eligible(l, is)) continue;
-            if (n == cap) {
-                cap = cap ? cap * 2 : 256;
-                secs = xrealloc(secs, cap * sizeof(IcfSec));
-            }
-            is->icf_idx = (int)n;
-            IcfSec *s = &secs[n++];
-            s->is = is;
-            s->rels = rbyidx[i];
-            s->nrels = nrelbyidx[i];
-        }
+        outs[nouts].f = f;
+        outs[nouts].secs = NULL;
+        outs[nouts].n = 0;
+        nouts++;
     }
-    free(rbyidx);
-    free(nrelbyidx);
+    if (nouts) {
+        IcfScanArg sa = { .l = l, .out = outs };
+        pool_parallel(icf_scan_task, &sa, nouts);
+    }
+    size_t n = 0;
+    for (size_t k = 0; k < nouts; k++) n += outs[k].n;
+    IcfSec *secs = n ? xmalloc(n * sizeof(IcfSec)) : NULL;
+    size_t off = 0;
+    for (size_t k = 0; k < nouts; k++) {
+        if (outs[k].n) memcpy(secs + off, outs[k].secs, outs[k].n * sizeof(IcfSec));
+        for (size_t j = 0; j < outs[k].n; j++)
+            secs[off + j].is->icf_idx = (int)(off + j);
+        off += outs[k].n;
+        free(outs[k].secs);
+    }
+    free(outs);
     if (n < 2) { free(secs); return; }
 
     size_t per = icf_chunk_per(n);
@@ -645,15 +708,12 @@ void icf_fold(Link *l) {
     memset(leader, 0xff, n * sizeof(size_t));
     for (size_t i = 0; i < n; i++) {
         size_t c = (size_t)cls[i];
-        if (leader[c] == SIZE_MAX) {
-            leader[c] = i;
-            continue;
-        }
-        IcfSec *a = &secs[i];
-        IcfSec *b = &secs[leader[c]];
-        if (!secs_equal(a, b, cls)) continue;
-        a->is->folded = 1;
-        a->is->folded_into = b->is;
+        if (leader[c] == SIZE_MAX) leader[c] = i;
+    }
+    {
+        IcfFoldArg fa = { .secs = secs, .cls = cls, .leader = leader,
+                          .n = n, .per = per };
+        pool_parallel(icf_fold_task, &fa, nchunks);
     }
 
     free(pairs);
