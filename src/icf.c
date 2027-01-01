@@ -330,10 +330,26 @@ static int secs_equal(const IcfSec *a, const IcfSec *b, const uint64_t *cls) {
 
 /* ---------- partition refinement ---------- */
 
+static int digest_less(const Digest *x, const Digest *y) {
+    if (x->a != y->a) return x->a < y->a;
+    return x->b < y->b;
+}
+
 typedef struct {
     uint64_t key;
     uint32_t idx;
 } SortKey;
+
+static const Digest *sort_dig;
+
+static int cmp_sort_digest(const void *pa, const void *pb) {
+    const SortKey *a = pa, *b = pb;
+    if (digest_less(&sort_dig[a->idx], &sort_dig[b->idx])) return -1;
+    if (digest_less(&sort_dig[b->idx], &sort_dig[a->idx])) return 1;
+    if (a->idx < b->idx) return -1;
+    if (a->idx > b->idx) return 1;
+    return 0;
+}
 
 static void radix_sort_keys(SortKey *a, SortKey *tmp, size_t n) {
     size_t *cnt = xmalloc(65536 * sizeof(size_t));
@@ -363,12 +379,18 @@ static size_t compress_classes(const Digest *dig, size_t n, uint64_t *cls,
         keys[i].idx = (uint32_t)i;
     }
     radix_sort_keys(keys, tmp, n);
+    sort_dig = dig;
     size_t nclasses = 0;
-    for (size_t i = 0; i < n; i++) {
-        int fresh = i == 0 || keys[i].key != keys[i - 1].key ||
-                    !digest_eq(&dig[keys[i].idx], &dig[keys[i - 1].idx]);
-        if (fresh) nclasses++;
-        cls[keys[i].idx] = nclasses - 1;
+    for (size_t i = 0; i < n; ) {
+        size_t j = i + 1;
+        while (j < n && keys[j].key == keys[i].key) j++;
+        if (j - i > 1) qsort(keys + i, j - i, sizeof(SortKey), cmp_sort_digest);
+        for (size_t k = i; k < j; k++) {
+            if (k == i || !digest_eq(&dig[keys[k].idx], &dig[keys[k - 1].idx]))
+                nclasses++;
+            cls[keys[k].idx] = nclasses - 1;
+        }
+        i = j;
     }
     return nclasses;
 }
