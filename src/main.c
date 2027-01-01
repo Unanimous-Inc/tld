@@ -950,6 +950,10 @@ static void select_registered(Link *l, InputFile *f) {
 static void flush_registered(Link *l, InputFile **batch, size_t n) {
     if (!n) return;
     sym_assign_batch(batch, n);
+    if (n <= 8) {
+        for (size_t i = 0; i < n; i++) sym_register_object(batch[i]);
+        return;
+    }
     pool_parallel(register_sym_task, batch, n);
 }
 
@@ -1050,7 +1054,9 @@ static int process_archive_once(Link *l, Archive *ar) {
                 cand[ncand++] = (WholeMember){ .ar = ar, .m = m };
             }
             free(seen);
-            if (ncand) {
+            if (ncand <= 8) {
+                for (size_t k = 0; k < ncand; k++) preparse_member_task(cand, k);
+            } else if (ncand) {
                 pool_parallel(preparse_member_task, cand, ncand);
             }
             free(cand);
