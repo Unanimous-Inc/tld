@@ -52,6 +52,68 @@ static size_t count_dynamic_entries(Link *l) {
     return n;
 }
 
+typedef struct {
+    Link *l;
+    uint32_t *nhashes;
+    uint32_t *hist;
+    Symbol **sorted;
+    uint32_t *shashes;
+    size_t n, nbuckets, per;
+} GnuHashArg;
+
+static void gnu_hash_count_chunk(void *arg, size_t ci) {
+    GnuHashArg *a = arg;
+    uint32_t *h = a->hist + ci * a->nbuckets;
+    memset(h, 0, a->nbuckets * sizeof(uint32_t));
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > a->n) end = a->n;
+    uint32_t mask = (uint32_t)(a->nbuckets - 1);
+    for (size_t i = start; i < end; i++) {
+        uint32_t hv = gnu_hash_str(sym_dyn_name(a->l->dynsyms[i]));
+        a->nhashes[i] = hv;
+        h[hv & mask]++;
+    }
+}
+
+static void gnu_hash_scatter_chunk(void *arg, size_t ci) {
+    GnuHashArg *a = arg;
+    uint32_t *h = a->hist + ci * a->nbuckets;
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > a->n) end = a->n;
+    uint32_t mask = (uint32_t)(a->nbuckets - 1);
+    for (size_t i = start; i < end; i++) {
+        uint32_t hv = a->nhashes[i];
+        size_t pos = h[hv & mask]++;
+        a->sorted[pos] = a->l->dynsyms[i];
+        a->shashes[pos] = hv;
+    }
+}
+
+typedef struct {
+    Symbol **syms;
+    const char **names;
+    uint32_t *lens;
+    uint32_t *hashes;
+    size_t n, per;
+} DynStrArg;
+
+static void dyn_str_hash_chunk(void *arg, size_t ci) {
+    DynStrArg *a = arg;
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > a->n) end = a->n;
+    for (size_t i = start; i < end; i++) {
+        Symbol *s = a->syms[i];
+        const char *nm = sym_dyn_name(s);
+        size_t len = nm == s->name ? s->name_len : strlen(nm);
+        a->names[i] = nm;
+        a->lens[i] = (uint32_t)len;
+        a->hashes[i] = (uint32_t)hash_bytes(nm, len);
+    }
+}
+
 static void gnu_hash_build(Link *l) {
     OutSection *os = l->os;
     size_t n = l->ndynsyms;
@@ -69,26 +131,52 @@ static void gnu_hash_build(Link *l) {
     l->gnu_nbucket = nbuckets;
     uint32_t bucket_mask = (uint32_t)(nbuckets - 1);
     uint32_t *nhashes = thread_alloc(n * sizeof(uint32_t));
-    uint32_t *bcounts = thread_alloc(nbuckets * sizeof(uint32_t));
-    memset(bcounts, 0, nbuckets * sizeof(uint32_t));
-    for (size_t i = 0; i < n; i++) {
-        uint32_t h = gnu_hash_str(sym_dyn_name(l->dynsyms[i]));
-        nhashes[i] = h;
-        bcounts[h & bucket_mask]++;
-    }
-    uint32_t *boffs = thread_alloc(nbuckets * sizeof(uint32_t));
-    uint32_t sum = 0;
-    for (size_t i = 0; i < nbuckets; i++) {
-        boffs[i] = sum;
-        sum += bcounts[i];
-    }
     Symbol **sorted = thread_alloc(n * sizeof(Symbol *));
     uint32_t *shashes = thread_alloc(n * sizeof(uint32_t));
-    for (size_t i = 0; i < n; i++) {
-        uint32_t h = nhashes[i];
-        size_t pos = boffs[h & bucket_mask]++;
-        sorted[pos] = l->dynsyms[i];
-        shashes[pos] = h;
+    size_t nparts = (size_t)pool_workers();
+    if (nparts < 1) nparts = 1;
+    if (nparts > 16) nparts = 16;
+    if (nparts > n) nparts = n ? n : 1;
+    size_t per = (n + nparts - 1) / nparts;
+    nparts = (n + per - 1) / per;
+    if (n >= 16384 && nparts > 1) {
+        uint32_t *hist = xmalloc(nparts * nbuckets * sizeof(uint32_t));
+        GnuHashArg ga = { .l = l, .nhashes = nhashes, .hist = hist,
+                          .sorted = sorted, .shashes = shashes,
+                          .n = n, .nbuckets = nbuckets, .per = per };
+        pool_parallel(gnu_hash_count_chunk, &ga, nparts);
+        size_t sum = 0;
+        for (size_t b = 0; b < nbuckets; b++) {
+            size_t total = 0;
+            for (size_t c = 0; c < nparts; c++) {
+                uint32_t v = hist[c * nbuckets + b];
+                hist[c * nbuckets + b] = (uint32_t)(sum + total);
+                total += v;
+            }
+            sum += total;
+        }
+        pool_parallel(gnu_hash_scatter_chunk, &ga, nparts);
+        free(hist);
+    } else {
+        uint32_t *bcounts = thread_alloc(nbuckets * sizeof(uint32_t));
+        memset(bcounts, 0, nbuckets * sizeof(uint32_t));
+        for (size_t i = 0; i < n; i++) {
+            uint32_t h = gnu_hash_str(sym_dyn_name(l->dynsyms[i]));
+            nhashes[i] = h;
+            bcounts[h & bucket_mask]++;
+        }
+        uint32_t *boffs = thread_alloc(nbuckets * sizeof(uint32_t));
+        uint32_t sum = 0;
+        for (size_t i = 0; i < nbuckets; i++) {
+            boffs[i] = sum;
+            sum += bcounts[i];
+        }
+        for (size_t i = 0; i < n; i++) {
+            uint32_t h = nhashes[i];
+            size_t pos = boffs[h & bucket_mask]++;
+            sorted[pos] = l->dynsyms[i];
+            shashes[pos] = h;
+        }
     }
     memcpy(l->dynsyms, sorted, n * sizeof(Symbol *));
     size_t maskwords = 1;
@@ -168,11 +256,35 @@ void dyn_prepare(Link *l) {
     if (l->opt.depaudit && *l->opt.depaudit) {
         l->depaudit_off = str_intern_add(&str, l->opt.depaudit, strlen(l->opt.depaudit));
     }
-    for (size_t i = 0; i < l->ndynsyms; i++) {
-        Symbol *s = l->dynsyms[i];
-        const char *nm = sym_dyn_name(s);
-        s->dynsym_idx = (int)(i + 1);
-        s->dynstr_off = str_intern_add(&str, nm, nm == s->name ? s->name_len : strlen(nm));
+    size_t nds = l->ndynsyms;
+    size_t dpn = (size_t)pool_workers();
+    if (dpn < 1) dpn = 1;
+    if (dpn > 16) dpn = 16;
+    if (dpn > nds) dpn = nds ? nds : 1;
+    size_t dper = (nds + dpn - 1) / dpn;
+    dpn = nds ? (nds + dper - 1) / dper : 1;
+    if (nds >= 16384 && dpn > 1) {
+        const char **names = xmalloc(nds * sizeof(const char *));
+        uint32_t *lens = xmalloc(nds * sizeof(uint32_t));
+        uint32_t *hashes = xmalloc(nds * sizeof(uint32_t));
+        DynStrArg da = { .syms = l->dynsyms, .names = names, .lens = lens,
+                         .hashes = hashes, .n = nds, .per = dper };
+        pool_parallel(dyn_str_hash_chunk, &da, dpn);
+        for (size_t i = 0; i < nds; i++) {
+            Symbol *s = l->dynsyms[i];
+            s->dynsym_idx = (int)(i + 1);
+            s->dynstr_off = str_intern_add_hashed(&str, names[i], lens[i], hashes[i]);
+        }
+        free(names);
+        free(lens);
+        free(hashes);
+    } else {
+        for (size_t i = 0; i < nds; i++) {
+            Symbol *s = l->dynsyms[i];
+            const char *nm = sym_dyn_name(s);
+            s->dynsym_idx = (int)(i + 1);
+            s->dynstr_off = str_intern_add(&str, nm, nm == s->name ? s->name_len : strlen(nm));
+        }
     }
     uint32_t rel_type = (l->machine == EM_AARCH64) ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
     size_t nrel = 0;
