@@ -811,8 +811,16 @@ static int archive_member_aliases_output(Archive *ar, ArchiveMember *m) {
 }
 
 /* Resolve a member to its parsed ELF object once and cache it on the member.
-   Non-thin member bytes stay in the mapped archive (no copy); big-endian
-   inputs and members whose backing file is the output are copied. */
+   Non-thin member bytes stay in the mapped archive (no copy), including
+   members that start at an unaligned offset on a host that tolerates
+   unaligned ELF struct loads; big-endian inputs and members whose backing
+   file is the output are copied. */
+#if defined(__x86_64__) || defined(__aarch64__)
+#define HOST_UNALIGNED_OK 1
+#else
+#define HOST_UNALIGNED_OK 0
+#endif
+
 static InputFile *archive_member_build(Archive *ar, ArchiveMember *m) {
     archive_member_ready(ar, m);
     if (m->size < 4 || memcmp(m->data, ELFMAG, 4) != 0) return NULL;
@@ -820,7 +828,7 @@ static InputFile *archive_member_build(Archive *ar, ArchiveMember *m) {
     int misaligned = ((uintptr_t)m->data & 7) != 0;
     InputFile *f = xcalloc(1, sizeof(InputFile));
     f->path = xstrdup(m->name);
-    if (be || misaligned || archive_member_aliases_output(ar, m)) {
+    if (be || (misaligned && !HOST_UNALIGNED_OK) || archive_member_aliases_output(ar, m)) {
         f->data = xmalloc(m->size);
         memcpy(f->data, m->data, m->size);
     } else {
