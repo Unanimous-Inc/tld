@@ -2531,11 +2531,12 @@ int main(int argc, char **argv) {
         }
         /* repeated paths share one mapping; flag them so it is released only
            after every input that still points at it has been expanded */
-        for (size_t k = 0; k < nspecs; k++) {
-            size_t c = canon[k], uses = 0;
-            for (size_t j = 0; j < nspecs; j++)
-                if (canon[j] == c) uses++;
-            if (uses > 1) mapitems[k].map_shared = 1;
+        if (nuniq) {
+            size_t *uses = xcalloc(nuniq, sizeof(size_t));
+            for (size_t k = 0; k < nspecs; k++) uses[canon[k]]++;
+            for (size_t k = 0; k < nspecs; k++)
+                if (uses[canon[k]] > 1) mapitems[k].map_shared = 1;
+            free(uses);
         }
         free(canon);
         free(uitems);
