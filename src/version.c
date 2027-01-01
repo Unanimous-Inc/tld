@@ -575,6 +575,9 @@ typedef struct {
     size_t ngwild;
     WildPat *lwild;
     size_t nlwild;
+    int gallfast;
+    uint64_t wc_mask[2048];
+    int32_t wc_idx[2048];
     WildAc ac;
 } VerMatcher;
 
@@ -646,8 +649,42 @@ static VersionNode *wild_match_node(const WildPat *w, size_t n, const char *name
     return NULL;
 }
 
+static VersionNode *wild_match_global_cached(VerMatcher *vm, const char *name,
+                                             uint64_t seen) {
+    size_t h = (size_t)((seen * 0x9E3779B97F4A7C15ULL) >> 53);
+    if (vm->wc_idx[h] >= 0 && vm->wc_mask[h] == seen) {
+        size_t i = (size_t)vm->wc_idx[h];
+        for (; i < vm->ngwild; i++) {
+            WildPat *w = &vm->gwild[i];
+            if (w->fast) {
+                if ((seen & w->segmask) != w->segmask) continue;
+                if (w->exact_contains) return w->node;
+            }
+            if (wild_pat_matches(w, name)) return w->node;
+        }
+        return NULL;
+    }
+    size_t first = vm->ngwild;
+    VersionNode *res = NULL;
+    for (size_t i = 0; i < vm->ngwild; i++) {
+        WildPat *w = &vm->gwild[i];
+        if (w->fast) {
+            if ((seen & w->segmask) != w->segmask) continue;
+            if (first == vm->ngwild) first = i;
+            if (w->exact_contains) { res = w->node; break; }
+        } else if (first == vm->ngwild) {
+            first = i;
+        }
+        if (wild_pat_matches(w, name)) { res = w->node; break; }
+    }
+    vm->wc_mask[h] = seen;
+    vm->wc_idx[h] = (int32_t)first;
+    return res;
+}
+
 static void ver_matcher_build(VerMatcher *vm, Link *l) {
     memset(vm, 0, sizeof(*vm));
+    for (size_t i = 0; i < 2048; i++) vm->wc_idx[i] = -1;
     size_t ng = 0, nl = 0;
     for (VersionNode *v = l->ver_nodes; v; v = v->next) {
         ng += v->nglobal;
@@ -675,6 +712,9 @@ static void ver_matcher_build(VerMatcher *vm, Link *l) {
     WildPat *lists[2] = { vm->gwild, vm->lwild };
     size_t counts[2] = { vm->ngwild, vm->nlwild };
     wild_ac_build(lists, counts, &vm->ac);
+    vm->gallfast = 1;
+    for (size_t i = 0; i < vm->ngwild; i++)
+        if (!vm->gwild[i].fast) { vm->gallfast = 0; break; }
 }
 
 typedef struct {
@@ -688,12 +728,18 @@ static void ver_task(void *arg, size_t si) {
     Link *l = va->l;
     VerMatcher *vm = va->vm;
     Symbol *s = l->sym_all[si];
+    if (si + 8 < l->nsym_all)
+        __builtin_prefetch(l->sym_all[si + 8], 0, 1);
+    if (si + 4 < l->nsym_all)
+        __builtin_prefetch(l->sym_all[si + 4]->name, 0, 1);
     if (s->state != 1 && s->state != 3 && s->state != 4) return;
-    const char *base;
-    size_t blen, vlen;
-    const char *ver;
-    int hidden;
-    if (split_symver(s->name, &base, &blen, &ver, &vlen, &hidden)) {
+    const char *at = memchr(s->name, '@', s->name_len);
+    if (at) {
+        const char *base = s->name;
+        size_t blen = (size_t)(at - s->name);
+        int hidden = at[1] == '@' ? 0 : 1;
+        const char *ver = at + (at[1] == '@' ? 2 : 1);
+        size_t vlen = (size_t)(s->name_len - (size_t)(ver - s->name));
         VersionNode *node = find_ver_node(l, ver, vlen);
         if (!node || node->index <= 0) {
             if (l->ver_nodes) {
@@ -718,8 +764,12 @@ static void ver_task(void *arg, size_t si) {
     VersionNode *matched = NULL;
     if (ge) matched = wild_match_node(vm->gwild, vm->ngwild, s->name, ge->order, seen);
     if (!matched && ge) matched = ge->node;
-    if (!matched && !le)
-        matched = wild_match_node(vm->gwild, vm->ngwild, s->name, UINT32_MAX, seen);
+    if (!matched && !le && !(vm->gallfast && seen == 0)) {
+        if (vm->gallfast)
+            matched = wild_match_global_cached(vm, s->name, seen);
+        else
+            matched = wild_match_node(vm->gwild, vm->ngwild, s->name, UINT32_MAX, seen);
+    }
     if (matched) {
         s->ver_idx = matched->index;
         s->ver_hidden = 0;
