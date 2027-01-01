@@ -1181,7 +1181,7 @@ static void ss_section_task(void *arg, size_t ci) {
             unsigned char c0 = (unsigned char)is->name[0];
             if (!(ss_first[c0 >> 6] & (1ULL << (c0 & 63)))) continue;
             StartStopRange *r = start_stop_find(is->name);
-            if (r) r->present = 1;
+            if (r) __atomic_store_n(&r->present, 1, __ATOMIC_RELAXED);
         }
     }
 }
