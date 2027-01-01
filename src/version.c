@@ -763,13 +763,13 @@ static void ver_task(void *arg, size_t si) {
                 va->flags[si] = 2;
                 return;
             }
-            s->ver_base = xstrndup(base, blen);
+            sym_ver_get(s)->base = xstrndup(base, blen);
             s->ver_idx = 0;
             s->ver_hidden = hidden;
             s->ver_local = 0;
             return;
         }
-        s->ver_base = xstrndup(base, blen);
+        sym_ver_get(s)->base = xstrndup(base, blen);
         s->ver_idx = node->index;
         s->ver_hidden = hidden;
         s->ver_local = 0;
@@ -844,7 +844,7 @@ void version_apply(Link *l) {
 }
 
 const char *sym_dyn_name(const Symbol *s) {
-    return s->ver_base ? s->ver_base : s->name;
+    return s->ver && s->ver->base ? s->ver->base : s->name;
 }
 
 static int dso_has_verdef_name(InputFile *dso, const char *want, uint32_t *hash) {
@@ -958,7 +958,7 @@ void version_prepare(Link *l, Buf *str) {
     if (next_idx >= 0x8000) die("too many version definitions");
     for (size_t i = 0; i < l->ndynsyms; i++) {
         Symbol *s = l->dynsyms[i];
-        if ((s->state != 2 && s->state != 4) || !s->dso_ver_name) continue;
+        if ((s->state != 2 && s->state != 4) || !s->ver || !s->ver->dso_name) continue;
         size_t di = 0;
         for (; di < ndsos; di++)
             if (dsos[di].dso == s->dso) break;
@@ -982,7 +982,7 @@ void version_prepare(Link *l, Buf *str) {
         }
         size_t vi = 0;
         for (; vi < nvers; vi++)
-            if (vers[vi].dso == s->dso && strcmp(vers[vi].name, s->dso_ver_name) == 0)
+            if (vers[vi].dso == s->dso && strcmp(vers[vi].name, s->ver->dso_name) == 0)
                 break;
         if (vi == nvers) {
             if (nvers == cvers) {
@@ -990,17 +990,17 @@ void version_prepare(Link *l, Buf *str) {
                 vers = xrealloc(vers, cvers * sizeof(*vers));
             }
             vers[nvers].dso = s->dso;
-            vers[nvers].name = s->dso_ver_name;
-            vers[nvers].hash = s->dso_ver_hash;
+            vers[nvers].name = s->ver->dso_name;
+            vers[nvers].hash = s->ver->hash;
             vers[nvers].name_off = (uint32_t)str->len;
-            buf_append_str(str, s->dso_ver_name);
+            buf_append_str(str, s->ver->dso_name);
             buf_append_u8(str, 0);
             if (next_idx >= 0x8000) die("too many version requirements");
             vers[nvers].index = (uint16_t)next_idx++;
             dsos[di].n++;
             nvers++;
         }
-        s->dso_ver_idx = vers[vi].index;
+        s->ver->idx = vers[vi].index;
     }
     if (l->os[OS_RELR].present && l->opt.pack_dyn_relocs) {
         static const char relr_ver[] = "GLIBC_ABI_DT_RELR";
@@ -1093,8 +1093,8 @@ void version_prepare(Link *l, Buf *str) {
             if (s->ver_idx > 0) {
                 val = (uint16_t)s->ver_idx;
                 if (s->ver_hidden) val |= 0x8000;
-            } else if (s->dso_ver_idx > 0) {
-                val = (uint16_t)s->dso_ver_idx;
+            } else if (s->ver && s->ver->idx > 0) {
+                val = s->ver->idx;
                 if (s->dso_ver_hidden) val |= 0x8000;
             } else if (s->visibility == STV_HIDDEN || s->ver_local) {
                 val = VER_NDX_LOCAL;
