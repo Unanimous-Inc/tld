@@ -977,10 +977,115 @@ typedef struct {
  * output section, then the work items are placed in ascending output-section
  * address order, so workers sweep the output image in address order instead
  * of jumping between output sections in input file order. */
+typedef struct {
+    Link *l;
+    size_t nos;
+    size_t *counts;
+    size_t *pos;
+    RelaWork *sorted;
+    size_t chunk;
+    size_t nwork;
+} SortWorkCtx;
+
+static void sort_count_task(void *arg, size_t idx) {
+    SortWorkCtx *c = (SortWorkCtx *)arg;
+    size_t a = idx * c->chunk;
+    size_t b = a + c->chunk;
+    if (b > c->nwork) b = c->nwork;
+    size_t *cnt = c->counts + idx * c->nos;
+    RelaWork *work = c->l->rela_work;
+    for (size_t w = a; w < b; w++) {
+        InputSection *target = work[w].rel->target;
+        if (target->discarded || target->folded || target->outsec < 0) continue;
+        if (!(target->flags & SHF_ALLOC)) continue;
+        cnt[target->outsec]++;
+    }
+}
+
+static void sort_scatter_task(void *arg, size_t idx) {
+    SortWorkCtx *c = (SortWorkCtx *)arg;
+    size_t a = idx * c->chunk;
+    size_t b = a + c->chunk;
+    if (b > c->nwork) b = c->nwork;
+    size_t *pos = c->pos + idx * c->nos;
+    RelaWork *work = c->l->rela_work;
+    for (size_t w = a; w < b; w++) {
+        InputSection *target = work[w].rel->target;
+        if (target->discarded || target->folded || target->outsec < 0) continue;
+        if (!(target->flags & SHF_ALLOC)) continue;
+        c->sorted[pos[target->outsec]++] = work[w];
+    }
+}
+
 static RelaWork *sort_rela_work(Link *l, size_t *n_out) {
     RelaWork *work = l->rela_work;
     size_t nwork = l->nrela_work;
-    size_t *counts = xcalloc((size_t)l->nos, sizeof(size_t));
+    size_t nos = (size_t)l->nos;
+    if (pool_workers() > 1 && nwork >= 16384) {
+        size_t nchunks = (size_t)pool_workers() * 4;
+        if (nchunks > nwork) nchunks = nwork;
+        size_t chunk = (nwork + nchunks - 1) / nchunks;
+        nchunks = (nwork + chunk - 1) / chunk;
+        size_t *ccounts = xcalloc(nchunks * nos, sizeof(size_t));
+        SortWorkCtx c = { .l = l, .nos = nos, .counts = ccounts, .chunk = chunk,
+                          .nwork = nwork };
+        pool_parallel(sort_count_task, &c, nchunks);
+        size_t *counts = xcalloc(nos, sizeof(size_t));
+        size_t n = 0;
+        for (size_t id = 0; id < nos; id++) {
+            size_t s = 0;
+            for (size_t cidx = 0; cidx < nchunks; cidx++)
+                s += ccounts[cidx * nos + id];
+            counts[id] = s;
+            n += s;
+        }
+        *n_out = n;
+        if (!n) {
+            free(ccounts);
+            free(counts);
+            return NULL;
+        }
+        size_t *order = xmalloc(nos * sizeof(size_t));
+        size_t no = 0;
+        for (size_t id = 0; id < nos; id++)
+            if (counts[id]) order[no++] = id;
+        for (size_t i = 1; i < no; i++) {
+            size_t id = order[i];
+            uint64_t va = l->os[id].vaddr;
+            size_t j = i;
+            while (j > 0 && l->os[order[j - 1]].vaddr > va) {
+                order[j] = order[j - 1];
+                j--;
+            }
+            order[j] = id;
+        }
+        size_t *base = xcalloc(nos, sizeof(size_t));
+        size_t at = 0;
+        for (size_t i = 0; i < no; i++) {
+            base[order[i]] = at;
+            at += counts[order[i]];
+        }
+        size_t *cpos = xmalloc(nchunks * nos * sizeof(size_t));
+        for (size_t id = 0; id < nos; id++) {
+            size_t cur = base[id];
+            for (size_t cidx = 0; cidx < nchunks; cidx++) {
+                cpos[cidx * nos + id] = cur;
+                cur += ccounts[cidx * nos + id];
+            }
+        }
+        RelaWork *sorted = xmalloc(n * sizeof(RelaWork));
+        c.counts = NULL;
+        c.pos = cpos;
+        c.sorted = sorted;
+        pool_parallel(sort_scatter_task, &c, nchunks);
+        free(cpos);
+        free(base);
+        free(order);
+        free(ccounts);
+        free(counts);
+        return sorted;
+    }
+    size_t *counts = xcalloc(nos, sizeof(size_t));
     size_t n = 0;
     for (size_t w = 0; w < nwork; w++) {
         InputSection *target = work[w].rel->target;
