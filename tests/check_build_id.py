@@ -61,13 +61,14 @@ def fast20(data):
 
 def fast_tree(data):
     n = len(data)
-    chunk = n // 4
-    parts = []
-    for i in range(4):
+    parts = 32
+    chunk = n // parts
+    hashes = []
+    for i in range(parts):
         off = chunk * i
-        end = off + chunk if i < 3 else n
-        parts.append(fast20(data[off:end]))
-    return fast20(b"".join(parts))
+        end = off + chunk if i < parts - 1 else n
+        hashes.append(fast20(data[off:end]))
+    return fast20(b"".join(hashes))
 
 def main():
     if len(sys.argv) != 3:

@@ -860,9 +860,10 @@ void symtab_prepare(Link *l);
 void build_id_prepare(Link *l);
 void package_metadata_prepare(Link *l);
 void build_id_finalize(Link *l);
+#define BUILD_ID_TREE_PARTS 32
 int build_id_tree_hash_applies(const Link *l);
 void build_id_tree_part(const uint8_t *p, size_t len, uint8_t out[20]);
-void build_id_tree_combine(const uint8_t parts[4][20], uint8_t out[20]);
+void build_id_tree_combine(const uint8_t parts[BUILD_ID_TREE_PARTS][20], uint8_t out[20]);
 void symtab_finalize(Link *l);
 void dyn_finalize(Link *l);
 void dyn_emit_sizes(Link *l);
