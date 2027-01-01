@@ -12,25 +12,6 @@ typedef struct {
 
 static TlsState TS;
 static pthread_mutex_t tls_mu = PTHREAD_MUTEX_INITIALIZER;
-static int is_tls_reloc(uint32_t type);
-
-int tls_reloc_type(uint32_t type) { return is_tls_reloc(type); }
-
-static int is_tls_reloc(uint32_t type) {
-    switch (type) {
-    case R_X86_64_GOTTPOFF:
-    case R_X86_64_TPOFF32:
-    case R_X86_64_TPOFF64:
-    case R_X86_64_DTPMOD64:
-    case R_X86_64_DTPOFF32:
-    case R_X86_64_DTPOFF64:
-    case R_X86_64_TLSGD:
-    case R_X86_64_TLSLD:
-        return 1;
-    default:
-        return 0;
-    }
-}
 
 static int is_tls_section(int outsec) {
     return outsec == OS_TDATA || outsec == OS_TBSS;
@@ -227,7 +208,7 @@ int tls_reloc_prescan(Link *l, InputFile *f, InputSection *target, const Elf64_R
                       int is_local, int is_abs, int is_zero, int weak_undef) {
     uint32_t type = ELF64_R_TYPE(r->r_info);
     uint32_t symidx = ELF64_R_SYM(r->r_info);
-    if (!is_tls_reloc(type)) return 0;
+    if (!tls_reloc_type(type)) return 0;
     if (type == R_X86_64_TPOFF32 || type == R_X86_64_TPOFF64 || type == R_X86_64_DTPOFF32)
         return 1;
     if (type == R_X86_64_TLSGD || type == R_X86_64_TLSLD) {
@@ -358,7 +339,7 @@ int tls_reloc_apply(Link *l, InputFile *f, InputSection *target, const Elf64_Rel
                     uint64_t P, int64_t A) {
     uint32_t type = ELF64_R_TYPE(r->r_info);
     uint32_t symidx = ELF64_R_SYM(r->r_info);
-    if (!is_tls_reloc(type)) return 0;
+    if (!tls_reloc_type(type)) return 0;
 
     uint64_t svaddr = 0;
     int defined = get_tls_vaddr(l, sym_isec, sym_value, is_local, is_zero, weak_undef, gs, &svaddr);
