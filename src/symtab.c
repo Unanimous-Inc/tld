@@ -69,23 +69,81 @@ static int name_sort_cmp(const void *pa, const void *pb) {
     return c;
 }
 
+typedef struct {
+    NameSort *src, *dst;
+    size_t *count;
+    size_t n, per, nch;
+    int shift;
+} RadixArg;
+
+static void radix_count_task(void *arg, size_t ci) {
+    RadixArg *r = arg;
+    size_t *count = r->count + ci * 65536;
+    memset(count, 0, 65536 * sizeof(size_t));
+    size_t start = ci * r->per;
+    size_t end = start + r->per;
+    if (end > r->n) end = r->n;
+    for (size_t i = start; i < end; i++)
+        count[(r->src[i].hash >> r->shift) & 0xffff]++;
+}
+
+static void radix_scatter_task(void *arg, size_t ci) {
+    RadixArg *r = arg;
+    size_t *count = r->count + ci * 65536;
+    size_t start = ci * r->per;
+    size_t end = start + r->per;
+    if (end > r->n) end = r->n;
+    for (size_t i = start; i < end; i++) {
+        uint16_t d = (uint16_t)((r->src[i].hash >> r->shift) & 0xffff);
+        r->dst[count[d]++] = r->src[i];
+    }
+}
+
 static void sort_name_hashes(NameSort *a, size_t n) {
     NameSort *b = xmalloc(n * sizeof(NameSort));
     NameSort *src = a, *dst = b;
-    size_t *count = xmalloc(65536 * sizeof(size_t));
+    /* Each chunk pays a 64K histogram and 64K serial prefix entries per
+       pass, so a chunk is only worth its own histogram once it has a
+       histogram's worth of keys. */
+    size_t nch = (size_t)pool_workers() * 2;
+    if (nch > 1 && nch > n / 65536) nch = n / 65536;
+    if (nch < 1) nch = 1;
+    size_t per = (n + nch - 1) / nch;
+    if (!per) per = 1;
+    nch = (n + per - 1) / per;
+    size_t *count = nch > 1 ? xmalloc(nch * 65536 * sizeof(size_t)) : NULL;
     for (int shift = 0; shift < 32; shift += 16) {
-        memset(count, 0, 65536 * sizeof(size_t));
-        for (size_t i = 0; i < n; i++)
-            count[(src[i].hash >> shift) & 0xffff]++;
-        size_t sum = 0;
-        for (int k = 0; k < 65536; k++) {
-            size_t c = count[k];
-            count[k] = sum;
-            sum += c;
-        }
-        for (size_t i = 0; i < n; i++) {
-            uint16_t d = (uint16_t)((src[i].hash >> shift) & 0xffff);
-            dst[count[d]++] = src[i];
+        if (nch > 1) {
+            RadixArg ra = { .src = src, .dst = dst, .count = count,
+                            .n = n, .per = per, .nch = nch, .shift = shift };
+            pool_parallel(radix_count_task, &ra, nch);
+            uint64_t sum = 0;
+            for (int k = 0; k < 65536; k++) {
+                uint64_t at = sum;
+                for (size_t ci = 0; ci < nch; ci++) {
+                    size_t c = count[ci * 65536 + k];
+                    count[ci * 65536 + k] = (size_t)at;
+                    at += c;
+                }
+                sum = at;
+            }
+            pool_parallel(radix_scatter_task, &ra, nch);
+        } else {
+            size_t *cnt = xmalloc(65536 * sizeof(size_t));
+            memset(cnt, 0, 65536 * sizeof(size_t));
+            for (size_t i = 0; i < n; i++)
+                cnt[(src[i].hash >> shift) & 0xffff]++;
+            size_t sum = 0;
+            for (int k = 0; k < 65536; k++) {
+                size_t c = cnt[k];
+                cnt[k] = sum;
+                sum += c;
+            }
+            for (size_t i = 0; i < n; i++) {
+                uint16_t d = (uint16_t)((src[i].hash >> shift) & 0xffff);
+                dst[cnt[d]++] = src[i];
+            }
+            free(cnt);
         }
         NameSort *t = src; src = dst; dst = t;
     }
