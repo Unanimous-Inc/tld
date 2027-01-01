@@ -22,7 +22,8 @@ static __thread ArenaChunk *arena_cur;
 static ArenaChunk *arena_new_chunk(size_t need) {
     if (need > SIZE_MAX - sizeof(ArenaChunk) - 2 * ARENA_PAGE)
         die("out of memory allocating %zu bytes", need);
-    size_t cap = need > ARENA_CHUNK ? need : ARENA_CHUNK;
+    size_t max_default = ARENA_CHUNK - sizeof(ArenaChunk);
+    size_t cap = need > max_default ? need : max_default;
     size_t keep = ALIGN_UP(sizeof(ArenaChunk) + cap, ARENA_PAGE);
     uint8_t *raw = mmap(NULL, keep + ARENA_PAGE, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
