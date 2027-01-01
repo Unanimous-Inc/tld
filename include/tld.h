@@ -281,6 +281,14 @@ typedef struct InputSection {
     const uint8_t *data;
     InputFile *file;
     uint64_t out_off;     /* offset within output section */
+    uint64_t align;
+    uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
+    struct InputSection *folded_into;
+    uint64_t *merge_map;  /* SHF_MERGE entry -> carrier offset */
+    uint64_t *merge_orig; /* SHF_STRINGS: entry start offsets, sorted */
+    struct InputSection *merge_carrier;
+    uint64_t entsize;
+    uint32_t *reloc_sec;  /* matching SHT_RELA section index, -1 if none */
     uint32_t type;
     int32_t outsec;       /* OutSecId or -1 */
     uint32_t discarded : 1;
@@ -288,16 +296,8 @@ typedef struct InputSection {
     uint32_t address_taken : 1; /* ICF safe-mode address significance */
     uint32_t folded : 1;  /* removed by ICF, address aliases folded_into */
     uint32_t : 28;
-    uint32_t align;
-    uint64_t copy_size;   /* bytes to copy (eh_frame trims terminator) */
-    struct InputSection *folded_into;
-    uint64_t *merge_map;  /* SHF_MERGE entry -> carrier offset */
-    uint64_t *merge_orig; /* SHF_STRINGS: entry start offsets, sorted */
-    struct InputSection *merge_carrier;
-    uint64_t entsize;
     uint32_t merge_n;
     uint32_t merge_entsize;
-    uint32_t *reloc_sec;  /* matching SHT_RELA section index, -1 if none */
     int index;
     int relsec;           /* matching SHT_RELA section index, -1 if none */
     int icf_idx;          /* index in ICF worklist, -1 if not eligible */
