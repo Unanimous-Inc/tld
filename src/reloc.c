@@ -946,6 +946,7 @@ static void apply_prep_task(void *arg, size_t idx) {
     tab[2] = APPLY_UNRESOLVED;
     uint64_t plt_base = L->os[OS_PLT].vaddr;
     uint64_t got_base = L->os[OS_GOT].vaddr;
+    int got_tag = (got_base & 1) == 0; /* low bit carries the relax flag */
     for (size_t i = 1; i < n; i++) {
         if (i + 24 < n) {
             size_t j = i + 24;
@@ -977,7 +978,7 @@ static void apply_prep_task(void *arg, size_t idx) {
                     s32 = (gs->state == 1 && gs->plt_idx >= 0)
                         ? plt_base + 16 * (uint64_t)(gs->plt_idx + 1) : s64;
                 }
-                if (gs->got_idx >= 0) {
+                if (got_tag && gs->got_idx >= 0) {
                     int relaxable = (gs->state == 1 || gs->state == 3) &&
                         !gs->is_copy &&
                         (!L->opt.shared || gs->binding == STB_LOCAL ||
@@ -1000,7 +1001,7 @@ static void apply_prep_task(void *arg, size_t idx) {
                         (isec->discarded || isec->outsec >= 0)) {
                         s32 = s64 = isec->discarded ? 0
                             : L->os[isec->outsec].vaddr + isec->out_off + es->st_value;
-                        if (f->local_got && f->local_got[i] >= 0)
+                        if (got_tag && f->local_got && f->local_got[i] >= 0)
                             gval = (got_base + 8 * (uint64_t)f->local_got[i]) | 1;
                     }
                 }
