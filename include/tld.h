@@ -361,6 +361,8 @@ struct InputFile {
     const char *strtab;
     size_t strtab_size;
     Symbol **symmap;      /* per-symtab global symbol */
+    uint64_t *sym_hashes; /* per-symtab name hash, filled at parse */
+    uint32_t *sym_lens;   /* per-symtab name length */
     uint64_t *apply_syms; /* reloc apply table: 3 targets per symtab index */
     int *local_got;       /* per-symtab index, -1 unset */
     int *local_plt;
