@@ -1783,6 +1783,148 @@ for i in $(seq 1 100); do
 done
 check deterministic_weak_undef 0 $((1 - detwk_ok))
 
+# Parallel registration must not let worker order pick the winning common
+# symbol type, absolute symbol definition, or versioned definition.
+mkdir -p "$OUT/detcm"
+printf 'int det_common_sym;\n' > "$OUT/detcm/c1.c"
+printf 'int det_common_sym;\n' > "$OUT/detcm/c2.c"
+"$GCC" -fcommon -c -O1 "$OUT/detcm/c1.c" -o "$OUT/detcm/c1.o"
+"$GCC" -fcommon -c -O1 "$OUT/detcm/c2.c" -o "$OUT/detcm/c2.o"
+python3 - "$OUT/detcm/c2.o" <<'PYEOF'
+import struct, sys
+p = sys.argv[1]
+d = bytearray(open(p, "rb").read())
+shoff, = struct.unpack_from("<Q", d, 40)
+shentsize, shnum, shstrndx = struct.unpack_from("<HHH", d, 58)
+shdrs = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+shstr = d[shdrs[shstrndx][4]:shdrs[shstrndx][4] + shdrs[shstrndx][5]]
+def secname(i):
+    off = shdrs[i][0]
+    return shstr[off:shstr.find(b"\0", off)].decode()
+symi = next(i for i in range(shnum) if secname(i) == ".symtab")
+stri = next(i for i in range(shnum) if secname(i) == ".strtab")
+sym, st = shdrs[symi], shdrs[stri]
+strtab = d[st[4]:st[4] + st[5]]
+for i in range(sym[5] // sym[9]):
+    off = sym[4] + i * sym[9]
+    nameoff, info = struct.unpack_from("<IB", d, off)
+    if strtab[nameoff:strtab.find(b"\0", nameoff)].decode() == "det_common_sym":
+        d[off + 4] = (info & 0xf0) | 0
+        open(p, "wb").write(d)
+        break
+PYEOF
+printf 'extern int det_common_sym;\nint main(void) { return det_common_sym != 0; }\n' > "$OUT/detcm/cm_main.c"
+"$GCC" -c -O1 -fno-common "$OUT/detcm/cm_main.c" -o "$OUT/detcm/cm_main.o"
+for i in $(seq 1 16); do
+    printf 'int det_cm_fill_%d = %d;\n' "$i" "$i" > "$OUT/detcm/f$i.c"
+    "$GCC" -c -O1 "$OUT/detcm/f$i.c" -o "$OUT/detcm/f$i.o"
+done
+"$GCC" -c tests/progs/start.s -o "$OUT/detcm/start.o"
+"$TLD" -static --threads 4 -o "$OUT/detcm/ref" "$OUT/detcm/start.o" \
+    "$OUT/detcm/cm_main.o" "$OUT/detcm/c1.o" "$OUT/detcm/c2.o" "$OUT/detcm"/f*.o
+detcm_ok=1
+for i in $(seq 1 100); do
+    "$TLD" -static --threads 4 -o "$OUT/detcm/out" "$OUT/detcm/start.o" \
+        "$OUT/detcm/cm_main.o" "$OUT/detcm/c1.o" "$OUT/detcm/c2.o" "$OUT/detcm"/f*.o
+    if ! cmp -s "$OUT/detcm/ref" "$OUT/detcm/out"; then detcm_ok=0; break; fi
+done
+check deterministic_common_type 0 $((1 - detcm_ok))
+
+cat > "$OUT/detcm/abs.s" <<'SEOF'
+.globl det_abs_sym
+.set det_abs_sym, 0x1234
+SEOF
+printf 'int det_abs_sym = 5;\n' > "$OUT/detcm/abs_b.c"
+printf 'extern int det_abs_sym;\nint main(void) { return det_abs_sym == 5 ? 0 : 1; }\n' > "$OUT/detcm/abs_main.c"
+"$GCC" -c "$OUT/detcm/abs.s" -o "$OUT/detcm/abs.o"
+"$GCC" -c -O1 "$OUT/detcm/abs_b.c" -o "$OUT/detcm/abs_b.o"
+"$GCC" -c -O1 "$OUT/detcm/abs_main.c" -o "$OUT/detcm/abs_main.o"
+"$TLD" -static --threads 4 --allow-multiple-definition -o "$OUT/detcm/abs_ref" \
+    "$OUT/detcm/start.o" "$OUT/detcm/abs_main.o" "$OUT/detcm/abs.o" \
+    "$OUT/detcm/abs_b.o" "$OUT/detcm"/f*.o
+detabs_ok=1
+for i in $(seq 1 100); do
+    "$TLD" -static --threads 4 --allow-multiple-definition -o "$OUT/detcm/abs_out" \
+        "$OUT/detcm/start.o" "$OUT/detcm/abs_main.o" "$OUT/detcm/abs.o" \
+        "$OUT/detcm/abs_b.o" "$OUT/detcm"/f*.o
+    if ! cmp -s "$OUT/detcm/abs_ref" "$OUT/detcm/abs_out"; then detabs_ok=0; break; fi
+done
+check deterministic_abs_definition 0 $((1 - detabs_ok))
+
+cat > "$OUT/detcm/wabs.s" <<'SEOF'
+.weak det_wabs_sym
+.set det_wabs_sym, 0x1234
+SEOF
+printf '__attribute__((weak)) int det_wabs_sym = 5;\n' > "$OUT/detcm/wdef.c"
+printf 'extern int det_wabs_sym;\nint main(void) { return det_wabs_sym == 5 ? 0 : 1; }\n' > "$OUT/detcm/wabs_main.c"
+"$GCC" -c "$OUT/detcm/wabs.s" -o "$OUT/detcm/wabs.o"
+"$GCC" -c -O1 "$OUT/detcm/wdef.c" -o "$OUT/detcm/wdef.o"
+"$GCC" -c -O1 "$OUT/detcm/wabs_main.c" -o "$OUT/detcm/wabs_main.o"
+detwabs_ok=1
+for oi in 1 2; do
+    if [ "$oi" -eq 1 ]; then
+        first="$OUT/detcm/wabs.o"; second="$OUT/detcm/wdef.o"
+    else
+        first="$OUT/detcm/wdef.o"; second="$OUT/detcm/wabs.o"
+    fi
+    if ! "$TLD" -static --threads 4 -o "$OUT/detcm/wabs_ref" "$OUT/detcm/start.o" \
+        "$OUT/detcm/wabs_main.o" "$first" "$second" "$OUT/detcm"/f*.o; then
+        detwabs_ok=0; break
+    fi
+    readelf -sW "$OUT/detcm/wabs_ref" > "$OUT/detcm/wabs_syms.txt"
+    if [ "$oi" -eq 1 ]; then
+        if ! awk '$8 == "det_wabs_sym" && $7 == "ABS" && $2 == "0000000000001234" {found=1} END {exit !found}' "$OUT/detcm/wabs_syms.txt"; then
+            detwabs_ok=0; break
+        fi
+    else
+        if ! awk '$8 == "det_wabs_sym" && $7 ~ /^[0-9]+$/ {found=1} END {exit !found}' "$OUT/detcm/wabs_syms.txt"; then
+            detwabs_ok=0; break
+        fi
+    fi
+    for i in $(seq 1 100); do
+        if ! "$TLD" -static --threads 4 -o "$OUT/detcm/wabs_out" "$OUT/detcm/start.o" \
+            "$OUT/detcm/wabs_main.o" "$first" "$second" "$OUT/detcm"/f*.o; then
+            detwabs_ok=0; break 2
+        fi
+        if ! cmp -s "$OUT/detcm/wabs_ref" "$OUT/detcm/wabs_out"; then
+            detwabs_ok=0; break 2
+        fi
+    done
+done
+check deterministic_weak_abs_order 0 $((1 - detwabs_ok))
+
+cat > "$OUT/detcm/v1.s" <<'SEOF'
+.section .text
+.globl det_ver_v1
+.type det_ver_v1, @function
+det_ver_v1:
+  mov $1, %eax
+  ret
+.symver det_ver_v1, det_ver_fn@V1
+SEOF
+cat > "$OUT/detcm/v2.s" <<'SEOF'
+.section .text
+.globl det_ver_v2
+.type det_ver_v2, @function
+det_ver_v2:
+  mov $2, %eax
+  ret
+.symver det_ver_v2, det_ver_fn@V2
+SEOF
+printf 'extern int det_ver_fn(void);\nint main(void) { return det_ver_fn() == 1 ? 0 : 1; }\n' > "$OUT/detcm/ver_main.c"
+"$GCC" -c "$OUT/detcm/v1.s" -o "$OUT/detcm/v1.o"
+"$GCC" -c "$OUT/detcm/v2.s" -o "$OUT/detcm/v2.o"
+"$GCC" -c -O1 "$OUT/detcm/ver_main.c" -o "$OUT/detcm/ver_main.o"
+"$TLD" -static --threads 4 -o "$OUT/detcm/ver_ref" "$OUT/detcm/start.o" \
+    "$OUT/detcm/ver_main.o" "$OUT/detcm/v1.o" "$OUT/detcm/v2.o" "$OUT/detcm"/f*.o
+detver_ok=1
+for i in $(seq 1 100); do
+    "$TLD" -static --threads 4 -o "$OUT/detcm/ver_out" "$OUT/detcm/start.o" \
+        "$OUT/detcm/ver_main.o" "$OUT/detcm/v1.o" "$OUT/detcm/v2.o" "$OUT/detcm"/f*.o
+    if ! cmp -s "$OUT/detcm/ver_ref" "$OUT/detcm/ver_out"; then detver_ok=0; break; fi
+done
+check deterministic_version_choice 0 $((1 - detver_ok))
+
 # --fork / --no-fork
 "$TLD" -pie --dynamic-linker "$DL" --fork -o "$OUT/fork_on" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
 check fork_on "$("$OUT/fork_on")" "hello from tld"
