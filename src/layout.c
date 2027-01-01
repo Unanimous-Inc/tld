@@ -9,27 +9,6 @@
 #ifndef MADV_POPULATE_WRITE
 #define MADV_POPULATE_WRITE 23
 #endif
-
-/* The output is a sparse file: a large .bss, or a fixed-address gap, leaves
-   file offsets that no section occupies. Prefault only the page ranges that
-   copy tasks actually write, in parallel, so those gaps stay holes while the
-   pages that will be written take one batched populate instead of a separate
-   write fault from whichever thread reaches them first. */
-typedef struct {
-    uint8_t *base;
-    size_t off;
-    size_t len;
-} PrefaultRange;
-
-typedef struct {
-    PrefaultRange *ranges;
-} PrefaultWork;
-
-static void prefault_task(void *arg, size_t idx) {
-    PrefaultWork *w = arg;
-    PrefaultRange *r = &w->ranges[idx];
-    madvise(r->base + r->off, r->len, MADV_POPULATE_WRITE);
-}
 #endif
 
 static void add_insec(OutSection *os, InputSection *is) {
@@ -837,7 +816,47 @@ static void add_copy_task(CopyTask **tasks, size_t *n, size_t *cap, CopyTask t) 
     (*tasks)[(*n)++] = t;
 }
 
+#ifdef __linux__
+/* Prefault the pages a task will write right before it writes them, so the
+   populated pages are the ones the worker is about to touch and cannot be
+   reclaimed between planning and the write pass. */
+static void prefault_range(Link *l, uint64_t off, uint64_t len) {
+    if (!l->outbuf_mapped || !len || l->file_size < (1u << 20)) return;
+    size_t mapsize = (size_t)l->file_size;
+    if (off >= mapsize) return;
+    if (len > mapsize - off) len = mapsize - off;
+    size_t lo = (size_t)off & ~(size_t)(PAGE_SIZE - 1);
+    size_t hi = ALIGN_UP((size_t)off + (size_t)len, PAGE_SIZE);
+    if (hi > mapsize) hi = ALIGN_UP(mapsize, PAGE_SIZE);
+    if (lo < hi) madvise(l->outbuf + lo, hi - lo, MADV_POPULATE_WRITE);
+}
+
+static void prefault_copy_task(Link *l, const CopyTask *t) {
+    if (t->src) {
+        prefault_range(l, t->dst_off, t->len);
+        return;
+    }
+    OutSection *o = &l->os[t->sec_id];
+    if (t->gen) {
+        prefault_range(l, o->offset, o->gen.len);
+        return;
+    }
+    if (t->end <= t->start) return;
+    InputSection *first = o->ins[t->start];
+    InputSection *last = o->ins[t->end - 1];
+    uint64_t lo = o->offset + first->out_off;
+    uint64_t hi = o->offset + last->out_off + last->copy_size;
+    if (hi > lo) prefault_range(l, lo, hi - lo);
+}
+#else
+static void prefault_copy_task(Link *l, const CopyTask *t) {
+    (void)l;
+    (void)t;
+}
+#endif
+
 void copy_task_exec(Link *l, const CopyTask *t) {
+    prefault_copy_task(l, t);
     if (t->src) {
         memcpy(l->outbuf + t->dst_off, t->src, t->len);
         return;
@@ -861,78 +880,9 @@ static void copy_task(void *arg, size_t idx) {
     copy_task_exec(w->l, &w->tasks[idx]);
 }
 
-#ifdef __linux__
-typedef struct {
-    size_t lo, hi;
-} PrefaultSpan;
-
-static int prefault_span_cmp(const void *a, const void *b) {
-    const PrefaultSpan *x = a, *y = b;
-    return x->lo < y->lo ? -1 : x->lo > y->lo ? 1 : 0;
-}
-
-static void prefault_written_ranges(Link *l, size_t mapsize, size_t workers) {
-    size_t cap = l->nos + l->nerels + 4, nspan = 0;
-    PrefaultSpan *spans = xmalloc(cap * sizeof(PrefaultSpan));
-    size_t hdr_end = sizeof(Elf64_Ehdr) + (size_t)l->nphdr * sizeof(Elf64_Phdr);
-    if (hdr_end > mapsize) hdr_end = mapsize;
-    if (hdr_end) spans[nspan++] = (PrefaultSpan){ 0, hdr_end };
-    if (l->shnum && l->shoff < mapsize) {
-        size_t sh_end = l->shoff + (size_t)l->shnum * sizeof(Elf64_Shdr);
-        if (sh_end > mapsize) sh_end = mapsize;
-        if (sh_end > l->shoff) spans[nspan++] = (PrefaultSpan){ l->shoff, sh_end };
-    }
-    for (int id = 0; id < l->nos; id++) {
-        OutSection *o = &l->os[id];
-        if (!o->present || o->detached || o->type == SHT_NOBITS || o->size == 0) continue;
-        if (o->offset >= mapsize) continue;
-        size_t end = o->offset + o->size;
-        if (end > mapsize) end = mapsize;
-        if (end > o->offset) spans[nspan++] = (PrefaultSpan){ o->offset, end };
-    }
-    for (size_t i = 0; i < l->nerels; i++) {
-        EmitRelSec *e = &l->erels[i];
-        if (!e->size || e->offset >= mapsize) continue;
-        size_t end = e->offset + e->size;
-        if (end > mapsize) end = mapsize;
-        if (end > e->offset) spans[nspan++] = (PrefaultSpan){ e->offset, end };
-    }
-    qsort(spans, nspan, sizeof(PrefaultSpan), prefault_span_cmp);
-    size_t max_slice = 2u << 20;
-    if (max_slice < mapsize / (workers * 4)) max_slice = mapsize / (workers * 4);
-    max_slice = ALIGN_UP(max_slice, PAGE_SIZE);
-    size_t nrange = 0, rcap = nspan + 1;
-    PrefaultRange *ranges = xmalloc(rcap * sizeof(PrefaultRange));
-    for (size_t i = 0; i < nspan; ) {
-        size_t lo = spans[i].lo, hi = spans[i].hi;
-        size_t j = i + 1;
-        while (j < nspan && spans[j].lo <= hi) {
-            if (spans[j].hi > hi) hi = spans[j].hi;
-            j++;
-        }
-        lo &= ~(size_t)(PAGE_SIZE - 1);
-        for (size_t p = lo; p < hi; p += max_slice) {
-            size_t len = hi - p < max_slice ? hi - p : max_slice;
-            if (nrange == rcap) {
-                rcap *= 2;
-                ranges = xrealloc(ranges, rcap * sizeof(PrefaultRange));
-            }
-            ranges[nrange++] = (PrefaultRange){ .base = l->outbuf, .off = p, .len = len };
-        }
-        i = j;
-    }
-    free(spans);
-    if (nrange) {
-        PrefaultWork w = { .ranges = ranges };
-        pool_parallel(prefault_task, &w, nrange);
-    }
-    free(ranges);
-}
-#endif
-
 static void outbuf_open(Link *l) {
     size_t mapsize = l->file_size ? l->file_size : 1;
-    int mapped_ok = 0;
+    l->outbuf_mapped = 0;
     if (!l->opt.output) {
         l->out_fd = -1;
         l->outbuf = xcalloc(1, mapsize);
@@ -964,7 +914,7 @@ static void outbuf_open(Link *l) {
                     l->outbuf = buf;
                     l->out_fd = -1;
                     mapped = 1;
-                    mapped_ok = 1;
+                    l->outbuf_mapped = 1;
                 }
             }
             if (!mapped) {
@@ -981,8 +931,11 @@ static void outbuf_open(Link *l) {
     l->outbuf_size = l->file_size;
 
 #ifdef __linux__
-    if (mapped_ok && l->file_size >= (1u << 20)) {
-        prefault_written_ranges(l, mapsize, (size_t)pool_workers());
+    if (l->outbuf_mapped && l->file_size >= (1u << 20)) {
+        size_t hdr_end = sizeof(Elf64_Ehdr) + (size_t)l->nphdr * sizeof(Elf64_Phdr);
+        prefault_range(l, 0, hdr_end);
+        if (l->shnum && l->shoff < l->file_size)
+            prefault_range(l, l->shoff, (size_t)l->shnum * sizeof(Elf64_Shdr));
     }
 #endif
 }
