@@ -55,7 +55,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | Symbol versioning / version scripts | `--version-script`, `.gnu.version*` | [x] | `--version-script`, `.gnu.version`, `.gnu.version_d`, `.gnu.version_r` (version requirements for imports from versioned DSOs); global patterns export matching defined symbols to `.dynsym`; `.symver` aliases |
 | TLS | `PT_TLS`, `TPOFF*`, `GOTTPOFF`, `DTPMOD*` | [x] | `.tdata`/`.tbss` mapped into `PT_TLS`; `TPOFF32/64`, `GOTTPOFF`, `DTPMOD64`, `DTPOFF32/64`; static IE and LE models |
 | IFUNC | `STT_GNU_IFUNC`, `IRELATIVE` | [x] | global and local `STT_GNU_IFUNC` symbols resolve through PLT/GOT/data `R_X86_64_IRELATIVE` relocations; resolver address kept in symbol value |
-| Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | the default build-id is an opaque 20-byte digest from a fast 4-lane multiply hash (like mold's BLAKE3 default), hashing the image directly below 4 MiB and using a four-part tree hash at or above 4 MiB; md5/sha1/sha256 compute the named digest over the zeroed image; fast is the 32-byte fast hash; uuid is v4-shaped; HEXSTRING emitted verbatim (mold build-id) |
+| Build ID | `--build-id[=none,md5,sha1,sha256,fast,uuid,HEXSTRING]` | [x] | like mold, md5/sha1/sha256/fast select the digest width of an opaque fast build-id (a 4-lane multiply hash, not the named literal digest): md5 16 bytes, default/sha1 20 bytes, sha256/fast 32 bytes over the zeroed image, hashing the image directly below 4 MiB and using a four-part tree hash at or above 4 MiB; literal md5/sha1/sha256 digests are not emitted; uuid is v4-shaped; HEXSTRING emitted verbatim (mold build-id) |
 | Packed relative relocations | `--pack-dyn-relocs=[relr,android,android+relr,none]`, `-z pack-relative-relocs` | [x] | DT_RELR/DT_RELRSZ/DT_RELRENT bitmap encoding in `.relr.dyn`; `relr` and `none` supported, Android APS2 not |
 | RELRO | `-z relro` / `-z norelro` | [x] | PT_GNU_RELRO emitted by default |
 | Executable stack control | `-z execstack`, `-z noexecstack`, `-z execstack-noerror`, `-z execstack-if-needed` | [x] | PT_GNU_STACK RW by default; `-z execstack`/`-z execstack-noerror` add PF_X, `-z noexecstack` forces RW, `-z execstack-if-needed` adds PF_X when an object marks `.note.GNU-stack` executable (mold execstack) |
@@ -113,7 +113,7 @@ Status legend: `[x]` implemented in C `tld`, `[ ]` not yet.
 | `--rosegment`, `--no-rosegment` | [x]/[x] | separate R and RX segments; `--no-rosegment` merges them into one RX segment |
 | `-z separate-loadable-segments`, `-z separate-code`, `-z noseparate-code` | [x]/[x]/[x] | separate 3 LOAD segments; `noseparate-code` merges RO and code into 2 LOAD segments |
 | `-z max-page-size=VALUE`, `-z common-page-size=VALUE`, `-z stack-size=VALUE` | [x] | max page size sets LOAD p_align and alignment, common page size sets segment spacing, stack size fills PT_GNU_STACK p_memsz |
-| `--build-id[=...]`, `--no-build-id` | [x] | fast digest emitted |
+| `--build-id[=...]`, `--no-build-id` | [x] | opaque fast digest emitted; styles select width as mold does |
 | `--package-metadata=...` | [x] | percent-decoded JSON embedded in a `.note.package` section (FDO, type 0x70000001) |
 | `--insert-timestamp` (Windows) | n/a | |
 | `--shuffle-sections[=SEED]`, `--reverse-sections` | [x] | deterministic shuffle per seed; reverse flips input section order |

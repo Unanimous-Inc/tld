@@ -1377,13 +1377,8 @@ typedef struct {
     DynWrite *dw;
     _Atomic size_t pending[4];
     uint8_t hash_parts[4][20];
-    int hash_mode;          /* 0 none, 1 quarter tree, 2 stream sha1 */
+    int hash_mode;          /* 0 none, 1 quarter tree */
     size_t ntasks;
-    unsigned char *item_done;
-    pthread_mutex_t hash_mu;
-    size_t hash_cursor;
-    size_t hash_first;
-    Sha1Stream hash_stream;
 } FuseCtx;
 
 static void copy_task_range(Link *l, const CopyTask *t, uint64_t *lo, uint64_t *hi) {
@@ -1422,8 +1417,6 @@ static void fused_region_task(void *arg, size_t idx) {
     FuseCtx *c = arg;
     size_t ti = c->order[idx];
     fuse_item_run(c, ti);
-    if (c->hash_mode == 2)
-        __atomic_store_n(&c->item_done[ti], 1, __ATOMIC_RELEASE);
 }
 
 static void hash_quarter(FuseCtx *c, size_t ch) {
@@ -1434,38 +1427,11 @@ static void hash_quarter(FuseCtx *c, size_t ch) {
     build_id_tree_part(l->outbuf + start, len, c->hash_parts[ch]);
 }
 
-/* Advance the streaming SHA-1 over every byte that is now final: the
-   address-sorted task list marks where the first unfinished region starts,
-   so everything before it has been written and headers/eh_frame are done. */
-static void stream_advance(FuseCtx *c) {
-    Link *l = c->l;
-    while (c->hash_first < c->ntasks &&
-           __atomic_load_n(&c->item_done[c->order[c->hash_first]], __ATOMIC_ACQUIRE))
-        c->hash_first++;
-    size_t limit = c->hash_first < c->ntasks
-                       ? (size_t)c->items[c->order[c->hash_first]].lo
-                       : (size_t)l->file_size;
-    if (limit > (size_t)l->file_size) limit = (size_t)l->file_size;
-    if (limit > c->hash_cursor) {
-        sha1_stream_update(&c->hash_stream, l->outbuf + c->hash_cursor,
-                           limit - c->hash_cursor);
-        c->hash_cursor = limit;
-    }
-}
-
 static void overlap_task(void *arg, size_t idx) {
     FuseCtx *c = arg;
     Link *l = c->l;
     size_t ti = c->order[idx];
     fuse_item_run(c, ti);
-    if (c->hash_mode == 2) {
-        __atomic_store_n(&c->item_done[ti], 1, __ATOMIC_RELEASE);
-        if (pthread_mutex_trylock(&c->hash_mu) == 0) {
-            stream_advance(c);
-            pthread_mutex_unlock(&c->hash_mu);
-        }
-        return;
-    }
     FuseItem *it = &c->items[ti];
     size_t q = (size_t)l->file_size / 4;
     if (!q || it->hi <= it->lo) return;
@@ -1679,19 +1645,11 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     } while (0)
 
     int hash_mode = 0;
-    if (!l->opt.rewrite_endbr && l->file_size >= 8) {
-        if (build_id_tree_hash_applies(l)) hash_mode = 1;
-        else if (l->opt.build_id && l->opt.build_id_style == 2) hash_mode = 2;
-    }
+    if (!l->opt.rewrite_endbr && l->file_size >= 8 &&
+        build_id_tree_hash_applies(l))
+        hash_mode = 1;
     ctx.hash_mode = hash_mode;
     ctx.ntasks = ntasks;
-    if (hash_mode == 2) {
-        ctx.item_done = xcalloc(ntasks ? ntasks : 1, 1);
-        pthread_mutex_init(&ctx.hash_mu, NULL);
-        sha1_stream_init(&ctx.hash_stream);
-        ctx.hash_cursor = 0;
-        ctx.hash_first = 0;
-    }
     if (!hash_mode) {
         pool_parallel(fused_region_task, &ctx, ntasks);
     } else {
@@ -1715,7 +1673,7 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
         link_build_headers(l);
         eh_frame_finalize(l);
 
-        if (hash_mode == 1) {
+        {
             size_t q = (size_t)l->file_size / 4;
             for (size_t c = 0; c < 4; c++) atomic_init(&ctx.pending[c], 0);
             for (size_t p = 0; p < n2; p++) {
@@ -1730,17 +1688,9 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
         }
         ctx.order = order2;
         ctx.ntasks = n2;
-        if (hash_mode == 2) stream_advance(&ctx);
         pool_parallel(overlap_task, &ctx, n2);
         uint8_t digest[20];
-        if (hash_mode == 1) {
-            build_id_tree_combine(ctx.hash_parts, digest);
-        } else {
-            stream_advance(&ctx);
-            sha1_stream_finish(&ctx.hash_stream, digest);
-            pthread_mutex_destroy(&ctx.hash_mu);
-            free(ctx.item_done);
-        }
+        build_id_tree_combine(ctx.hash_parts, digest);
         free(order1);
         free(order2);
         memcpy(l->build_id_precomputed, digest, 20);
