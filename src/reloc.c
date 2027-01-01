@@ -1564,6 +1564,7 @@ typedef struct {
     size_t *heads;
     size_t *next;
     size_t *order;
+    size_t *claim;
     size_t *dyn_head;
     size_t *dyn_next;
     DynWrite *dw;
@@ -1607,7 +1608,7 @@ static void fuse_item_run(FuseCtx *c, size_t ti) {
 
 static void fused_region_task(void *arg, size_t idx) {
     FuseCtx *c = arg;
-    size_t ti = c->order[idx];
+    size_t ti = c->claim[idx];
     fuse_item_run(c, ti);
 }
 
@@ -1622,7 +1623,7 @@ static void hash_quarter(FuseCtx *c, size_t ch) {
 static void overlap_task(void *arg, size_t idx) {
     FuseCtx *c = arg;
     Link *l = c->l;
-    size_t ti = c->order[idx];
+    size_t ti = c->claim[idx];
     fuse_item_run(c, ti);
     FuseItem *it = &c->items[ti];
     size_t q = (size_t)l->file_size / 4;
@@ -1632,6 +1633,32 @@ static void overlap_task(void *arg, size_t idx) {
     for (size_t ch = c0; ch <= c1; ch++)
         if (atomic_fetch_sub_explicit(&c->pending[ch], 1, memory_order_acq_rel) == 1)
             hash_quarter(c, ch);
+}
+
+typedef struct {
+    uint64_t cost;
+    size_t ti;
+} ClaimKey;
+
+static int cmp_claim_key(const void *a, const void *b) {
+    const ClaimKey *x = a, *y = b;
+    if (x->cost != y->cost) return x->cost > y->cost ? -1 : 1;
+    return x->ti < y->ti ? -1 : (x->ti > y->ti ? 1 : 0);
+}
+
+/* Heaviest regions are claimed first so a coarse list finishes on its
+   lightest tails instead of stranding a worker with a late heavy region. */
+static size_t *build_claim_order(const size_t *order, size_t n, const uint64_t *cost) {
+    size_t *claim = xmalloc((n ? n : 1) * sizeof(size_t));
+    ClaimKey *keys = xmalloc((n ? n : 1) * sizeof(ClaimKey));
+    for (size_t i = 0; i < n; i++) {
+        keys[i].cost = cost[order[i]];
+        keys[i].ti = order[i];
+    }
+    qsort(keys, n, sizeof(ClaimKey), cmp_claim_key);
+    for (size_t i = 0; i < n; i++) claim[i] = keys[i].ti;
+    free(keys);
+    return claim;
 }
 
 typedef struct {
@@ -1840,10 +1867,22 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     if (!l->opt.rewrite_endbr && l->file_size >= 8 &&
         build_id_tree_hash_applies(l))
         hash_mode = 1;
+    uint64_t *tcost = xcalloc(ntasks ? ntasks : 1, sizeof(uint64_t));
+    for (size_t i = 0; i < ntasks; i++) {
+        size_t ti = order[i];
+        uint64_t bytes = items[ti].hi > items[ti].lo ? items[ti].hi - items[ti].lo : 0;
+        uint64_t rels = 0;
+        for (size_t k = heads[ti]; k != SIZE_MAX; k = next[k])
+            rels += (size_t)work[k].rel->n;
+        tcost[ti] = bytes + rels * 1024;
+    }
     ctx.hash_mode = hash_mode;
     ctx.ntasks = ntasks;
     if (!hash_mode) {
+        ctx.claim = build_claim_order(order, ntasks, tcost);
         pool_parallel(fused_region_task, &ctx, ntasks);
+        free(ctx.claim);
+        ctx.claim = NULL;
     } else {
         size_t n1 = 0, n2 = 0;
         for (size_t i = 0; i < ntasks; i++) {
@@ -1861,7 +1900,11 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
             else order2[i2++] = order[i];
         }
         ctx.order = order1;
-        if (n1) pool_parallel(fused_region_task, &ctx, n1);
+        if (n1) {
+            ctx.claim = build_claim_order(order1, n1, tcost);
+            pool_parallel(fused_region_task, &ctx, n1);
+            free(ctx.claim);
+        }
         link_build_headers(l);
         eh_frame_finalize(l);
 
@@ -1880,7 +1923,10 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
         }
         ctx.order = order2;
         ctx.ntasks = n2;
+        ctx.claim = build_claim_order(order2, n2, tcost);
         pool_parallel(overlap_task, &ctx, n2);
+        free(ctx.claim);
+        ctx.claim = NULL;
         uint8_t digest[20];
         build_id_tree_combine(ctx.hash_parts, digest);
         free(order1);
@@ -1912,6 +1958,7 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
     free(heads);
     free(next);
     free(order);
+    free(tcost);
     free(items);
     free(dyn_head);
     free(dyn_next);

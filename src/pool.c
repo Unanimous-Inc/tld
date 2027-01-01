@@ -117,7 +117,9 @@ int pool_resolve_threads(int requested) {
 
 /* Claim tasks from the shared counter.  The chunk starts at MAX_CLAIM for
    long runs and shrinks as the tail approaches so one expensive task cannot
-   strand a worker while keeping the atomic traffic low on large task lists. */
+   strand a worker while keeping the atomic traffic low on large task lists.
+   Lists shorter than 4096 are claimed one task at a time, so coarse tasks of
+   uneven cost spread across the workers instead of landing in one chunk. */
 static void run_tasks(PoolFn fn, void *arg, size_t n, int participants) {
     for (;;) {
         size_t cur = atomic_load_explicit(&next_task, memory_order_relaxed);
@@ -126,6 +128,7 @@ static void run_tasks(PoolFn fn, void *arg, size_t n, int participants) {
         size_t chunk = rem / (size_t)(participants * 2);
         if (chunk < 1) chunk = 1;
         if (chunk > MAX_CLAIM) chunk = MAX_CLAIM;
+        if (n < 4096 && chunk > 1) chunk = 1;
         size_t base = atomic_fetch_add_explicit(&next_task, chunk, memory_order_relaxed);
         if (base >= n) break;
         size_t end = base + chunk;
