@@ -867,6 +867,13 @@ static InputFile *archive_member_build(Archive *ar, ArchiveMember *m) {
         memcpy(f->data, m->data, m->size);
     } else {
         f->data = m->data;
+        if (ar->thin && m->map_stat_ok) {
+            f->map_path = thin_member_path(ar->path, m->name);
+            f->data_mmap = 1;
+            f->map_dev = m->map_dev;
+            f->map_ino = m->map_ino;
+            f->map_mtime_ns = m->map_mtime_ns;
+        }
     }
     f->size = m->size;
     f->is_archive_member = 1;
