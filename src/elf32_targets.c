@@ -367,8 +367,6 @@ static void parse_elf32(Obj *f) {
         is->align = sh->sh_addralign ? sh->sh_addralign : 1;
         is->entsize = sh->sh_entsize;
         is->off = sh->sh_offset;
-        is->link = sh->sh_link;
-        is->info = sh->sh_info;
         is->outsec = -1;
         is->data = sh->sh_type == SHT_NOBITS ? NULL : f->data + sh->sh_offset;
         if (sh->sh_type == SHT_SYMTAB) {

@@ -729,8 +729,6 @@ int parse_elf_file(InputFile *f) {
             is->size = sh->sh_size;
             is->align = sh->sh_addralign ? sh->sh_addralign : 1;
             is->entsize = sh->sh_entsize;
-            is->link = sh->sh_link;
-            is->info = sh->sh_info;
             is->outsec = -1;
             if (sh->sh_type == SHT_NOBITS) is->data = NULL;
             else is->data = f->data + sh->sh_offset;
