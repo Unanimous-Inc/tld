@@ -835,11 +835,23 @@ int parse_elf_file(InputFile *f) {
         }
         if (f->nsyms) {
             size_t ns = f->nsyms;
-            uint8_t *mem = thread_alloc(ns * sizeof(Symbol *) + 2 * ns * sizeof(int));
+            uint8_t *mem = thread_alloc(ns * sizeof(Symbol *) + 2 * ns * sizeof(int) +
+                                        ns * sizeof(uint64_t) + ns * sizeof(uint32_t));
             f->symmap = (Symbol **)mem;
             f->local_got = (int *)(mem + ns * sizeof(Symbol *));
             f->local_plt = f->local_got + ns;
             memset(f->local_got, 0xff, 2 * ns * sizeof(int));
+            f->sym_hashes = (uint64_t *)(mem + ns * sizeof(Symbol *) + 2 * ns * sizeof(int));
+            f->sym_lens = (uint32_t *)(f->sym_hashes + ns);
+            for (size_t i = 1; i < ns; i++) {
+                Elf64_Sym *es = &f->syms[i];
+                if (es->st_name == 0) continue;
+                if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
+                const char *nm = f->strtab + es->st_name;
+                size_t len = strlen(nm);
+                f->sym_lens[i] = (uint32_t)len;
+                f->sym_hashes[i] = len ? hash_bytes(nm, len) : 0;
+            }
         }
         /* Collect GRP_COMDAT group signatures here, in the parallel parse, so
            registration only looks names up in the dedup table. */

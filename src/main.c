@@ -702,8 +702,8 @@ static int object_needed_shadow(InputFile *mf, ShadowTable *sh) {
         uint32_t shndx = input_sym_shndx(mf, es);
         if (shndx == SHN_UNDEF) continue;
         const char *name = mf->strtab + es->st_name;
-        size_t len = strlen(name);
-        uint64_t h = hash_bytes(name, len);
+        size_t len = mf->sym_lens ? mf->sym_lens[i] : strlen(name);
+        uint64_t h = mf->sym_hashes ? mf->sym_hashes[i] : hash_bytes(name, len);
         ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
         if (e) {
             if (e->state == 1) continue;
@@ -754,9 +754,17 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
         if (!name[0]) continue;
         uint32_t shndx = input_sym_shndx(mf, es);
         if (shndx == SHN_UNDEF) {
+            const char *orig = name;
             name = shadow_undef_name(l, name);
-            size_t len = strlen(name);
-            uint64_t h = hash_bytes(name, len);
+            size_t len;
+            uint64_t h;
+            if (name == orig && mf->sym_hashes) {
+                len = mf->sym_lens[i];
+                h = mf->sym_hashes[i];
+            } else {
+                len = strlen(name);
+                h = hash_bytes(name, len);
+            }
             ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
             if (e) {
                 if (e->state == 0 && bind == STB_GLOBAL && !e->strong) {
@@ -778,8 +786,8 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
             InputSection *is = &mf->isecs[shndx];
             if (is->discarded || is->outsec < 0) continue;
         }
-        size_t len = strlen(name);
-        uint64_t h = hash_bytes(name, len);
+        size_t len = mf->sym_lens ? mf->sym_lens[i] : strlen(name);
+        uint64_t h = mf->sym_hashes ? mf->sym_hashes[i] : hash_bytes(name, len);
         int common = (shndx == SHN_COMMON);
         ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
         if (e) {
