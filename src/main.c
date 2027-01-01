@@ -867,19 +867,12 @@ static InputFile *archive_member_build(Archive *ar, ArchiveMember *m) {
         memcpy(f->data, m->data, m->size);
     } else {
         f->data = m->data;
-        if (ar->thin) {
-            struct stat st;
-            char *mp = thin_member_path(ar->path, m->name);
-            if (stat(mp, &st) == 0 && (size_t)st.st_size == m->size) {
-                f->map_path = mp;
-                f->data_mmap = 1;
-                f->map_dev = (uint64_t)st.st_dev;
-                f->map_ino = (uint64_t)st.st_ino;
-                f->map_mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000 +
-                                  (int64_t)st.st_mtim.tv_nsec;
-            } else {
-                free(mp);
-            }
+        if (ar->thin && m->map_stat_ok) {
+            f->map_path = thin_member_path(ar->path, m->name);
+            f->data_mmap = 1;
+            f->map_dev = m->map_dev;
+            f->map_ino = m->map_ino;
+            f->map_mtime_ns = m->map_mtime_ns;
         }
     }
     f->size = m->size;

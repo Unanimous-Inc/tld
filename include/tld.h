@@ -397,6 +397,10 @@ typedef struct ArchiveMember {
     int parsed;             /* member ELF resolution attempted */
     InputFile *file;        /* parsed member, cached after first touch */
     char *parse_err;        /* deferred diagnostic from a speculative parse */
+    uint64_t map_dev;       /* identity of the file thin_read_member mapped */
+    uint64_t map_ino;
+    int64_t map_mtime_ns;
+    int map_stat_ok;
 } ArchiveMember;
 
 typedef struct Archive {
@@ -890,7 +894,8 @@ void lto_cleanup(void);
 
 /* thin.c */
 int archive_magic(const uint8_t *data, size_t size);
-int thin_read_member(const char *archive_path, const char *name, uint8_t **data, size_t *size);
+int thin_read_member(const char *archive_path, const char *name, uint8_t **data, size_t *size,
+                     uint64_t *dev, uint64_t *ino, int64_t *mtime_ns);
 char *thin_member_path(const char *archive_path, const char *name);
 int archive_member_map(Archive *ar, ArchiveMember *m);
 
