@@ -11,3 +11,35 @@ jobs:
         run: make
       - name: Test
         run: make test
+  asan-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select changed paths
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          changed=$(mktemp)
+          if [ "$EVENT" = "pull_request" ]; then
+            git diff -z --name-only --no-renames "$BASE" "$AFTER" > "$changed"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            git diff -z --name-only --no-renames "$BEFORE" "$AFTER" > "$changed"
+          else
+            git ls-tree -rz --name-only HEAD > "$changed"
+          fi
+          if grep -zEq '^(src/|include/|tests/|Makefile$|\.github/workflows/ci\.yml$)' "$changed"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+          rm -f "$changed"
+      - name: Run AddressSanitizer suite
+        if: steps.filter.outputs.run == 'true'
+        run: make asan-test
