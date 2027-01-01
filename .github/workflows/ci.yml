@@ -27,9 +27,9 @@ jobs:
           AFTER: ${{ github.sha }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            changed=$(git diff --name-only "$BASE" "$AFTER")
+            changed=$(git diff --name-only --no-renames "$BASE" "$AFTER")
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            changed=$(git diff --name-only "$BEFORE" "$AFTER")
+            changed=$(git diff --name-only --no-renames "$BEFORE" "$AFTER")
           else
             changed=$(git ls-tree -r --name-only HEAD)
           fi
