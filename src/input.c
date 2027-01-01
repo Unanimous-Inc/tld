@@ -1,4 +1,6 @@
 #include "tld.h"
+#include <stdatomic.h>
+#include <pthread.h>
 #include <zlib.h>
 #include <zstd.h>
 
@@ -216,6 +218,7 @@ static void be_normalize(InputFile *f) {
     uint8_t *copy = xmalloc(f->size ? f->size : 1);
     memcpy(copy, f->data, f->size);
     f->data = copy;
+    f->data_mmap = 0;
     uint8_t *d = copy;
     uint64_t shoff = be64_dec(d + 40);
     uint16_t shentsize = be16_dec(d + 58);
@@ -434,6 +437,48 @@ static int64_t crel_read_addend(const uint8_t *p, int width) {
     return (int64_t)v;
 }
 
+/* The private mapping an input was read into is replaced by the expanded
+   layout; the old range is released once every input has been parsed so
+   repeated paths that share one mapping stay valid while they are parsed. */
+static pthread_mutex_t oldmap_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t **old_maps;
+static size_t *old_map_sizes;
+static size_t n_old_maps, cap_old_maps;
+
+#define MAX_FILE_BACKED 16384
+static _Atomic size_t file_backed_count;
+static int file_backed_slots_available(void) {
+    size_t c = atomic_fetch_add(&file_backed_count, 1);
+    return c < MAX_FILE_BACKED;
+}
+
+static void input_defer_unmap(uint8_t *p, size_t n) {
+    long pgsz_l = sysconf(_SC_PAGESIZE);
+    size_t pgsz = pgsz_l > 0 ? (size_t)pgsz_l : 4096;
+    if (!p || n == 0 || ((uintptr_t)p & (pgsz - 1)) != 0) return;
+    pthread_mutex_lock(&oldmap_mu);
+    for (size_t i = 0; i < n_old_maps; i++) {
+        if (old_maps[i] == p) { pthread_mutex_unlock(&oldmap_mu); return; }
+    }
+    if (n_old_maps == cap_old_maps) {
+        cap_old_maps = cap_old_maps ? cap_old_maps * 2 : 128;
+        old_maps = xrealloc(old_maps, cap_old_maps * sizeof(*old_maps));
+        old_map_sizes = xrealloc(old_map_sizes, cap_old_maps * sizeof(*old_map_sizes));
+    }
+    old_maps[n_old_maps] = p;
+    old_map_sizes[n_old_maps] = n;
+    n_old_maps++;
+    pthread_mutex_unlock(&oldmap_mu);
+}
+
+void input_release_old_maps(void) {
+    pthread_mutex_lock(&oldmap_mu);
+    for (size_t i = 0; i < n_old_maps; i++)
+        if (old_maps[i] && old_map_sizes[i]) munmap(old_maps[i], old_map_sizes[i]);
+    n_old_maps = 0;
+    pthread_mutex_unlock(&oldmap_mu);
+}
+
 static void crel_expand(InputFile *f) {
     int ncrel = 0;
     for (int i = 0; i < f->nisec; i++)
@@ -457,17 +502,50 @@ static void crel_expand(InputFile *f) {
         total += (size_t)counts[i];
     }
     size_t rela_bytes = total * sizeof(Elf64_Rela);
-    size_t shoff = (f->size + rela_bytes + 7) & ~(size_t)7;
+    long pgsz_l = sysconf(_SC_PAGESIZE);
+    size_t pgsz = pgsz_l > 0 ? (size_t)pgsz_l : 4096;
+    size_t rela_off = (size_t)ALIGN_UP(f->size, pgsz);
+    size_t shoff = (rela_off + rela_bytes + 7) & ~(size_t)7;
     size_t shbytes = (size_t)f->nisec * sizeof(Elf64_Shdr);
-    uint8_t *buf = xmalloc(shoff + shbytes);
-    memcpy(buf, f->data, f->size);
-    if (shoff + shbytes > f->size + rela_bytes)
-        memset(buf + f->size, 0, shoff + shbytes - f->size);
+    size_t map_len = (size_t)ALIGN_UP(shoff + shbytes, pgsz);
+    uint8_t *buf = mmap(NULL, map_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (buf == MAP_FAILED) die("mmap: %s", strerror(errno));
+    int file_backed = 0;
+    /* Each file-backed expansion costs two mappings; small objects and links
+       with tens of thousands of inputs stay on the copy path so the link
+       cannot run into vm.max_map_count. */
+    if (f->data_mmap && !f->is_archive_member && !f->be &&
+        f->size >= 32768u && file_backed_slots_available()) {
+        int ffd = open(f->path, O_RDONLY | O_CLOEXEC);
+        if (ffd >= 0) {
+            struct stat st;
+            if (fstat(ffd, &st) == 0 && (size_t)st.st_size == f->size &&
+                (uint64_t)st.st_dev == f->map_dev && (uint64_t)st.st_ino == f->map_ino &&
+                (int64_t)st.st_mtim.tv_sec * 1000000000 + (int64_t)st.st_mtim.tv_nsec ==
+                    f->map_mtime_ns) {
+                void *m = mmap(buf, f->size, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_FIXED, ffd, 0);
+                if (m != MAP_FAILED) file_backed = 1;
+            }
+            close(ffd);
+        }
+    }
+    if (!file_backed) {
+        if (mmap(buf, f->size, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+            die("mmap: %s", strerror(errno));
+        memcpy(buf, f->data, f->size);
+    }
+    if (mmap(buf + rela_off, map_len - rela_off, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+        die("mmap: %s", strerror(errno));
     const uint8_t *old_data = f->data;
+    size_t old_size = f->size;
+    int old_was_mmap = f->data_mmap;
     Elf64_Shdr *old_shdrs = f->shdrs;
     Elf64_Shdr *nsh = (Elf64_Shdr *)(buf + shoff);
     memcpy(nsh, old_shdrs, shbytes);
-    size_t off = f->size;
+    size_t off = rela_off;
     for (int i = 0; i < f->nisec; i++) {
         Elf64_Shdr *sh = &old_shdrs[i];
         if (sh->sh_type != SHT_CREL) continue;
@@ -539,6 +617,11 @@ static void crel_expand(InputFile *f) {
     if (shstr_in_data) stroff = (size_t)((const uint8_t *)f->shstr - old_data);
     f->data = buf;
     f->size = shoff + shbytes;
+    f->data_mmap = 0;
+    if (old_was_mmap && old_size) {
+        if (f->map_shared) input_defer_unmap((uint8_t *)old_data, old_size);
+        else munmap((void *)old_data, old_size);
+    }
     f->shdrs = nsh;
     f->ehdr = (Elf64_Ehdr *)buf;
     if (shstr_in_data) f->shstr = (const char *)(buf + stroff);

@@ -42,6 +42,7 @@ int tld_warnings_enabled(void);
 char *tld_demangle(const char *name);
 void *xmalloc(size_t n);
 void *huge_alloc(size_t n);
+void input_release_old_maps(void);
 void *thread_alloc(size_t n);
 void *xcalloc(size_t n, size_t sz);
 void *xrealloc(void *p, size_t n);
@@ -331,6 +332,11 @@ struct InputFile {
     int is_obj;
     int is_dso;
     int is_archive_member;
+    int data_mmap;        /* data is a private file mapping owned by this file */
+    int map_shared;       /* the mapping is also used by another input */
+    uint64_t map_dev;     /* identity of the file the mapping came from */
+    uint64_t map_ino;
+    int64_t map_mtime_ns;
     int loaded;           /* ordered into link */
     int comdat_done;
     ComdatGroup *comdat_groups;

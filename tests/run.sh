@@ -155,6 +155,15 @@ build_src_test() { # outfile source flags...
 "$GCC" -c -O2 -fno-stack-protector tests/progs/mem_b.c -o "$OUT/mem_b.o"
 build_src_test mem_link_test tests/mem_link_test.c -O0
 check mem_link "$("$OUT/mem_link_test" "$OUT/mem_a.o" "$OUT/mem_b.o")" "mem link ok"
+# 12b. in-memory CREL object: the diagnostic name must not substitute a file
+if command -v clang >/dev/null 2>&1 &&
+   clang -c -Wa,--crel,--allow-experimental-crel tests/progs/mem_crel.c \
+       -o "$OUT/mem_crel.o" 2>/dev/null &&
+   readelf -S "$OUT/mem_crel.o" 2>/dev/null | grep -q crel; then
+    build_src_test mem_crel_test tests/mem_crel_test.c -O0
+    check mem_crel_inmemory "$("$OUT/mem_crel_test" "$OUT/mem_crel.o" \
+        "$OUT/mem_crel_decoy.bin")" "mem crel ok"
+fi
 # worker pool contract: ordered commit, --no-threads equivalence, re-init
 build_src_test pool_ordered_test tests/pool_ordered_test.c -O1
 check pool_ordered_contract "$("$OUT/pool_ordered_test")" "pool ok"
@@ -305,6 +314,27 @@ CEOF
 readelf --dyn-syms -W "$OUT/gc_ver" > "$OUT/check.out"
 grep -q gc_ver_exported "$OUT/check.out"
 check gc_version_script_export_dynsym 0 $?
+
+# 18c. -export-dynamic must not root a symbol the version script makes local
+cat > "$OUT/gc_ver_exp.c" <<'CEOF'
+__attribute__((noinline)) int gc_ver_kept(void) { return 9; }
+__attribute__((noinline)) int gc_ver_other(void) { return 11; }
+int main(void) { return gc_ver_kept() == 9 ? 0 : 1; }
+CEOF
+cat > "$OUT/gc_ver_exp.map" <<'CEOF'
+{
+  global:
+    gc_ver_kept;
+  local:
+    *;
+};
+CEOF
+"$GCC" -c -fPIE -O1 -ffunction-sections -fdata-sections "$OUT/gc_ver_exp.c" -o "$OUT/gc_ver_exp.o"
+"$TLD" -pie -export-dynamic --dynamic-linker "$DL" --version-script="$OUT/gc_ver_exp.map" --gc-sections \
+    -o "$OUT/gc_ver_exp" "${CRT_PIE[@]}" "$OUT/gc_ver_exp.o" -lc "${CRT_PIE_END[@]}"
+"$OUT/gc_ver_exp"; check gc_ver_local_not_rooted_run 0 $?
+readelf -sW "$OUT/gc_ver_exp" > "$OUT/check.out"
+if grep -q 'gc_ver_other' "$OUT/check.out"; then check gc_ver_local_dropped 0 1; else check gc_ver_local_dropped 0 0; fi
 
 # 19. --entry-symbol is a GC root
 "$TLD" -pie --gc-sections --entry-symbol gc_unused_func --dynamic-linker "$DL" -o "$OUT/gc_entry" "${CRT_PIE[@]}" "$OUT/gc.o" -lc "${CRT_PIE_END[@]}"

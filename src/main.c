@@ -303,6 +303,11 @@ typedef struct {
     int fd;
     int whole;
     int is_lto;
+    int is_mmap;
+    int map_shared;
+    uint64_t map_dev;
+    uint64_t map_ino;
+    int64_t map_mtime_ns;
 } MapItem;
 
 static dev_t map_output_dev;
@@ -338,6 +343,11 @@ static void map_item_task(void *arg, size_t idx) {
             it->data = m;
             it->size = sz;
             it->is_lto = lto_is_lto_data(m, sz);
+            it->is_mmap = 1;
+            it->map_dev = (uint64_t)st.st_dev;
+            it->map_ino = (uint64_t)st.st_ino;
+            it->map_mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000 +
+                               (int64_t)st.st_mtim.tv_nsec;
             it->ok = 1;
             return;
         }
@@ -364,7 +374,8 @@ static void pending_add_any(PendingList *pl, PendingGroup *grp, Pending p) {
 }
 
 static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, const char *path,
-                               uint8_t *data, size_t size, int whole, int as_needed) {
+                               uint8_t *data, size_t size, int whole, int as_needed,
+                               MapItem *ident) {
     if (archive_magic(data, size)) {
         Archive *ar = archive_load_data(path, data, size, whole);
         Pending p = { .kind = 1, .ar = ar, .path = arena_strdup(path), .as_needed = as_needed };
@@ -374,6 +385,13 @@ static void add_mapped_pending(Link *l, PendingList *pl, PendingGroup *grp, cons
         f->path = arena_strdup(path);
         f->data = data;
         f->size = size;
+        if (ident && ident->is_mmap) {
+            f->data_mmap = 1;
+            f->map_dev = ident->map_dev;
+            f->map_ino = ident->map_ino;
+            f->map_mtime_ns = ident->map_mtime_ns;
+            f->map_shared = ident->map_shared;
+        }
         Pending p = { .kind = 0, .f = f, .path = arena_strdup(path), .as_needed = as_needed };
         pending_add_any(pl, grp, p);
     } else {
@@ -2528,8 +2546,22 @@ int main(int argc, char **argv) {
             mapitems[i].data = u->data;
             mapitems[i].size = u->size;
             mapitems[i].is_lto = u->is_lto;
+            mapitems[i].is_mmap = u->is_mmap;
+            mapitems[i].map_shared = u->map_shared;
+            mapitems[i].map_dev = u->map_dev;
+            mapitems[i].map_ino = u->map_ino;
+            mapitems[i].map_mtime_ns = u->map_mtime_ns;
             mapitems[i].ok = u->ok;
             mapitems[i].err = u->err;
+        }
+        /* repeated paths share one mapping; flag them so it is released only
+           after every input that still points at it has been expanded */
+        if (nuniq) {
+            size_t *uses = xcalloc(nuniq, sizeof(size_t));
+            for (size_t k = 0; k < nspecs; k++) uses[canon[k]]++;
+            for (size_t k = 0; k < nspecs; k++)
+                if (uses[canon[k]] > 1) mapitems[k].map_shared = 1;
+            free(uses);
         }
         free(canon);
         free(uitems);
@@ -2598,7 +2630,8 @@ int main(int argc, char **argv) {
         }
         add_mapped_pending(l, &pl, gsp > 0 ? gstack[gsp - 1] : NULL,
                            mapitems[i].path, mapitems[i].data,
-                           mapitems[i].size, mapitems[i].whole, specs[i].as_needed);
+                           mapitems[i].size, mapitems[i].whole, specs[i].as_needed,
+                           litems[i].replacement ? NULL : &mapitems[i]);
         if (litems[i].replacement && !lto_extra_done) {
             lto_extra_done = 1;
             for (size_t k = 0; k < nlto_extra; k++) {
@@ -2608,7 +2641,7 @@ int main(int argc, char **argv) {
                     die("cannot open LTO output %s: %s", lto_extra[k],
                         strerror(errno));
                 add_mapped_pending(l, &pl, gsp > 0 ? gstack[gsp - 1] : NULL,
-                                   lto_extra[k], nd, nsz, 0, 0);
+                                   lto_extra[k], nd, nsz, 0, 0, NULL);
             }
         }
     }
@@ -2644,6 +2677,7 @@ int main(int argc, char **argv) {
             die("unsupported ELF machine %d", machine);
         l->machine = machine;
     }
+    input_release_old_maps();
     prof_mark("parse");
     size_t total_syms = 0, total_globals = 0;
     for (size_t i = 0; i < pl.n; i++) {
