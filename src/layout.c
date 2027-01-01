@@ -819,47 +819,7 @@ static void add_copy_task(CopyTask **tasks, size_t *n, size_t *cap, CopyTask t) 
     (*tasks)[(*n)++] = t;
 }
 
-#ifdef __linux__
-/* Prefault the pages a task will write right before it writes them, so the
-   populated pages are the ones the worker is about to touch and cannot be
-   reclaimed between planning and the write pass. */
-static void prefault_range(Link *l, uint64_t off, uint64_t len) {
-    if (!l->outbuf_mapped || !len || l->file_size < (1u << 20)) return;
-    size_t mapsize = (size_t)l->file_size;
-    if (off >= mapsize) return;
-    if (len > mapsize - off) len = mapsize - off;
-    size_t lo = (size_t)off & ~(size_t)(PAGE_SIZE - 1);
-    size_t hi = ALIGN_UP((size_t)off + (size_t)len, PAGE_SIZE);
-    if (hi > mapsize) hi = ALIGN_UP(mapsize, PAGE_SIZE);
-    if (lo < hi) madvise(l->outbuf + lo, hi - lo, MADV_POPULATE_WRITE);
-}
-
-static void prefault_copy_task(Link *l, const CopyTask *t) {
-    if (t->src) {
-        prefault_range(l, t->dst_off, t->len);
-        return;
-    }
-    OutSection *o = &l->os[t->sec_id];
-    if (t->gen) {
-        prefault_range(l, o->offset, o->gen.len);
-        return;
-    }
-    if (t->end <= t->start) return;
-    InputSection *first = o->ins[t->start];
-    InputSection *last = o->ins[t->end - 1];
-    uint64_t lo = o->offset + first->out_off;
-    uint64_t hi = o->offset + last->out_off + last->copy_size;
-    if (hi > lo) prefault_range(l, lo, hi - lo);
-}
-#else
-static void prefault_copy_task(Link *l, const CopyTask *t) {
-    (void)l;
-    (void)t;
-}
-#endif
-
 void copy_task_exec(Link *l, const CopyTask *t) {
-    prefault_copy_task(l, t);
     if (t->src) {
         memcpy(l->outbuf + t->dst_off, t->src, t->len);
         return;
@@ -932,15 +892,6 @@ static void outbuf_open(Link *l) {
         }
     }
     l->outbuf_size = l->file_size;
-
-#ifdef __linux__
-    if (l->outbuf_mapped && l->file_size >= (1u << 20)) {
-        size_t hdr_end = sizeof(Elf64_Ehdr) + (size_t)l->nphdr * sizeof(Elf64_Phdr);
-        prefault_range(l, 0, hdr_end);
-        if (l->shnum && l->shoff < l->file_size)
-            prefault_range(l, l->shoff, (size_t)l->shnum * sizeof(Elf64_Shdr));
-    }
-#endif
 }
 
 /* Claim whole output sections (or contiguous chunks of a big one) per
@@ -956,7 +907,7 @@ static size_t build_outbuf_tasks(Link *l, CopyTask **out_tasks) {
         if (o->nins > 0) {
             size_t total = (size_t)o->copy_total;
             if (total > 0) {
-                size_t target = total / (workers * 16);
+                size_t target = total / (workers * 2);
                 if (target < 32768) target = 32768;
                 size_t start = 0, acc = 0;
                 for (size_t i = 0; i < o->nins; i++) {
