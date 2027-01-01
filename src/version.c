@@ -576,8 +576,6 @@ typedef struct {
     WildPat *lwild;
     size_t nlwild;
     int gallfast;
-    uint64_t wc_mask[2048];
-    int32_t wc_idx[2048];
     WildAc ac;
 } VerMatcher;
 
@@ -649,11 +647,31 @@ static VersionNode *wild_match_node(const WildPat *w, size_t n, const char *name
     return NULL;
 }
 
+#define WILD_CACHE_SIZE 2048
+
+typedef struct {
+    uint64_t gen;
+    uint64_t mask[WILD_CACHE_SIZE];
+    int32_t idx[WILD_CACHE_SIZE];
+} WildCache;
+
+static __thread WildCache wc_cache;
+static uint64_t wc_generation;
+
+static WildCache *wild_cache(void) {
+    if (wc_cache.gen != wc_generation) {
+        wc_cache.gen = wc_generation;
+        memset(wc_cache.idx, 0xff, sizeof(wc_cache.idx));
+    }
+    return &wc_cache;
+}
+
 static VersionNode *wild_match_global_cached(VerMatcher *vm, const char *name,
                                              uint64_t seen) {
+    WildCache *wc = wild_cache();
     size_t h = (size_t)((seen * 0x9E3779B97F4A7C15ULL) >> 53);
-    if (vm->wc_idx[h] >= 0 && vm->wc_mask[h] == seen) {
-        size_t i = (size_t)vm->wc_idx[h];
+    if (wc->idx[h] >= 0 && wc->mask[h] == seen) {
+        size_t i = (size_t)wc->idx[h];
         for (; i < vm->ngwild; i++) {
             WildPat *w = &vm->gwild[i];
             if (w->fast) {
@@ -677,14 +695,13 @@ static VersionNode *wild_match_global_cached(VerMatcher *vm, const char *name,
         }
         if (wild_pat_matches(w, name)) { res = w->node; break; }
     }
-    vm->wc_mask[h] = seen;
-    vm->wc_idx[h] = (int32_t)first;
+    wc->mask[h] = seen;
+    wc->idx[h] = (int32_t)first;
     return res;
 }
 
 static void ver_matcher_build(VerMatcher *vm, Link *l) {
     memset(vm, 0, sizeof(*vm));
-    for (size_t i = 0; i < 2048; i++) vm->wc_idx[i] = -1;
     size_t ng = 0, nl = 0;
     for (VersionNode *v = l->ver_nodes; v; v = v->next) {
         ng += v->nglobal;
@@ -786,6 +803,7 @@ static void ver_task(void *arg, size_t si) {
 }
 
 void version_apply(Link *l) {
+    wc_generation++;
     VerMatcher vm;
     ver_matcher_build(&vm, l);
     if (l->nsym_all) {
