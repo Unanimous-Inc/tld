@@ -1361,11 +1361,6 @@ static void apply_rela_task(RelaTask *t) {
     uint64_t *tab = f->apply_syms;
     int relax_on = l->opt.relax;
     const uint8_t *in_data = target->data;
-    for (size_t k = 0, warm = n < 32 ? n : 32; k < warm; k++) {
-        const Elf64_Rela *rk = &rels[k];
-        prefetch_rela_sym(tab, nsyms, ELF64_R_SYM(rk->r_info));
-        __builtin_prefetch(out_base + rk->r_offset, 1, 3);
-    }
     uint32_t last_type = R_X86_64_NONE;
     for (size_t ri = 0; ri < n; ri++) {
         if (ri + 32 < n) {
@@ -1389,19 +1384,7 @@ static void apply_rela_task(RelaTask *t) {
         uint64_t off = r->r_offset;
         uint64_t P = out_vaddr + off;
         int64_t sval;
-        switch (kind) {
-        case APPLY_ABS64:
-            if (__builtin_expect(e[1] == APPLY_UNRESOLVED, 0)) {
-                if (apply_rela_merge_local(l, f, target, r, out_vaddr, out_base,
-                                           target_size, type, symidx))
-                    continue;
-                goto slow;
-            }
-            if (__builtin_expect(target_size < 8 || off > target_size - 8, 0))
-                goto out_of_range;
-            write_u64(out_base + off, e[1] + (uint64_t)A);
-            continue;
-        case APPLY_PCREL32:
+        if (__builtin_expect(kind == APPLY_PCREL32, 1)) {
             if (__builtin_expect(e[0] == APPLY_UNRESOLVED, 0)) {
                 if (apply_rela_merge_local(l, f, target, r, out_vaddr, out_base,
                                            target_size, type, symidx))
@@ -1416,6 +1399,19 @@ static void apply_rela_task(RelaTask *t) {
                     f->path, type == R_X86_64_PLT32 ? "PLT32" : "PC32",
                     target->name, (long long)sval);
             write_u32(out_base + off, (uint32_t)(int32_t)sval);
+            continue;
+        }
+        switch (kind) {
+        case APPLY_ABS64:
+            if (__builtin_expect(e[1] == APPLY_UNRESOLVED, 0)) {
+                if (apply_rela_merge_local(l, f, target, r, out_vaddr, out_base,
+                                           target_size, type, symidx))
+                    continue;
+                goto slow;
+            }
+            if (__builtin_expect(target_size < 8 || off > target_size - 8, 0))
+                goto out_of_range;
+            write_u64(out_base + off, e[1] + (uint64_t)A);
             continue;
         case APPLY_GOTPCREL: {
             uint64_t gv = e[2];
@@ -1677,7 +1673,7 @@ typedef struct {
     char **errs;
 } ApplyCtx;
 
-static void apply_work_one(ApplyCtx *cx, size_t idx) {
+static void apply_work_item(ApplyCtx *cx, size_t idx) {
     const InputRela *ir = cx->work[idx].rel;
     InputSection *target = ir->target;
     RelaTask t = {
@@ -1689,11 +1685,15 @@ static void apply_work_one(ApplyCtx *cx, size_t idx) {
         .out_addr = cx->l->os[target->outsec].vaddr + target->out_off,
         .target_size = target->size,
     };
+    apply_rela_task(&t);
+}
+
+static void apply_work_one(ApplyCtx *cx, size_t idx) {
     jmp_buf jb;
     jmp_buf *prev = tld_die_jmp;
     tld_die_jmp = &jb;
     if (setjmp(jb) == 0) {
-        apply_rela_task(&t);
+        apply_work_item(cx, idx);
         tld_die_jmp = prev;
         return;
     }
@@ -1801,11 +1801,36 @@ static void copy_task_range(Link *l, const CopyTask *t, uint64_t *lo, uint64_t *
     }
 }
 
+static void apply_work_batch(FuseCtx *c, size_t ti) {
+    ApplyCtx *cx = &c->apply;
+    size_t k = c->heads[ti];
+    if (k == SIZE_MAX) return;
+    for (;;) {
+        jmp_buf jb;
+        jmp_buf *prev = tld_die_jmp;
+        tld_die_jmp = &jb;
+        volatile size_t cur = k;
+        if (setjmp(jb) == 0) {
+            while (cur != SIZE_MAX) {
+                size_t idx = cur;
+                apply_work_item(cx, idx);
+                cur = c->next[idx];
+            }
+            tld_die_jmp = prev;
+            return;
+        }
+        tld_die_jmp = prev;
+        size_t idx = cur;
+        cx->errs[idx] = xstrdup(tld_die_msg);
+        k = c->next[idx];
+        if (k == SIZE_MAX) return;
+    }
+}
+
 static void fuse_item_run(FuseCtx *c, size_t ti) {
     Link *l = c->l;
     copy_task_exec(l, &c->tasks[ti]);
-    for (size_t k = c->heads[ti]; k != SIZE_MAX; k = c->next[k])
-        apply_work_one(&c->apply, k);
+    apply_work_batch(c, ti);
     if (c->dyn_head) {
         for (size_t k = c->dyn_head[ti]; k != SIZE_MAX; k = c->dyn_next[k])
             memcpy(l->outbuf + c->dw[k].off, &c->dw[k].val, 8);
