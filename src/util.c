@@ -473,19 +473,28 @@ void buf_set_u64(Buf *b, size_t off, uint64_t v) {
 }
 
 uint64_t hash_bytes(const char *s, size_t len) {
-    const uint64_t M = 0xff51afd7ed558ccdULL;
-    uint64_t h = (uint64_t)len * 0x9e3779b97f4a7c15ULL;
-    while (len > 8) {
-        uint64_t v;
-        memcpy(&v, s, 8);
-        h = (h ^ v) * M;
+    const uint64_t M1 = 0xff51afd7ed558ccdULL;
+    const uint64_t M2 = 0xc4ceb9fe1a85ec53ULL;
+    uint64_t h1 = (uint64_t)len * 0x9e3779b97f4a7c15ULL;
+    uint64_t h2 = (uint64_t)len * 0xbf58476d1ce4e5b9ULL + M1;
+    while (len >= 16) {
+        uint64_t a, b;
+        memcpy(&a, s, 8);
+        memcpy(&b, s + 8, 8);
+        h1 = (h1 ^ a) * M1;
+        h2 = (h2 ^ b) * M2;
+        s += 16;
+        len -= 16;
+    }
+    uint64_t v = 0;
+    if (len >= 8) {
+        uint64_t a;
+        memcpy(&a, s, 8);
+        h1 = (h1 ^ a) * M1;
         s += 8;
         len -= 8;
     }
-    uint64_t v = 0;
-    if (len == 8) {
-        memcpy(&v, s, 8);
-    } else if (len >= 4) {
+    if (len >= 4) {
         uint32_t a, b;
         memcpy(&a, s, 4);
         memcpy(&b, s + len - 4, 4);
@@ -495,11 +504,12 @@ uint64_t hash_bytes(const char *s, size_t len) {
             ((uint64_t)(uint8_t)s[len >> 1] << 8) |
             ((uint64_t)(uint8_t)s[len - 1] << 16);
     }
-    h = (h ^ v) * M;
-    h ^= h >> 32;
-    h *= 0xd6e8feb86659fd93ULL;
-    h ^= h >> 32;
-    return h;
+    h1 = (h1 ^ v) * M1;
+    h1 ^= h2 * M2;
+    h1 ^= h1 >> 32;
+    h1 *= 0xd6e8feb86659fd93ULL;
+    h1 ^= h1 >> 32;
+    return h1;
 }
 
 uint64_t hash_u64(uint64_t x) {
