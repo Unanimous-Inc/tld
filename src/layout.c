@@ -1024,6 +1024,12 @@ static void flush_task(void *arg, size_t idx) {
 }
 
 void flush_outbuf(Link *l) {
+    if (l->outbuf_mapped) {
+        munmap(l->outbuf, l->file_size ? l->file_size : 1);
+        l->outbuf_mapped = 0;
+        l->outbuf = NULL;
+        return;
+    }
     if (l->out_fd < 0) return;
     int fd = l->out_fd;
     l->out_fd = -1;
