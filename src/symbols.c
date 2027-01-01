@@ -430,12 +430,15 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
     }
     if (shndx == SHN_UNDEF) {
         if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
-            if (bind == STB_GLOBAL) {
-                __atomic_exchange_n(&s->binding, STB_GLOBAL, __ATOMIC_RELAXED);
-            } else {
-                uint8_t expected = 0;
-                __atomic_compare_exchange_n(&s->binding, &expected, STB_WEAK, 1,
-                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+            uint8_t cur = __atomic_load_n(&s->binding, __ATOMIC_RELAXED);
+            int need = bind == STB_GLOBAL ? cur != STB_GLOBAL : cur == 0;
+            if (need) {
+                sym_lock(s);
+                if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 0) {
+                    if (bind == STB_GLOBAL) s->binding = STB_GLOBAL;
+                    else if (!s->binding) s->binding = STB_WEAK;
+                }
+                sym_unlock(s);
             }
         }
         if (type != STT_NOTYPE &&

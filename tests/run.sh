@@ -1744,6 +1744,45 @@ if cmp -s "$OUT/det/t1a" "$OUT/det/t4a"; then check deterministic_threads 0 0; e
 "$TLD" -pie --dynamic-linker "$DL" --build-id=sha1 --threads 4 -o "$OUT/det/p4a" "$OUT"/det/d*.o
 if cmp -s "$OUT/det/p1a" "$OUT/det/p4a"; then check deterministic_pie_threads 0 0; else check deterministic_pie_threads 0 1; fi
 
+# Weak definitions versus global undefined references in the same parallel
+# symbol registration batch: repeated links of a tiny workload must be
+# byte-identical, so an undefined reference cannot overwrite a weak
+# definition's binding depending on worker timing.
+mkdir -p "$OUT/detwk"
+python3 - "$OUT/detwk" <<'PYEOF'
+import os, sys
+d = sys.argv[1]
+K, M = 64, 32
+with open(os.path.join(d, "weak.c"), "w") as f:
+    for j in range(K):
+        f.write(f"__attribute__((weak)) int det_wk_{j}(int x) {{ return x + {j}; }}\n")
+for i in range(M):
+    with open(os.path.join(d, f"u{i}.c"), "w") as f:
+        for j in range(K):
+            f.write(f"int det_wk_{j}(int);\n")
+        f.write(f"int det_use_{i}(int x) {{ long s = 0;\n")
+        for j in range(K):
+            f.write(f"  s += det_wk_{j}(x + {j});\n")
+        f.write("  return (int)s; }\n")
+with open(os.path.join(d, "main.c"), "w") as f:
+    f.write("int det_use_0(int);\nint main(void) { return det_use_0(1) == 0; }\n")
+PYEOF
+"$GCC" -c -O1 "$OUT/detwk/weak.c" -o "$OUT/detwk/weak.o"
+for i in $(seq 0 31); do
+    "$GCC" -c -O1 "$OUT/detwk/u$i.c" -o "$OUT/detwk/u$i.o"
+done
+"$GCC" -c -O1 "$OUT/detwk/main.c" -o "$OUT/detwk/main.o"
+"$GCC" -c tests/progs/start.s -o "$OUT/detwk/start.o"
+"$TLD" -static --threads 4 -o "$OUT/detwk/ref" "$OUT/detwk/start.o" "$OUT/detwk/main.o" \
+    "$OUT/detwk"/u*.o "$OUT/detwk/weak.o"
+detwk_ok=1
+for i in $(seq 1 100); do
+    "$TLD" -static --threads 4 -o "$OUT/detwk/out" "$OUT/detwk/start.o" "$OUT/detwk/main.o" \
+        "$OUT/detwk"/u*.o "$OUT/detwk/weak.o"
+    if ! cmp -s "$OUT/detwk/ref" "$OUT/detwk/out"; then detwk_ok=0; break; fi
+done
+check deterministic_weak_undef 0 $((1 - detwk_ok))
+
 # --fork / --no-fork
 "$TLD" -pie --dynamic-linker "$DL" --fork -o "$OUT/fork_on" "${CRT_PIE[@]}" "$OUT/hello.o" -lc "${CRT_PIE_END[@]}"
 check fork_on "$("$OUT/fork_on")" "hello from tld"
