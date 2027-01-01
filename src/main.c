@@ -187,6 +187,7 @@ typedef struct {
     uint64_t *hashes;
     size_t nslots;
     int loaded;
+    int no_index;    /* the directory could not be listed: check candidates directly */
 } LibDir;
 
 static LibDir *lib_dirs;
@@ -195,7 +196,10 @@ static size_t nlib_dirs;
 static void lib_dir_load(LibDir *d) {
     d->loaded = 1;
     DIR *dp = opendir(d->path);
-    if (!dp) return;
+    if (!dp) {
+        d->no_index = 1;
+        return;
+    }
     char *blob = NULL;
     size_t len = 0, cap = 0, nent = 0;
     for (;;) {
@@ -235,7 +239,10 @@ static void lib_dir_load(LibDir *d) {
 
 static int lib_dir_has(LibDir *d, const char *name) {
     if (!d->loaded) lib_dir_load(d);
+    if (d->no_index) return 1;
     if (!d->slots) return 0;
+    /* a candidate with a path separator is not a bare directory entry */
+    if (strchr(name, '/')) return 1;
     uint64_t h = hash_bytes(name, strlen(name));
     size_t mask = d->nslots - 1;
     for (size_t j = (size_t)h & mask; d->slots[j]; j = (j + 1) & mask)
