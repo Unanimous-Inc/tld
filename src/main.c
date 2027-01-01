@@ -1196,6 +1196,33 @@ static void archive_scan_task(void *arg, size_t idx) {
     }
 }
 
+static void archive_preparse_heap(Archive *ar, JHeap *h, int32_t extra,
+                                  unsigned char *seen, WholeMember **buf,
+                                  size_t *cap) {
+    size_t n = 0;
+    memset(seen, 0, ((size_t)ar->nmembers + 7) / 8);
+    for (size_t q = 0; q <= h->n; q++) {
+        int32_t j = q < h->n ? h->a[q] : extra;
+        if (j < 0) continue;
+        int mi = ar->sym_member[(size_t)j];
+        if (mi < 0) continue;
+        ArchiveMember *m = &ar->members[mi];
+        if (m->parsed) continue;
+        if (seen[mi >> 3] & (1u << (mi & 7))) continue;
+        seen[mi >> 3] |= (unsigned char)(1u << (mi & 7));
+        if (n == *cap) {
+            *cap = *cap ? *cap * 2 : 64;
+            *buf = xrealloc(*buf, *cap * sizeof(WholeMember));
+        }
+        (*buf)[n++] = (WholeMember){ .ar = ar, .m = m };
+    }
+    if (n <= 8) {
+        for (size_t k = 0; k < n; k++) preparse_member_task(*buf, k);
+    } else if (n) {
+        pool_parallel(preparse_member_task, *buf, n);
+    }
+}
+
 static int process_archive_once(Link *l, Archive *ar) {
     if (ar->scanned && ar->last_scan_epoch == l->sym_epoch) return 0;
     ar->scanned = 1;
@@ -1333,6 +1360,10 @@ static int process_archive_once(Link *l, Archive *ar) {
         size_t map_nb = 0;
         JHeap cur = {0}, nxt = {0};
         size_t expanded = 0;
+        size_t pseen_bytes = ((size_t)ar->nmembers + 7) / 8;
+        unsigned char *pset = xcalloc(pseen_bytes ? pseen_bytes : 1, 1);
+        WholeMember *pbuf = NULL;
+        size_t pcap = 0;
         while (pulled) {
             if (!map_buckets) {
                 map_nb = 16;
@@ -1363,6 +1394,8 @@ static int process_archive_once(Link *l, Archive *ar) {
                 if (!nm || !*nm) continue;
                 Symbol *gs = sym_find_hashed(nm, ar->sym_lens[j], ar->sym_hashes[j]);
                 if (!archive_shadow_need(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
+                if (!m->parsed)
+                    archive_preparse_heap(ar, &cur, j32, pset, &pbuf, &pcap);
                 InputFile *mf = archive_member_file(ar, m);
                 if (!mf) continue;
                 if (archive_shadow_common(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j]) &&
@@ -1384,6 +1417,8 @@ static int process_archive_once(Link *l, Archive *ar) {
         ar->last_scan_epoch = l->sym_epoch;
         free(cur.a);
         free(nxt.a);
+        free(pset);
+        free(pbuf);
         free(map_buckets);
         free(map_next);
         free(batch);
