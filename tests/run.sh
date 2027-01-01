@@ -1871,6 +1871,16 @@ for oi in 1 2; do
         "$OUT/detcm/wabs_main.o" "$first" "$second" "$OUT/detcm"/f*.o; then
         detwabs_ok=0; break
     fi
+    readelf -sW "$OUT/detcm/wabs_ref" > "$OUT/detcm/wabs_syms.txt"
+    if [ "$oi" -eq 1 ]; then
+        if ! awk '$8 == "det_wabs_sym" && $7 == "ABS" && $2 == "0000000000001234" {found=1} END {exit !found}' "$OUT/detcm/wabs_syms.txt"; then
+            detwabs_ok=0; break
+        fi
+    else
+        if ! awk '$8 == "det_wabs_sym" && $7 ~ /^[0-9]+$/ {found=1} END {exit !found}' "$OUT/detcm/wabs_syms.txt"; then
+            detwabs_ok=0; break
+        fi
+    fi
     for i in $(seq 1 100); do
         if ! "$TLD" -static --threads 4 -o "$OUT/detcm/wabs_out" "$OUT/detcm/start.o" \
             "$OUT/detcm/wabs_main.o" "$first" "$second" "$OUT/detcm"/f*.o; then
