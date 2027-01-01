@@ -1025,10 +1025,16 @@ static int process_archive_once(Link *l, Archive *ar) {
     if (ar->nsyms && ar->sym_names) {
         archive_index_members(ar);
         Symbol **gcache = xcalloc(ar->nsyms, sizeof(Symbol *));
+        uint32_t *live = NULL;
+        size_t nlive = 0, caplive = 0;
         if (ar->nmembers > 1) {
             /* Parsing a member is pure, and symbol resolution below needs
                most of the members the index can pull, so parse the candidates
-               in the parallel pool while the main thread is still scanning. */
+               in the parallel pool while the main thread is still scanning.
+               This scan also drops entries whose symbol is already strongly
+               defined: that state never changes and no shadow entry can be
+               created for it, so the pull loop below can walk the short list
+               instead of the whole index again. */
             WholeMember *cand = NULL;
             size_t ncand = 0, capcand = 0;
             size_t seen_bytes = ((size_t)ar->nmembers + 7) / 8;
@@ -1039,12 +1045,19 @@ static int process_archive_once(Link *l, Archive *ar) {
                 int mi = ar->sym_member[j];
                 if (mi < 0) continue;
                 ArchiveMember *m = &ar->members[mi];
-                if (m->pulled || m->parsed) continue;
-                if (seen[mi >> 3] & (1u << (mi & 7))) continue;
+                if (m->pulled) continue;
                 const char *nm = ar->sym_names[j];
                 if (!nm || !*nm) continue;
                 Symbol *gs = archive_global_sym(gcache, nm, ar->sym_lens[j],
                                                 ar->sym_hashes[j], j);
+                if (gs && gs->state == 1) continue;
+                if (nlive == caplive) {
+                    caplive = caplive ? caplive * 2 : 256;
+                    live = xrealloc(live, caplive * sizeof(uint32_t));
+                }
+                live[nlive++] = (uint32_t)j;
+                if (m->parsed) continue;
+                if (seen[mi >> 3] & (1u << (mi & 7))) continue;
                 if (!archive_shadow_need(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
                 seen[mi >> 3] |= (unsigned char)(1u << (mi & 7));
                 if (ncand == capcand) {
@@ -1061,7 +1074,9 @@ static int process_archive_once(Link *l, Archive *ar) {
             }
             free(cand);
         }
-        for (size_t j = 0; j < ar->nsyms; j++) {
+        size_t nscan = live ? nlive : ar->nsyms;
+        for (size_t q = 0; q < nscan; q++) {
+            size_t j = live ? live[q] : q;
             if (j + 8 < ar->nsyms && !gcache[j + 8])
                 sym_prefetch_hash(ar->sym_hashes[j + 8]);
             int mi = ar->sym_member[j];
@@ -1084,6 +1099,7 @@ static int process_archive_once(Link *l, Archive *ar) {
             batch_add(&batch, &nbatch, &capbatch, mf);
             pulled = 1;
         }
+        free(live);
         flush_registered(l, batch, nbatch);
         free(batch);
         free(gcache);
