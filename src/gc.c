@@ -1,4 +1,6 @@
 #include "tld.h"
+#include <sched.h>
+#include <stdatomic.h>
 
 #ifndef SHF_GNU_RETAIN
 #define SHF_GNU_RETAIN 0x200000
@@ -160,15 +162,29 @@ static inline int gc_is_eh_frame(const InputSection *is) {
     return n[0] == '.' && n[1] == 'e' && strcmp(n, ".eh_frame") == 0;
 }
 
+typedef struct GcQueue GcQueue;
 typedef struct {
     GcState *g;
     uint32_t *ids;
     size_t n;
+    GcQueue *q;
     uint32_t *out;
     size_t nout, capout;
     Symbol **deferred;
     size_t ndef, capdef;
 } GcBatch;
+
+struct GcQueue {
+    GcState *g;
+    uint32_t *ids;
+    unsigned char *ready;
+    size_t cap;
+    _Atomic size_t n;
+    _Atomic size_t next;
+    _Atomic int idle;
+    _Atomic int stop;
+    int ntasks;
+};
 
 static Symbol *gc_symbol_for(InputFile *f, uint32_t idx) {
     Symbol *gs = f->symmap ? f->symmap[idx] : NULL;
@@ -187,6 +203,12 @@ static void gc_batch_deferred(GcBatch *b, Symbol *gs) {
 
 static inline void gc_batch_push(GcBatch *b, uint32_t id) {
     if (!gc_try_mark(b->g, id)) return;
+    if (b->q) {
+        size_t idx = atomic_fetch_add_explicit(&b->q->n, 1, memory_order_relaxed);
+        b->q->ids[idx] = id;
+        __atomic_store_n(&b->q->ready[idx], 1, __ATOMIC_RELEASE);
+        return;
+    }
     if (b->nout == b->capout) {
         b->capout = b->capout ? b->capout * 2 : 64;
         b->out = xrealloc(b->out, b->capout * sizeof(uint32_t));
@@ -315,10 +337,58 @@ static void gc_mark_isec(InputSection *is, GcState *g) {
     }
 }
 
-static void gc_batch_task(void *arg, size_t idx) {
-    GcBatch *b = &((GcBatch *)arg)[idx];
-    for (size_t i = 0; i < b->n; i++)
-        gc_mark_isec_par(b->g->all[b->ids[i]], b);
+typedef struct {
+    GcQueue *q;
+    GcBatch b;
+} GcQueueTask;
+
+static int gc_queue_claim(GcQueue *q, size_t *out) {
+    for (;;) {
+        size_t n = atomic_load_explicit(&q->n, memory_order_acquire);
+        size_t i = atomic_load_explicit(&q->next, memory_order_relaxed);
+        if (i >= n) return 0;
+        if (!__atomic_load_n(&q->ready[i], __ATOMIC_ACQUIRE)) {
+            sched_yield();
+            continue;
+        }
+        if (atomic_compare_exchange_weak_explicit(&q->next, &i, i + 1,
+                                                  memory_order_relaxed,
+                                                  memory_order_relaxed)) {
+            *out = i;
+            return 1;
+        }
+    }
+}
+
+static void gc_queue_task(void *arg, size_t idx) {
+    GcQueueTask *tt = &((GcQueueTask *)arg)[idx];
+    GcQueue *q = tt->q;
+    GcBatch *b = &tt->b;
+    for (;;) {
+        size_t i;
+        if (gc_queue_claim(q, &i)) {
+            gc_mark_isec_par(q->g->all[q->ids[i]], b);
+            continue;
+        }
+        int was = atomic_fetch_add_explicit(&q->idle, 1, memory_order_acq_rel);
+        if (was + 1 == q->ntasks) {
+            if (atomic_load_explicit(&q->n, memory_order_acquire) ==
+                atomic_load_explicit(&q->next, memory_order_relaxed)) {
+                atomic_store_explicit(&q->stop, 1, memory_order_release);
+                atomic_fetch_sub_explicit(&q->idle, 1, memory_order_acq_rel);
+                break;
+            }
+            atomic_fetch_sub_explicit(&q->idle, 1, memory_order_acq_rel);
+            continue;
+        }
+        while (!atomic_load_explicit(&q->stop, memory_order_acquire) &&
+               atomic_load_explicit(&q->n, memory_order_acquire) ==
+                   atomic_load_explicit(&q->next, memory_order_relaxed)) {
+            sched_yield();
+        }
+        atomic_fetch_sub_explicit(&q->idle, 1, memory_order_acq_rel);
+        if (atomic_load_explicit(&q->stop, memory_order_acquire)) break;
+    }
 }
 
 static void gc_mark_named(Link *l, const char *name, GcState *g) {
@@ -428,34 +498,40 @@ void gc_sections(Link *l) {
         }
     }
 
-    size_t front = 0;
-    while (front < g.nwork) {
-        size_t end = g.nwork;
-        if (pool_workers() > 1 && end - front >= 128) {
-            enum { GC_BATCH = 64 };
-            size_t nb = (end - front + GC_BATCH - 1) / GC_BATCH;
-            GcBatch *batches = xcalloc(nb, sizeof(GcBatch));
-            for (size_t b = 0; b < nb; b++) {
-                batches[b].g = &g;
-                batches[b].ids = g.work + front + b * GC_BATCH;
-                batches[b].n = MIN((size_t)GC_BATCH, end - front - b * GC_BATCH);
-            }
-            pool_parallel(gc_batch_task, batches, nb);
-            for (size_t b = 0; b < nb; b++) {
-                GcBatch *bb = &batches[b];
-                for (size_t k = 0; k < bb->nout; k++)
-                    gc_work_add(&g, bb->out[k]);
-                for (size_t k = 0; k < bb->ndef; k++)
-                    bb->deferred[k]->unresolved_live = 1;
-                free(bb->deferred);
-                free(bb->out);
-            }
-            free(batches);
-        } else {
-            for (size_t qi = front; qi < end; qi++)
-                gc_mark_isec(g.all[g.work[qi]], &g);
+    if (pool_workers() > 1 && g.nwork >= 128) {
+        GcQueue q;
+        memset(&q, 0, sizeof(q));
+        q.g = &g;
+        q.cap = g.nsec ? g.nsec : 1;
+        q.ids = xmalloc(q.cap * sizeof(uint32_t));
+        q.ready = xcalloc(q.cap, 1);
+        if (g.nwork) {
+            memcpy(q.ids, g.work, g.nwork * sizeof(uint32_t));
+            memset(q.ready, 1, g.nwork);
         }
-        front = end;
+        atomic_store_explicit(&q.n, g.nwork, memory_order_relaxed);
+        size_t ntasks = (size_t)pool_workers();
+        q.ntasks = (int)ntasks;
+        GcQueueTask *tasks = xcalloc(ntasks, sizeof(GcQueueTask));
+        for (size_t i = 0; i < ntasks; i++) {
+            tasks[i].q = &q;
+            tasks[i].b.g = &g;
+            tasks[i].b.q = &q;
+        }
+        pool_parallel(gc_queue_task, tasks, ntasks);
+        for (size_t i = 0; i < ntasks; i++) {
+            GcBatch *bb = &tasks[i].b;
+            for (size_t k = 0; k < bb->ndef; k++)
+                bb->deferred[k]->unresolved_live = 1;
+            free(bb->deferred);
+            free(bb->out);
+        }
+        free(tasks);
+        free(q.ids);
+        free(q.ready);
+    } else {
+        for (size_t qi = 0; qi < g.nwork; qi++)
+            gc_mark_isec(g.all[g.work[qi]], &g);
     }
 
     FILE *gc_out = NULL;
