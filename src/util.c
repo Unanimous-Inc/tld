@@ -505,7 +505,7 @@ uint64_t hash_bytes(const char *s, size_t len) {
             ((uint64_t)(uint8_t)s[len - 1] << 16);
     }
     h1 = (h1 ^ v) * M1;
-    h1 = (h1 ^ h2) * M1;
+    h1 ^= h2 * M2;
     h1 ^= h1 >> 32;
     h1 *= 0xd6e8feb86659fd93ULL;
     h1 ^= h1 >> 32;
