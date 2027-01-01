@@ -1145,6 +1145,50 @@ static void archive_push_demands(Archive *ar, ShadowTable *sh, size_t *expanded,
     }
 }
 
+typedef struct {
+    Archive *ar;
+    Symbol **gcache;
+    size_t start, end;
+    uint32_t *live;
+    size_t nlive, caplive;
+    WholeMember *cand;
+    size_t ncand, capcand;
+} ArchiveScanChunk;
+
+static void archive_scan_task(void *arg, size_t idx) {
+    ArchiveScanChunk *c = &((ArchiveScanChunk *)arg)[idx];
+    Archive *ar = c->ar;
+    ShadowTable sh = {0};
+    for (size_t j = c->start; j < c->end; j++) {
+        if (j + 8 < ar->nsyms) sym_prefetch_hash(ar->sym_hashes[j + 8]);
+        if (j + 16 < ar->nsyms) {
+            __builtin_prefetch(&ar->sym_member[j + 16], 0, 0);
+            __builtin_prefetch(&ar->sym_names[j + 16], 0, 0);
+        }
+        int mi = ar->sym_member[j];
+        if (mi < 0) continue;
+        ArchiveMember *m = &ar->members[mi];
+        if (m->pulled) continue;
+        const char *nm = ar->sym_names[j];
+        if (!nm || !*nm) continue;
+        Symbol *gs = archive_global_sym(c->gcache, nm, ar->sym_lens[j],
+                                        ar->sym_hashes[j], j);
+        if (gs && gs->state == 1) continue;
+        if (c->nlive == c->caplive) {
+            c->caplive = c->caplive ? c->caplive * 2 : 256;
+            c->live = xrealloc(c->live, c->caplive * sizeof(uint32_t));
+        }
+        c->live[c->nlive++] = (uint32_t)j;
+        if (m->parsed) continue;
+        if (!archive_shadow_need(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
+        if (c->ncand == c->capcand) {
+            c->capcand = c->capcand ? c->capcand * 2 : 64;
+            c->cand = xrealloc(c->cand, c->capcand * sizeof(WholeMember));
+        }
+        c->cand[c->ncand++] = (WholeMember){ .ar = ar, .m = m };
+    }
+}
+
 static int process_archive_once(Link *l, Archive *ar) {
     if (ar->scanned && ar->last_scan_epoch == l->sym_epoch) return 0;
     ar->scanned = 1;
@@ -1184,41 +1228,51 @@ static int process_archive_once(Link *l, Archive *ar) {
                instead of the whole index again. */
             WholeMember *cand = NULL;
             size_t ncand = 0, capcand = 0;
+            size_t nchunks = (size_t)pool_workers() * 4;
+            if (ar->nsyms < 1024 || pool_workers() <= 1) nchunks = 1;
+            if (nchunks > ar->nsyms) nchunks = ar->nsyms ? ar->nsyms : 1;
+            size_t per = (ar->nsyms + nchunks - 1) / nchunks;
+            if (!per) per = 1;
+            ArchiveScanChunk *chunks = xcalloc(nchunks, sizeof(ArchiveScanChunk));
+            for (size_t c = 0; c < nchunks; c++) {
+                chunks[c].ar = ar;
+                chunks[c].gcache = gcache;
+                chunks[c].start = c * per;
+                chunks[c].end = MIN(ar->nsyms, (c + 1) * per);
+            }
+            if (nchunks > 1)
+                pool_parallel(archive_scan_task, chunks, nchunks);
+            else if (chunks[0].end > chunks[0].start)
+                archive_scan_task(chunks, 0);
             size_t seen_bytes = ((size_t)ar->nmembers + 7) / 8;
             unsigned char *seen = xcalloc(seen_bytes ? seen_bytes : 1, 1);
-            for (size_t j = 0; j < ar->nsyms; j++) {
-                if (j + 8 < ar->nsyms && !gcache[j + 8])
-                    sym_prefetch_hash(ar->sym_hashes[j + 8]);
-                if (j + 16 < ar->nsyms) {
-                    __builtin_prefetch(&ar->sym_member[j + 16], 0, 0);
-                    __builtin_prefetch(&ar->sym_names[j + 16], 0, 0);
-                    __builtin_prefetch(ar->sym_names[j + 16], 0, 0);
+            for (size_t c = 0; c < nchunks; c++) {
+                ArchiveScanChunk *ck = &chunks[c];
+                if (ck->nlive) {
+                    size_t need = nlive + ck->nlive;
+                    if (need > caplive) {
+                        while (caplive < need) caplive = caplive ? caplive * 2 : 256;
+                        live = xrealloc(live, caplive * sizeof(uint32_t));
+                    }
+                    memcpy(live + nlive, ck->live, ck->nlive * sizeof(uint32_t));
+                    nlive += ck->nlive;
                 }
-                int mi = ar->sym_member[j];
-                if (mi < 0) continue;
-                ArchiveMember *m = &ar->members[mi];
-                if (m->pulled) continue;
-                const char *nm = ar->sym_names[j];
-                if (!nm || !*nm) continue;
-                Symbol *gs = archive_global_sym(gcache, nm, ar->sym_lens[j],
-                                                ar->sym_hashes[j], j);
-                if (gs && gs->state == 1) continue;
-                if (nlive == caplive) {
-                    caplive = caplive ? caplive * 2 : 256;
-                    live = xrealloc(live, caplive * sizeof(uint32_t));
+                for (size_t k = 0; k < ck->ncand; k++) {
+                    ArchiveMember *m = ck->cand[k].m;
+                    size_t mi = (size_t)(m - ar->members);
+                    if (seen[mi >> 3] & (1u << (mi & 7))) continue;
+                    seen[mi >> 3] |= (unsigned char)(1u << (mi & 7));
+                    if (ncand == capcand) {
+                        capcand = capcand ? capcand * 2 : 64;
+                        cand = xrealloc(cand, capcand * sizeof(WholeMember));
+                    }
+                    cand[ncand++] = (WholeMember){ .ar = ar, .m = m };
                 }
-                live[nlive++] = (uint32_t)j;
-                if (m->parsed) continue;
-                if (seen[mi >> 3] & (1u << (mi & 7))) continue;
-                if (!archive_shadow_need(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
-                seen[mi >> 3] |= (unsigned char)(1u << (mi & 7));
-                if (ncand == capcand) {
-                    capcand = capcand ? capcand * 2 : 64;
-                    cand = xrealloc(cand, capcand * sizeof(WholeMember));
-                }
-                cand[ncand++] = (WholeMember){ .ar = ar, .m = m };
+                free(ck->live);
+                free(ck->cand);
             }
             free(seen);
+            free(chunks);
             if (!ar->thin)
                 archive_member_aliases_output(ar, ar->nmembers > 0 ? &ar->members[0] : NULL);
             if (ncand <= 8) {
