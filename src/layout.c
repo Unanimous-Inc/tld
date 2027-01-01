@@ -281,6 +281,7 @@ static void size_inputs(Link *l) {
         if (order_opts) order_sections(l, o, id);
         uint64_t off = 0;
         uint64_t oalign = o->align;
+        uint64_t copy_total = 0;
         if (id == OS_BSS) off = l->bss_used;
         else if (id == OS_GOT) off = l->ngot * 8;
         for (size_t i = 0; i < o->nins; i++) {
@@ -297,9 +298,11 @@ static void size_inputs(Link *l) {
             off = ALIGN_UP(off, align);
             is->out_off = off;
             off += n;
+            if (is->type != SHT_NOBITS && is->data) copy_total += n;
             if (is->align > oalign) oalign = is->align;
         }
         o->size = off;
+        o->copy_total = copy_total;
         o->present = o->nins > 0;
         o->align = oalign;
     }
@@ -951,11 +954,7 @@ static size_t build_outbuf_tasks(Link *l, CopyTask **out_tasks) {
         OutSection *o = &l->os[id];
         if (!o->present || o->detached) continue;
         if (o->nins > 0) {
-            size_t total = 0;
-            for (size_t i = 0; i < o->nins; i++) {
-                InputSection *is = o->ins[i];
-                if (is->type != SHT_NOBITS && is->data) total += is->copy_size;
-            }
+            size_t total = (size_t)o->copy_total;
             if (total > 0) {
                 size_t target = total / (workers * 2);
                 if (target < 32768) target = 32768;
