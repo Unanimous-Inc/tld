@@ -1,6 +1,7 @@
 #include "tld.h"
 #include "script.h"
 #include <time.h>
+#include <dirent.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 
@@ -176,6 +177,96 @@ static char *sysroot_prefix(Link *l, const char *path) {
 }
 
 
+/* One directory of the library search path with its names read once.  A link
+   line names hundreds of libraries against hundreds of -L directories, so the
+   search used to spend a stat per candidate per directory. */
+typedef struct {
+    char *path;
+    char *blob;      /* entry names, each NUL terminated */
+    uint32_t *slots; /* 1-based offset into blob, 0 empty */
+    uint64_t *hashes;
+    size_t nslots;
+    int loaded;
+} LibDir;
+
+static LibDir *lib_dirs;
+static size_t nlib_dirs;
+
+static void lib_dir_load(LibDir *d) {
+    d->loaded = 1;
+    DIR *dp = opendir(d->path);
+    if (!dp) return;
+    char *blob = NULL;
+    size_t len = 0, cap = 0, nent = 0;
+    for (;;) {
+        struct dirent *de = readdir(dp);
+        if (!de) break;
+        const char *nm = de->d_name;
+        if (nm[0] == '.' && (nm[1] == '\0' || (nm[1] == '.' && nm[2] == '\0'))) continue;
+        size_t l = strlen(nm) + 1;
+        if (len + l > cap) {
+            cap = cap ? cap * 2 : 8192;
+            while (cap < len + l) cap *= 2;
+            blob = xrealloc(blob, cap);
+        }
+        memcpy(blob + len, nm, l);
+        len += l;
+        nent++;
+    }
+    closedir(dp);
+    d->blob = blob;
+    if (!nent) return;
+    size_t ns = 16;
+    while (ns < nent * 2) ns <<= 1;
+    d->nslots = ns;
+    d->slots = xcalloc(ns, sizeof(uint32_t));
+    d->hashes = xcalloc(ns, sizeof(uint64_t));
+    for (size_t off = 0; off < len;) {
+        const char *nm = blob + off;
+        size_t l = strlen(nm);
+        uint64_t h = hash_bytes(nm, l);
+        size_t j = (size_t)h & (ns - 1);
+        while (d->slots[j]) j = (j + 1) & (ns - 1);
+        d->slots[j] = (uint32_t)(off + 1);
+        d->hashes[j] = h;
+        off += l + 1;
+    }
+}
+
+static int lib_dir_has(LibDir *d, const char *name) {
+    if (!d->loaded) lib_dir_load(d);
+    if (!d->slots) return 0;
+    uint64_t h = hash_bytes(name, strlen(name));
+    size_t mask = d->nslots - 1;
+    for (size_t j = (size_t)h & mask; d->slots[j]; j = (j + 1) & mask)
+        if (d->hashes[j] == h && strcmp(d->blob + (d->slots[j] - 1), name) == 0) return 1;
+    return 0;
+}
+
+static void lib_dirs_build(Link *l) {
+    if (lib_dirs) return;
+    size_t n = l->opt.nlibdirs + 16;
+    lib_dirs = xcalloc(n, sizeof(LibDir));
+    for (size_t i = 0; i < l->opt.nlibdirs; i++) {
+        char *sr = sysroot_prefix(l, l->opt.libdirs[i]);
+        lib_dirs[nlib_dirs++].path = sr ? sr : xstrdup(l->opt.libdirs[i]);
+    }
+    const char *env = getenv("LIBRARY_PATH");
+    if (env && *env) {
+        char *copy = xstrdup(env);
+        char *save = NULL;
+        for (char *tok = strtok_r(copy, ":", &save); tok; tok = strtok_r(NULL, ":", &save)) {
+            if (!*tok) continue;
+            lib_dirs[nlib_dirs++].path = tok;
+        }
+    }
+    static char *defdirs[] = { "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib" };
+    for (size_t i = 0; i < ARRAY_SIZE(defdirs); i++) {
+        char *sr = sysroot_prefix(l, defdirs[i]);
+        lib_dirs[nlib_dirs++].path = sr ? sr : (char *)defdirs[i];
+    }
+}
+
 static char *resolve_lib(Link *l, const char *spec, int bstatic) {
     const char *libname;
     char buf[512];
@@ -202,41 +293,15 @@ static char *resolve_lib(Link *l, const char *spec, int bstatic) {
         cands[nc++] = c1;
         cands[nc++] = c2;
     }
-    char **dirs = NULL;
-    size_t ndirs = 0;
-    size_t capdirs = 0;
-    for (size_t i = 0; i < l->opt.nlibdirs; i++) {
-        char *sr = sysroot_prefix(l, l->opt.libdirs[i]);
-        if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
-        dirs[ndirs++] = sr ? sr : l->opt.libdirs[i];
-    }
-    const char *env = getenv("LIBRARY_PATH");
-    if (env && *env) {
-        char *copy = xstrdup(env);
-        char *save = NULL;
-        for (char *tok = strtok_r(copy, ":", &save); tok; tok = strtok_r(NULL, ":", &save)) {
-            if (!*tok) continue;
-            if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
-            dirs[ndirs++] = tok;
-        }
-    }
-    static char *defdirs[] = { "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib" };
-    for (size_t i = 0; i < ARRAY_SIZE(defdirs); i++) {
-        char *sr = sysroot_prefix(l, defdirs[i]);
-        if (ndirs == capdirs) { capdirs = capdirs ? capdirs * 2 : 16; dirs = xrealloc(dirs, capdirs * sizeof(char *)); }
-        dirs[ndirs++] = sr ? sr : defdirs[i];
-    }
-    for (size_t d = 0; d < ndirs; d++) {
+    lib_dirs_build(l);
+    for (size_t d = 0; d < nlib_dirs; d++) {
         for (int c = 0; c < nc; c++) {
-            char *p = path_join(dirs[d], cands[c]);
-            if (access(p, R_OK) == 0) {
-                free(dirs);
-                return p;
-            }
+            if (!lib_dir_has(&lib_dirs[d], cands[c])) continue;
+            char *p = path_join(lib_dirs[d].path, cands[c]);
+            if (access(p, R_OK) == 0) return p;
             free(p);
         }
     }
-    free(dirs);
     die("cannot find library %s", spec);
 }
 
