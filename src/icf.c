@@ -9,6 +9,7 @@ typedef struct {
     const Elf64_Rela *rels;
     size_t nrels;
     Digest base;
+    size_t rel_off;
 } IcfSec;
 
 enum { ICF_NONE = 0, ICF_SAFE = 1, ICF_ALL = 2 };
@@ -39,11 +40,6 @@ static void d_bytes(Digest *d, const void *p, size_t n) {
 
 static int digest_eq(const Digest *x, const Digest *y) {
     return x->a == y->a && x->b == y->b;
-}
-
-static int digest_less(const Digest *x, const Digest *y) {
-    if (x->a != y->a) return x->a < y->a;
-    return x->b < y->b;
 }
 
 /* ---------- address significance (safe mode) ---------- */
@@ -239,24 +235,13 @@ static Target target_of(InputFile *f, uint32_t symidx) {
     return t;
 }
 
-static void hash_target(Digest *d, const Target *t, const uint64_t *cls, int use_cls) {
-    if (t->kind == 0) {
-        d_mix(d, 0x10);
-        d_mix(d, t->value);
-    } else if (t->kind == 1) {
-        d_mix(d, 0x11);
-        d_mix(d, t->value);
-        if (t->isec && t->isec->icf_idx >= 0) {
-            d_mix(d, 0x12);
-            d_mix(d, use_cls ? cls[t->isec->icf_idx] : 0);
-        } else {
-            d_mix(d, 0x13);
-            d_mix(d, (uintptr_t)t->isec);
-        }
-    } else {
-        d_mix(d, 0x14);
-        d_mix(d, (uintptr_t)t->sym);
-    }
+static inline uint64_t mix64(uint64_t v) {
+    v ^= v >> 30;
+    v *= 0xbf58476d1ce4e5b9ULL;
+    v ^= v >> 27;
+    v *= 0x94d049bb133111ebULL;
+    v ^= v >> 31;
+    return v;
 }
 
 static void compute_base_digest(IcfSec *s) {
@@ -272,18 +257,43 @@ static void compute_base_digest(IcfSec *s) {
     s->base = d;
 }
 
-static void compute_digest(const IcfSec *s, const uint64_t *cls, int use_cls, Digest *out) {
+static void compute_digest_fast(const IcfSec *s, const uint64_t *cls,
+                                const uint64_t *rfast, const uint32_t *rkey, Digest *out) {
     Digest d = s->base;
-    InputSection *is = s->is;
-    for (size_t i = 0; i < s->nrels; i++) {
-        const Elf64_Rela *r = &s->rels[i];
-        d_mix(&d, r->r_offset);
-        d_mix(&d, ELF64_R_TYPE(r->r_info));
-        d_mix(&d, (uint64_t)r->r_addend);
-        Target t = target_of(is->file, ELF64_R_SYM(r->r_info));
-        hash_target(&d, &t, cls, use_cls);
+    size_t end = s->rel_off + s->nrels;
+    for (size_t i = s->rel_off; i < end; i++) {
+        d_mix(&d, rfast[i]);
+        uint32_t k = rkey[i];
+        if (k != UINT32_MAX) d_mix(&d, cls[k]);
     }
     *out = d;
+}
+
+/* fixed part of one relocation's digest: everything except the target class. */
+static uint64_t rel_fixed(const InputFile *f, const Elf64_Rela *r, uint32_t *key) {
+    uint64_t h = 0x243f6a8885a308d3ULL;
+    h = mix64(h ^ r->r_offset);
+    h = mix64(h ^ ELF64_R_TYPE(r->r_info));
+    h = mix64(h ^ (uint64_t)r->r_addend);
+    Target t = target_of((InputFile *)f, ELF64_R_SYM(r->r_info));
+    *key = UINT32_MAX;
+    if (t.kind == 0) {
+        h = mix64(h ^ 0x10);
+        h = mix64(h ^ t.value);
+    } else if (t.kind == 1) {
+        h = mix64(h ^ 0x11);
+        h = mix64(h ^ t.value);
+        if (t.isec && t.isec->icf_idx >= 0) {
+            *key = (uint32_t)t.isec->icf_idx;
+        } else {
+            h = mix64(h ^ 0x13);
+            h = mix64(h ^ (uintptr_t)t.isec);
+        }
+    } else {
+        h = mix64(h ^ 0x14);
+        h = mix64(h ^ (uintptr_t)t.sym);
+    }
+    return h;
 }
 
 static int target_equiv(const Target *a, const Target *b, const uint64_t *cls) {
@@ -320,40 +330,78 @@ static int secs_equal(const IcfSec *a, const IcfSec *b, const uint64_t *cls) {
 
 /* ---------- partition refinement ---------- */
 
-typedef struct {
-    Digest d;
-    size_t idx;
-} DiPair;
+static int digest_less(const Digest *x, const Digest *y) {
+    if (x->a != y->a) return x->a < y->a;
+    return x->b < y->b;
+}
 
-static int cmp_dipair(const void *pa, const void *pb) {
-    const DiPair *a = pa;
-    const DiPair *b = pb;
-    int c = digest_less(&a->d, &b->d);
-    if (!digest_eq(&a->d, &b->d)) return c ? -1 : 1;
+typedef struct {
+    uint64_t key;
+    uint32_t idx;
+} SortKey;
+
+static const Digest *sort_dig;
+
+static int cmp_sort_digest(const void *pa, const void *pb) {
+    const SortKey *a = pa, *b = pb;
+    if (digest_less(&sort_dig[a->idx], &sort_dig[b->idx])) return -1;
+    if (digest_less(&sort_dig[b->idx], &sort_dig[a->idx])) return 1;
     if (a->idx < b->idx) return -1;
     if (a->idx > b->idx) return 1;
     return 0;
 }
 
-static size_t compress_classes(const Digest *dig, size_t n, uint64_t *cls) {
-    DiPair *pairs = xmalloc(n * sizeof(DiPair));
-    for (size_t i = 0; i < n; i++) {
-        pairs[i].d = dig[i];
-        pairs[i].idx = i;
+static void radix_sort_keys(SortKey *a, SortKey *tmp, size_t n) {
+    size_t *cnt = xmalloc(65536 * sizeof(size_t));
+    SortKey *src = a, *dst = tmp;
+    for (int pass = 0; pass < 4; pass++) {
+        int sh = 16 * pass;
+        memset(cnt, 0, 65536 * sizeof(size_t));
+        for (size_t i = 0; i < n; i++) cnt[(src[i].key >> sh) & 0xffff]++;
+        size_t sum = 0;
+        for (size_t i = 0; i < 65536; i++) {
+            size_t c = cnt[i];
+            cnt[i] = sum;
+            sum += c;
+        }
+        for (size_t i = 0; i < n; i++)
+            dst[cnt[(src[i].key >> sh) & 0xffff]++] = src[i];
+        SortKey *t = src; src = dst; dst = t;
     }
-    qsort(pairs, n, sizeof(DiPair), cmp_dipair);
+    if (src != a) memcpy(a, src, n * sizeof(SortKey));
+    free(cnt);
+}
+
+static size_t compress_classes(const Digest *dig, size_t n, uint64_t *cls,
+                               SortKey *keys, SortKey *tmp) {
+    for (size_t i = 0; i < n; i++) {
+        keys[i].key = dig[i].a ^ (dig[i].b * 0x9e3779b97f4a7c15ULL);
+        keys[i].idx = (uint32_t)i;
+    }
+    radix_sort_keys(keys, tmp, n);
+    sort_dig = dig;
     size_t nclasses = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (i == 0 || !digest_eq(&pairs[i].d, &pairs[i - 1].d)) nclasses++;
-        cls[pairs[i].idx] = nclasses - 1;
+    for (size_t i = 0; i < n; ) {
+        size_t j = i + 1;
+        while (j < n && keys[j].key == keys[i].key) j++;
+        if (j - i > 1) {
+            int mixed = 0;
+            for (size_t k = i + 1; k < j; k++)
+                if (!digest_eq(&dig[keys[k].idx], &dig[keys[i].idx])) { mixed = 1; break; }
+            if (mixed) qsort(keys + i, j - i, sizeof(SortKey), cmp_sort_digest);
+        }
+        for (size_t k = i; k < j; k++) {
+            if (k == i || !digest_eq(&dig[keys[k].idx], &dig[keys[k - 1].idx]))
+                nclasses++;
+            cls[keys[k].idx] = nclasses - 1;
+        }
+        i = j;
     }
-    free(pairs);
     return nclasses;
 }
 
 void icf_fold(Link *l) {
     if (l->opt.icf == ICF_NONE) return;
-
     compute_address_significance(l);
 
     size_t n = 0, cap = 0;
@@ -404,20 +452,38 @@ void icf_fold(Link *l) {
     if (n < 2) { free(secs); return; }
 
     Digest *dig = xmalloc(n * sizeof(Digest));
-    uint64_t *cls = xmalloc(n * sizeof(uint64_t));
-    uint64_t *ncls = xmalloc(n * sizeof(uint64_t));
+    uint64_t *cls = xcalloc(n, sizeof(uint64_t));
+    uint64_t *ncls = xcalloc(n, sizeof(uint64_t));
+    SortKey *pairs = xmalloc(n * sizeof(SortKey));
+    SortKey *ptmp = xmalloc(n * sizeof(SortKey));
 
-    for (size_t i = 0; i < n; i++) compute_digest(&secs[i], NULL, 0, &dig[i]);
-    size_t nclasses = compress_classes(dig, n, cls);
+    size_t rtotal = 0;
+    for (size_t i = 0; i < n; i++) rtotal += secs[i].nrels;
+    uint64_t *rfast = xmalloc((rtotal ? rtotal : 1) * sizeof(uint64_t));
+    uint32_t *rkey = xmalloc((rtotal ? rtotal : 1) * sizeof(uint32_t));
+    size_t roff = 0;
+    for (size_t i = 0; i < n; i++) {
+        IcfSec *s = &secs[i];
+        s->rel_off = roff;
+        InputFile *sf = s->is->file;
+        for (size_t j = 0; j < s->nrels; j++)
+            rfast[roff + j] = rel_fixed(sf, &s->rels[j], &rkey[roff + j]);
+        roff += s->nrels;
+    }
+
+    for (size_t i = 0; i < n; i++) compute_digest_fast(&secs[i], cls, rfast, rkey, &dig[i]);
+    size_t nclasses = compress_classes(dig, n, cls, pairs, ptmp);
     for (int round = 0; round < 64; round++) {
-        for (size_t i = 0; i < n; i++) compute_digest(&secs[i], cls, 1, &dig[i]);
-        size_t nn = compress_classes(dig, n, ncls);
+        for (size_t i = 0; i < n; i++) compute_digest_fast(&secs[i], cls, rfast, rkey, &dig[i]);
+        size_t nn = compress_classes(dig, n, ncls, pairs, ptmp);
         if (nn == nclasses) break;
         nclasses = nn;
         uint64_t *tmp = cls;
         cls = ncls;
         ncls = tmp;
     }
+    free(rfast);
+    free(rkey);
 
     /* Group by final class id, choose lowest-index section as leader. */
     size_t *leader = xmalloc(n * sizeof(size_t));
@@ -435,6 +501,8 @@ void icf_fold(Link *l) {
         a->is->folded_into = b->is;
     }
 
+    free(pairs);
+    free(ptmp);
     if (l->opt.print_icf_sections) {
         FILE *icf_out = stderr;
         int close_icf = 0;
