@@ -2780,6 +2780,35 @@ ar rcs "$OUT/libarch_str.a" "$OUT/arch_str_w.o" "$OUT/arch_str_a.o" \
 nm "$OUT/arch_str.o" > "$OUT/arch_str.nm"
 grep -q ' T w$' "$OUT/arch_str.nm"; check archive_strengthened_weak_pull 0 $?
 
+# 47. a repeated common definition must leave the shadow entry common so the
+#     member holding the real definition is still pulled
+cat > "$OUT/arch_com_a.c" <<'CEOF'
+int x;
+int a(void) { return x; }
+CEOF
+cat > "$OUT/arch_com_b.c" <<'CEOF'
+int x;
+int b(void) { return x; }
+CEOF
+cat > "$OUT/arch_com_c.c" <<'CEOF'
+int x = 42;
+CEOF
+cat > "$OUT/arch_com_main.c" <<'CEOF'
+#include <stdio.h>
+int a(void);
+int b(void);
+int main(void) { printf("com %d\n", a() + b()); return 0; }
+CEOF
+for f in a b; do
+    "$GCC" -c -fcommon -fno-asynchronous-unwind-tables -o "$OUT/arch_com_$f.o" "$OUT/arch_com_$f.c"
+done
+"$GCC" -c -fno-asynchronous-unwind-tables -o "$OUT/arch_com_c.o" "$OUT/arch_com_c.c"
+"$GCC" -c -fno-asynchronous-unwind-tables -o "$OUT/arch_com_main.o" "$OUT/arch_com_main.c"
+ar rcs "$OUT/libarch_com.a" "$OUT/arch_com_a.o" "$OUT/arch_com_b.o" "$OUT/arch_com_c.o"
+"$TLD" -pie --dynamic-linker "$DL" -o "$OUT/arch_com" "${CRT_PIE[@]}" "$OUT/arch_com_main.o" \
+    "$OUT/libarch_com.a" -lc "${CRT_PIE_END[@]}"
+check archive_common_real_definition "$("$OUT/arch_com")" "com 84"
+
 echo "$pass passed, $fail failed"
 # 40. --compact-debug deduplicates .debug_str and --gdb-index builds .gdb_index
 cat > "$OUT/dbg_second.c" <<'CEOF'

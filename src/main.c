@@ -784,9 +784,11 @@ static void object_shadow_add(Link *l, InputFile *mf, ShadowTable *sh) {
         ShadowEnt *e = shadow_lookup(sh, name, (uint32_t)len, h);
         if (e) {
             if (e->state == 1) continue;
-            if (common && e->state != 3) {
-                e->state = 3;
-                shadow_demand_add(sh, e);
+            if (common) {
+                if (e->state != 3) {
+                    e->state = 3;
+                    shadow_demand_add(sh, e);
+                }
                 continue;
             }
             e->state = 1;
