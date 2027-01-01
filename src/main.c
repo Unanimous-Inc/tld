@@ -1245,6 +1245,32 @@ static void archive_preparse_heap(Archive *ar, JHeap *h, int32_t extra,
     }
 }
 
+static void archive_preparse_live(Archive *ar, const uint32_t *live, size_t nscan,
+                                  size_t from, unsigned char *seen,
+                                  WholeMember **buf, size_t *cap, size_t maxn) {
+    size_t n = 0;
+    memset(seen, 0, ((size_t)ar->nmembers + 7) / 8);
+    for (size_t q = from; q < nscan && n < maxn; q++) {
+        size_t j = live[q];
+        int mi = ar->sym_member[j];
+        if (mi < 0) continue;
+        ArchiveMember *m = &ar->members[mi];
+        if (m->parsed) continue;
+        if (seen[mi >> 3] & (1u << (mi & 7))) continue;
+        seen[mi >> 3] |= (unsigned char)(1u << (mi & 7));
+        if (n == *cap) {
+            *cap = *cap ? *cap * 2 : 64;
+            *buf = xrealloc(*buf, *cap * sizeof(WholeMember));
+        }
+        (*buf)[n++] = (WholeMember){ .ar = ar, .m = m };
+    }
+    if (n <= 8) {
+        for (size_t k = 0; k < n; k++) preparse_member_task(*buf, k);
+    } else if (n) {
+        pool_parallel(preparse_member_task, *buf, n);
+    }
+}
+
 static int process_archive_once(Link *l, Archive *ar) {
     if (ar->scanned && ar->last_scan_epoch == l->sym_epoch) return 0;
     ar->scanned = 1;
@@ -1339,6 +1365,10 @@ static int process_archive_once(Link *l, Archive *ar) {
             free(cand);
         }
         size_t nscan = live ? nlive : ar->nsyms;
+        size_t pseen_bytes0 = ((size_t)ar->nmembers + 7) / 8;
+        unsigned char *pset0 = live ? xcalloc(pseen_bytes0 ? pseen_bytes0 : 1, 1) : NULL;
+        WholeMember *pbuf0 = NULL;
+        size_t pcap0 = 0;
         for (size_t q = 0; q < nscan; q++) {
             size_t j = live ? live[q] : q;
             if (j + 8 < ar->nsyms && !gcache[j + 8])
@@ -1357,6 +1387,8 @@ static int process_archive_once(Link *l, Archive *ar) {
             Symbol *gs = archive_global_sym(gcache, nm, ar->sym_lens[j],
                                             ar->sym_hashes[j], j);
             if (!archive_shadow_need(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j])) continue;
+            if (live && !m->parsed)
+                archive_preparse_live(ar, live, nscan, q, pset0, &pbuf0, &pcap0, 32);
             InputFile *mf = archive_member_file(ar, m);
             if (!mf) continue;
             if (archive_shadow_common(&sh, gs, nm, ar->sym_lens[j], ar->sym_hashes[j]) &&
@@ -1368,6 +1400,8 @@ static int process_archive_once(Link *l, Archive *ar) {
             batch_add(&batch, &nbatch, &capbatch, mf);
             pulled = 1;
         }
+        free(pset0);
+        free(pbuf0);
         free(live);
         int any_pulled = pulled;
         flush_registered(l, batch, nbatch);
