@@ -34,6 +34,7 @@ typedef struct {
     uint32_t hash;
     Symbol *sym;
     int is_default;
+    int ord;
 } VDef;
 static VDef *vdefs;
 static size_t nvdefs, capvdefs;
@@ -55,7 +56,8 @@ static void vdef_rehash(size_t cap) {
     free(old);
 }
 
-static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is_default) {
+static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s,
+                     int is_default, int ord) {
     pthread_mutex_lock(&vdef_mu);
     if (!capvdefs) vdef_rehash(64);
     if ((nvdefs + 1) * 2 > capvdefs) vdef_rehash(capvdefs * 2);
@@ -63,9 +65,11 @@ static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is
     while (vdefs[i].name) {
         if (vdefs[i].len == len && vdefs[i].hash == h &&
             memcmp(vdefs[i].name, name, len) == 0) {
-            if (is_default && !vdefs[i].is_default) {
+            if ((is_default && !vdefs[i].is_default) ||
+                (is_default == vdefs[i].is_default && ord < vdefs[i].ord)) {
                 vdefs[i].sym = s;
-                vdefs[i].is_default = 1;
+                vdefs[i].is_default = is_default;
+                vdefs[i].ord = ord;
             }
             pthread_mutex_unlock(&vdef_mu);
             return;
@@ -73,7 +77,7 @@ static void vdef_add(const char *name, size_t len, uint32_t h, Symbol *s, int is
         i = (i + 1) & (capvdefs - 1);
     }
     vdefs[i] = (VDef){ .name = name, .len = len, .hash = h,
-                       .sym = s, .is_default = is_default };
+                       .sym = s, .is_default = is_default, .ord = ord };
     nvdefs++;
     pthread_mutex_unlock(&vdef_mu);
 }
@@ -394,6 +398,7 @@ static void set_defined(Symbol *s, InputFile *f, InputSection *isec,
     s->binding = binding;
     s->visibility = visibility;
     s->is_import = 0;
+    s->is_abs = 0;
 }
 
 static const char *sym_wrap_name(const char *name, int is_undef) {
@@ -425,7 +430,8 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
         const char *at = memchr(name, '@', nlen);
         if (at) {
             size_t blen = (size_t)(at - name);
-            vdef_add(name, blen, hash_bytes(name, blen), s, at + 1 < name + nlen && at[1] == '@');
+            vdef_add(name, blen, hash_bytes(name, blen), s,
+                     at + 1 < name + nlen && at[1] == '@', f->ord);
         }
     }
     if (shndx == SHN_UNDEF) {
@@ -458,6 +464,10 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             if (es->st_size > s->common_size) s->common_size = es->st_size;
             if (align > s->common_align) s->common_align = align;
             if (bind == STB_GLOBAL) s->binding = STB_GLOBAL;
+            if (type != STT_NOTYPE &&
+                (s->type == STT_NOTYPE || type < s->type))
+                s->type = type;
+            if (file_ord(f) < file_ord(s->file)) s->file = f;
         } else if (s->state == 0) {
             s->state = 3;
             s->file = f;
@@ -474,13 +484,21 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
         }
     } else if (shndx == SHN_ABS) {
         int replace_abs = 0;
-        if (s->state == 1 && s->is_abs) {
+        if (s->state == 1) {
             int old_weak = s->binding == STB_WEAK;
             int new_weak = bind == STB_WEAK;
-            if (old_weak && !new_weak)
+            if (old_weak && !new_weak) {
                 replace_abs = 1;
-            else if (old_weak == new_weak && file_ord(f) < file_ord(s->file))
-                replace_abs = 1;
+            } else if (!old_weak && new_weak) {
+                replace_abs = 0;
+            } else if (old_weak == new_weak) {
+                if (s->is_abs || L->opt.allow_multiple_defs) {
+                    if (file_ord(f) < file_ord(s->file)) replace_abs = 1;
+                } else {
+                    die("multiple definition of '%s' (first in %s, again in %s)",
+                        s->name, s->file ? s->file->path : "?", f ? f->path : "?");
+                }
+            }
         }
         if (s->state == 0 || s->state == 3 || s->state == 2 || replace_abs) {
             s->state = 1;
@@ -503,7 +521,6 @@ static void sym_register_one(InputFile *f, size_t i, const char *name, size_t nl
             s->common_size = 0;
         }
         set_defined(s, f, is, es->st_value, type, bind, es->st_size, ELF64_ST_VISIBILITY(es->st_other));
-        s->is_abs = 0;
     }
     sym_unlock(s);
 }
