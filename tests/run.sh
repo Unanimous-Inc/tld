@@ -123,8 +123,9 @@ check response_file "$("$OUT/hello_resp")" "hello from tld"
 # 11b. --repro tarball archives inputs + command line; rebuild is bit-identical
 "$TLD" --repro --build-id=sha1 -o "$OUT/repro_a" "$OUT/start.o"
 check repro_tar_exists 1 "$(test -f "$OUT/repro_a.tar" && echo 1 || echo 0)"
-check repro_tar_command 1 "$(tar -tf "$OUT/repro_a.tar" | grep -qx command && echo 1 || echo 0)"
-check repro_tar_input 1 "$(tar -tf "$OUT/repro_a.tar" | grep -q 'start\.o$' && echo 1 || echo 0)"
+tar_list=$(tar -tf "$OUT/repro_a.tar")
+check repro_tar_command 1 "$(grep -qx command <<<"$tar_list" && echo 1 || echo 0)"
+check repro_tar_input 1 "$(grep -q 'start\.o$' <<<"$tar_list" && echo 1 || echo 0)"
 rm -rf "$OUT/repro_extract"; mkdir -p "$OUT/repro_extract"
 tar -xf "$OUT/repro_a.tar" -C "$OUT/repro_extract"
 ( cd "$OUT/repro_extract" && "$TLD" @command )
