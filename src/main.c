@@ -33,14 +33,27 @@ struct PendingGroup {
     size_t n, cap;
 };
 
-static void parse_group_files(PendingGroup *g) {
+static void gather_group_files(PendingGroup *g, Pending ***arr, size_t *n,
+                               size_t *cap) {
     for (size_t i = 0; i < g->n; i++) {
         Pending *p = &g->items[i];
         if (p->kind == 0 && p->f) {
-            if (!p->f->ehdr) parse_elf_file(p->f);
-            if (p->f->is_dso) p->kind = 2;
-        } else if (p->grp) parse_group_files(p->grp);
+            if (*n == *cap) {
+                *cap = *cap ? *cap * 2 : 64;
+                *arr = xrealloc(*arr, *cap * sizeof(**arr));
+            }
+            (*arr)[(*n)++] = p;
+        } else if (p->grp) {
+            gather_group_files(p->grp, arr, n, cap);
+        }
     }
+}
+
+static void parse_group_task(void *arg, size_t idx) {
+    Pending *p = ((Pending **)arg)[idx];
+    if (!p->f || p->f->ehdr) return;
+    parse_elf_file(p->f);
+    if (p->f->is_dso) p->kind = 2;
 }
 
 static void count_group_syms(PendingGroup *g, size_t *ts, size_t *tg) {
@@ -3150,8 +3163,15 @@ int main(int argc, char **argv) {
 
     prof_mark("map");
     pool_parallel(parse_pending_task, &pl, pl.n);
-    for (size_t i = 0; i < pl.n; i++)
-        if (pl.items[i].grp) parse_group_files(pl.items[i].grp);
+    {
+        Pending **gfiles = NULL;
+        size_t ngfiles = 0, capgfiles = 0;
+        for (size_t i = 0; i < pl.n; i++)
+            if (pl.items[i].grp)
+                gather_group_files(pl.items[i].grp, &gfiles, &ngfiles, &capgfiles);
+        if (ngfiles) pool_parallel(parse_group_task, gfiles, ngfiles);
+        free(gfiles);
+    }
     preparse_whole_archives(&pl);
     {
         int machine = l->machine;
