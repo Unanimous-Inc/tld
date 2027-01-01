@@ -549,8 +549,12 @@ void sym_register_object(InputFile *f) {
            names. */
         for (size_t j = i; j < end; j++) {
             Elf64_Sym *es = &f->syms[j];
+            if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) {
+                if (ELF64_ST_TYPE(es->st_info) == STT_GNU_IFUNC)
+                    f->has_local_ifunc = 1;
+                continue;
+            }
             if (es->st_name == 0) continue;
-            if (ELF64_ST_BIND(es->st_info) == STB_LOCAL) continue;
             const char *name = f->strtab + es->st_name;
             if (!name[0]) continue;
             if (L->nwrap_syms) {
