@@ -1774,9 +1774,9 @@ typedef struct {
     size_t *dyn_head;
     size_t *dyn_next;
     DynWrite *dw;
-    _Atomic size_t pending[4];
-    uint8_t hash_parts[4][20];
-    int hash_mode;          /* 0 none, 1 quarter tree */
+    _Atomic size_t pending[BUILD_ID_TREE_PARTS];
+    uint8_t hash_parts[BUILD_ID_TREE_PARTS][20];
+    int hash_mode;          /* 0 none, 1 chunk tree */
     size_t ntasks;
 } FuseCtx;
 
@@ -1843,11 +1843,12 @@ static void fused_region_task(void *arg, size_t idx) {
     fuse_item_run(c, ti);
 }
 
-static void hash_quarter(FuseCtx *c, size_t ch) {
+static void hash_part(FuseCtx *c, size_t ch) {
     Link *l = c->l;
-    size_t q = (size_t)l->file_size / 4;
+    size_t q = (size_t)l->file_size / BUILD_ID_TREE_PARTS;
     size_t start = q * ch;
-    size_t len = ch == 3 ? (size_t)l->file_size - 3 * q : q;
+    size_t len = ch == BUILD_ID_TREE_PARTS - 1
+                     ? (size_t)l->file_size - (BUILD_ID_TREE_PARTS - 1) * q : q;
     build_id_tree_part(l->outbuf + start, len, c->hash_parts[ch]);
 }
 
@@ -1857,13 +1858,13 @@ static void overlap_task(void *arg, size_t idx) {
     size_t ti = c->claim[idx];
     fuse_item_run(c, ti);
     FuseItem *it = &c->items[ti];
-    size_t q = (size_t)l->file_size / 4;
+    size_t q = (size_t)l->file_size / BUILD_ID_TREE_PARTS;
     if (!q || it->hi <= it->lo) return;
     size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
-    if (c1 > 3) c1 = 3;
+    if (c1 >= BUILD_ID_TREE_PARTS) c1 = BUILD_ID_TREE_PARTS - 1;
     for (size_t ch = c0; ch <= c1; ch++)
         if (atomic_fetch_sub_explicit(&c->pending[ch], 1, memory_order_acq_rel) == 1)
-            hash_quarter(c, ch);
+            hash_part(c, ch);
 }
 
 typedef struct {
@@ -2140,17 +2141,17 @@ int reloc_fused_pass(Link *l, CopyTask *tasks, size_t ntasks) {
         eh_frame_finalize(l);
 
         {
-            size_t q = (size_t)l->file_size / 4;
-            for (size_t c = 0; c < 4; c++) atomic_init(&ctx.pending[c], 0);
+            size_t q = (size_t)l->file_size / BUILD_ID_TREE_PARTS;
+            for (size_t c = 0; c < BUILD_ID_TREE_PARTS; c++) atomic_init(&ctx.pending[c], 0);
             for (size_t p = 0; p < n2; p++) {
                 FuseItem *it = &items[order2[p]];
                 if (!q || it->hi <= it->lo) continue;
                 size_t c0 = (size_t)(it->lo / q), c1 = (size_t)((it->hi - 1) / q);
-                if (c1 > 3) c1 = 3;
+                if (c1 >= BUILD_ID_TREE_PARTS) c1 = BUILD_ID_TREE_PARTS - 1;
                 for (size_t ch = c0; ch <= c1; ch++) ctx.pending[ch]++;
             }
-            for (size_t ch = 0; ch < 4; ch++)
-                if (atomic_load(&ctx.pending[ch]) == 0) hash_quarter(&ctx, ch);
+            for (size_t ch = 0; ch < BUILD_ID_TREE_PARTS; ch++)
+                if (atomic_load(&ctx.pending[ch]) == 0) hash_part(&ctx, ch);
         }
         ctx.order = order2;
         ctx.ntasks = n2;

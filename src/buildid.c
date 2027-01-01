@@ -150,9 +150,9 @@ void build_id_tree_part(const uint8_t *p, size_t len, uint8_t out[20]) {
     fast_hash_20(p, len, out);
 }
 
-void build_id_tree_combine(const uint8_t parts[4][20], uint8_t out[20]) {
-    uint8_t joined[80];
-    for (int i = 0; i < 4; i++) memcpy(joined + 20 * i, parts[i], 20);
+void build_id_tree_combine(const uint8_t parts[BUILD_ID_TREE_PARTS][20], uint8_t out[20]) {
+    uint8_t joined[BUILD_ID_TREE_PARTS * 20];
+    for (int i = 0; i < BUILD_ID_TREE_PARTS; i++) memcpy(joined + 20 * i, parts[i], 20);
     fast_hash_20(joined, sizeof(joined), out);
 }
 
