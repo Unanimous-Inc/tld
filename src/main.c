@@ -903,6 +903,34 @@ static void gather_whole_members(PendingGroup *g, WholeMember **arr, size_t *n,
     }
 }
 
+/* Archives without a symbol index are scanned member by member, so every
+   member is parsed on the first pass whether or not it ends up pulled. Parse
+   them in the parallel pool up front instead of serially inside the scan. */
+static void preparse_indexless_archive(Archive *ar) {
+    if (ar->whole || (ar->nsyms && ar->sym_names) || !ar->nmembers) return;
+    WholeMember *arr = xmalloc((size_t)ar->nmembers * sizeof(WholeMember));
+    size_t n = 0;
+    for (int j = 0; j < ar->nmembers; j++) {
+        ArchiveMember *m = &ar->members[j];
+        if (m->parsed) continue;
+        arr[n++] = (WholeMember){ .ar = ar, .m = m };
+    }
+    if (n <= 8) {
+        for (size_t k = 0; k < n; k++) preparse_member_task(arr, k);
+    } else if (n) {
+        pool_parallel(preparse_member_task, arr, n);
+    }
+    free(arr);
+}
+
+static void preparse_group_indexless(PendingGroup *g) {
+    for (size_t i = 0; i < g->n; i++) {
+        Pending *p = &g->items[i];
+        if (p->grp) { preparse_group_indexless(p->grp); continue; }
+        if (p->kind == 1 && p->ar) preparse_indexless_archive(p->ar);
+    }
+}
+
 static void preparse_whole_archives(PendingList *pl) {
     WholeMember *arr = NULL;
     size_t n = 0, cap = 0;
@@ -1111,11 +1139,13 @@ static int process_archive_once(Link *l, Archive *ar) {
 }
 
 static void process_archive(Link *l, Archive *ar) {
+    preparse_indexless_archive(ar);
     while (process_archive_once(l, ar)) {}
 }
 
 static int process_group(Link *l, PendingGroup *g, int lib_mode) {
     int changed = 1, any = 0;
+    preparse_group_indexless(g);
     InputFile **batch = NULL;
     size_t nbatch = 0, capbatch = 0;
     ShadowTable sh = {0};
