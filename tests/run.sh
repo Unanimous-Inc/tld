@@ -3075,5 +3075,18 @@ python3 "$OUT/csym_zip.py" "$OUT/csym.o" "$OUT/csym_z.o"
     "$OUT/csym_main.o" "$OUT/csym_z.o" -lc "${CRT_PIE_END[@]}"
 check compressed_symtab "csym 42" "$("$OUT/csym_prog")"
 
+# 46. a freshly linked output runs at once through the mapped write path
+cat > "$OUT/fresh.c" <<'CEOF'
+int main(void) { return 0; }
+CEOF
+"$GCC" -c -fPIE -O1 "$OUT/fresh.c" -o "$OUT/fresh.o"
+fresh_rc=0
+for i in $(seq 1 20); do
+    TLD_OUTBUF=mmap "$TLD" -pie --dynamic-linker "$DL" -o "$OUT/fresh" \
+        "${CRT_PIE[@]}" "$OUT/fresh.o" -lc "${CRT_PIE_END[@]}"
+    if ! "$OUT/fresh"; then fresh_rc=1; break; fi
+done
+check fresh_mapped_exec 0 $fresh_rc
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
