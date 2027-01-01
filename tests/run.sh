@@ -2795,6 +2795,46 @@ grep -q '\.gdb_index' "$OUT/check.out"; check dbg_sepidx_in_dbg 0 $?
 readelf --debug-dump=info --debug-dump=gdb_index "$OUT/dbg_sepidx.dbg" > "$OUT/dbg_idx.dbg"
 grep -q 'dbg_add: 0' "$OUT/dbg_idx.dbg"; check dbg_sepidx_add 0 $?
 grep -q 'DW_AT_name.*dbg_second' "$OUT/dbg_idx.dbg"; check dbg_sepidx_second 0 $?
+# 41b. --separate-debug-file .dbg section headers stay inside .shstrtab and are stable
+"$TLD" -pie --separate-debug-file --no-detach --dynamic-linker "$DL" \
+    -o "$OUT/dbg_hdr1" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+"$TLD" -pie --separate-debug-file --no-detach --dynamic-linker "$DL" \
+    -o "$OUT/dbg_hdr2" "${CRT_PIE[@]}" "$OUT/dbg.o" -lc "${CRT_PIE_END[@]}"
+hdr_rc=0; python3 - "$OUT/dbg_hdr1.dbg" "$OUT/dbg_hdr2.dbg" <<'PY' || hdr_rc=$?
+import struct, sys
+def load(path):
+    d = open(path, 'rb').read()
+    e = struct.unpack_from('<16sHHIQQQIHHHHHH', d, 0)
+    shoff, shentsize, shnum, shstrndx = e[6], e[11], e[12], e[13]
+    assert shentsize == 64, 'bad e_shentsize'
+    assert shoff + shnum * shentsize <= len(d), 'header table runs past end of file'
+    sh = [struct.unpack_from('<IIQQQQIIQQ', d, shoff + i * shentsize) for i in range(shnum)]
+    assert 0 < shstrndx < shnum, 'e_shstrndx out of range'
+    st = sh[shstrndx]
+    assert st[1] == 3 and st[4] + st[5] <= len(d), '.shstrtab header invalid'
+    strtab = d[st[4]:st[4] + st[5]]
+    names = {}
+    for i, s in enumerate(sh):
+        if i == 0:
+            continue
+        no = s[0]
+        assert no < len(strtab), f'sh_name {no} of section {i} past .shstrtab ({len(strtab)} bytes)'
+        end = strtab.find(b'\0', no)
+        assert end >= 0, f'section {i} name is not terminated'
+        names[strtab[no:end].decode('latin1')] = (i, s)
+    return d, names
+da, na = load(sys.argv[1])
+db, nb = load(sys.argv[2])
+assert da == db, 'two identical links wrote different .dbg bytes'
+for want in ('.debug_info', '.debug_line', '.symtab', '.strtab'):
+    assert want in na and want in nb, f'missing {want} in .dbg'
+st_i, st = na['.strtab']
+sy_i, sy = na['.symtab']
+assert st[1] == 3 and sy[1] == 2, 'wrong types for .strtab/.symtab'
+assert sy[6] == st_i, '.symtab sh_link does not name .strtab'
+print('ok')
+PY
+check dbg_sep_hdr_table 0 $hdr_rc
 
 # 39. section ordering: --sort-section, --reverse-sections, --shuffle-sections
 cat > "$OUT/order.c" <<'CEOF'
