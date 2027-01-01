@@ -971,7 +971,21 @@ void tls_write_phdr(Link *l, Elf64_Phdr *p);
 uint64_t tls_sym_st_value(Link *l, Symbol *s);
 int tls_got_value_symbol(Link *l, Symbol *s, uint64_t *out);
 int tls_got_value_local(Link *l, InputFile *f, uint32_t symidx, uint64_t *out);
-int tls_reloc_type(uint32_t type);
+static inline int tls_reloc_type(uint32_t type) {
+    switch (type) {
+    case R_X86_64_GOTTPOFF:
+    case R_X86_64_TPOFF32:
+    case R_X86_64_TPOFF64:
+    case R_X86_64_DTPMOD64:
+    case R_X86_64_DTPOFF32:
+    case R_X86_64_DTPOFF64:
+    case R_X86_64_TLSGD:
+    case R_X86_64_TLSLD:
+        return 1;
+    default:
+        return 0;
+    }
+}
 int tls_reloc_prescan(Link *l, InputFile *f, InputSection *target, const Elf64_Rela *r,
                       Symbol *gs, InputSection *sym_isec, uint64_t sym_value,
                       int is_local, int is_abs, int is_zero, int weak_undef);
