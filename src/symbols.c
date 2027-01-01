@@ -1162,6 +1162,30 @@ static void start_stop_grow(void) {
     for (size_t i = 0; i < ss_nranges; i++) start_stop_slot_insert(i);
 }
 
+typedef struct {
+    Link *l;
+    size_t per;
+} SsSecArg;
+
+static void ss_section_task(void *arg, size_t ci) {
+    SsSecArg *a = arg;
+    size_t start = ci * a->per;
+    size_t end = start + a->per;
+    if (end > a->l->nordered) end = a->l->nordered;
+    for (size_t oi = start; oi < end; oi++) {
+        InputFile *f = a->l->ordered[oi];
+        if (!f->is_obj || !f->isecs) continue;
+        for (int i = 0; i < f->nisec; i++) {
+            InputSection *is = &f->isecs[i];
+            if (is->discarded || is->folded || is->outsec < 0) continue;
+            unsigned char c0 = (unsigned char)is->name[0];
+            if (!(ss_first[c0 >> 6] & (1ULL << (c0 & 63)))) continue;
+            StartStopRange *r = start_stop_find(is->name);
+            if (r) r->present = 1;
+        }
+    }
+}
+
 static void start_stop_collect(Link *l) {
     free(ss_ranges);
     ss_ranges = NULL;
@@ -1196,19 +1220,16 @@ static void start_stop_collect(Link *l) {
         else start_stop_slot_insert(ss_nranges - 1);
     }
     if (!ss_nranges) return;
-    for (size_t oi = 0; oi < l->nordered; oi++) {
-        InputFile *f = l->ordered[oi];
-        if (!f->is_obj || !f->isecs) continue;
-        for (int i = 0; i < f->nisec; i++) {
-            InputSection *is = &f->isecs[i];
-            if (is->discarded || is->folded || is->outsec < 0) continue;
-            unsigned char c0 = (unsigned char)is->name[0];
-            if (!(ss_first[c0 >> 6] & (1ULL << (c0 & 63)))) continue;
-            StartStopRange *r = start_stop_find(is->name);
-            if (r) r->present = 1;
+    {
+        size_t nchunks = (size_t)pool_workers() * 4;
+        if (nchunks < 1) nchunks = 1;
+        if (nchunks > l->nordered) nchunks = l->nordered;
+        if (nchunks) {
+            size_t per = (l->nordered + nchunks - 1) / nchunks;
+            SsSecArg sa = { .l = l, .per = per };
+            pool_parallel(ss_section_task, &sa, (l->nordered + per - 1) / per);
         }
-    }
-}
+    }}
 
 static void start_stop_ranges(Link *l) {
     if (!ss_nranges) return;
