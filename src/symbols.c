@@ -330,6 +330,10 @@ Symbol *sym_find_hashed(const char *name, size_t len, uint64_t hash) {
     return sym_find_raw(name, len, hash, 0);
 }
 
+void sym_prefetch_hash(uint64_t h) {
+    if (table_ready && h) __builtin_prefetch(&sym_slots[h & (sym_cap - 1)], 0, 2);
+}
+
 Symbol *sym_get_len(const char *name, size_t len) {
     uint64_t h = hash_bytes(name, len);
     Symbol *s = sym_find_raw(name, len, h, 1);

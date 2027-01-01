@@ -77,6 +77,7 @@ void buf_set_u32(Buf *b, size_t off, uint32_t v);
 void buf_set_u64(Buf *b, size_t off, uint64_t v);
 
 uint64_t hash_bytes(const char *s, size_t len);
+void sym_prefetch_hash(uint64_t h);
 uint64_t hash_u64(uint64_t x);
 
 typedef struct {
