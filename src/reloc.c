@@ -978,13 +978,16 @@ static void apply_prep_task(void *arg, size_t idx) {
                     s32 = (gs->state == 1 && gs->plt_idx >= 0)
                         ? plt_base + 16 * (uint64_t)(gs->plt_idx + 1) : s64;
                 }
-                if (got_tag && gs->got_idx >= 0) {
+                if (got_tag) {
                     int relaxable = (gs->state == 1 || gs->state == 3) &&
                         !gs->is_copy &&
                         (!L->opt.shared || gs->binding == STB_LOCAL ||
                          gs->visibility == STV_HIDDEN ||
                          gs->visibility == STV_PROTECTED);
-                    gval = (got_base + 8 * (uint64_t)gs->got_idx) | (uint64_t)relaxable;
+                    if (gs->got_idx >= 0)
+                        gval = (got_base + 8 * (uint64_t)gs->got_idx) | (uint64_t)relaxable;
+                    else if (relaxable)
+                        gval = 1; /* relaxable, no GOT slot: LEA/CALL rewrite only */
                 }
             }
         } else {
@@ -1001,8 +1004,12 @@ static void apply_prep_task(void *arg, size_t idx) {
                         (isec->discarded || isec->outsec >= 0)) {
                         s32 = s64 = isec->discarded ? 0
                             : L->os[isec->outsec].vaddr + isec->out_off + es->st_value;
-                        if (got_tag && f->local_got && f->local_got[i] >= 0)
-                            gval = (got_base + 8 * (uint64_t)f->local_got[i]) | 1;
+                        if (got_tag) {
+                            if (f->local_got && f->local_got[i] >= 0)
+                                gval = (got_base + 8 * (uint64_t)f->local_got[i]) | 1;
+                            else
+                                gval = 1;
+                        }
                     }
                 }
             }
@@ -1176,6 +1183,8 @@ static void apply_rela_task(RelaTask *t) {
                     continue;
                 }
             }
+            if ((gv & ~(uint64_t)1) == 0)
+                goto slow; /* relaxable but no GOT slot to reference */
             if (__builtin_expect(target_size < 4 || off > target_size - 4, 0))
                 goto out_of_range;
             sval = (int64_t)((gv & ~(uint64_t)1) + (uint64_t)A - P);
